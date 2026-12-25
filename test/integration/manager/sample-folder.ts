@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {BlobStore, createBlobStore} from "@/manager/blob-store"
-import {createCloner} from "@/manager/file-cloner"
+import {createCloner, FileCloner} from "@/manager/file-cloner"
 import {FolderEntry, FolderState} from "@/manager/folder-state"
 import {createCommandRunner} from "@/manager/process"
 import {createProjector, Projection, StepListener} from "@/manager/projector"
@@ -45,7 +45,7 @@ export interface SampleFolder {
     has(name: string): boolean
     /** Every file in the folder with its content. */
     contents(): Record<string, string>
-    /** Files left in the aside folder. */
+    /** Files taken out of the sample folder that are still in the aside folder. */
     asideFiles(): string[]
     /** Writes and stores the files of the records, and returns the state the tool would have saved. */
     given(records: readonly SampleRecord[], contentOf: Record<LibraryPath, string>): Promise<FolderState>
@@ -62,7 +62,8 @@ function filesBelow(dir: string): string[] {
         entry.isDirectory() ? filesBelow(path.join(dir, entry.name)) : [path.join(dir, entry.name)])
 }
 
-export function createSampleFolder(): SampleFolder {
+export function createSampleFolder(
+    cloner: FileCloner = createCloner(createCommandRunner(), false)): SampleFolder {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-'))
     const at = (name: string): string => path.join(root, name)
     const folder = at('Samples')
@@ -71,7 +72,6 @@ export function createSampleFolder(): SampleFolder {
     fs.mkdirSync(folder)
     fs.writeFileSync(at('probe'), '')
     const caseSensitive = !fs.existsSync(at('PROBE'))
-    const cloner = createCloner(createCommandRunner(), false)
     const store = createBlobStore({dir: at('store'), staging, cloner})
     const inFolder = (name: string): string => path.join(folder, name)
 
@@ -113,7 +113,7 @@ export function createSampleFolder(): SampleFolder {
         has: name => fs.existsSync(inFolder(name)),
         contents: () => Object.fromEntries(filesBelow(folder).sort()
             .map(file => [path.relative(folder, file).normalize('NFC'), fs.readFileSync(file, 'utf8')])),
-        asideFiles: () => filesBelow(aside).filter(file => !file.endsWith('.json')),
+        asideFiles: () => filesBelow(aside).filter(file => /^[^/]+\/[0-9]+$/.test(path.relative(aside, file))),
         project: (head, records, state, options = {}) =>
             createProjector({folder, aside, staging, store, cloner, onStep: options.onStep})
                 .project(head, records, state, options.recorded),

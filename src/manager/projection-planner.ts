@@ -5,7 +5,7 @@ import {DiskFile, FolderListing, hashDiskFiles, listFolder, locate, looksUnchang
 import {FolderEntry, isEdited, markEdited} from "@/manager/folder-state"
 import {foldersAbove} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
-import {AsideFile} from "@/manager/projection-manifest"
+import {Placement} from "@/manager/projection-manifest"
 import {ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 export interface Target {
@@ -22,19 +22,19 @@ export interface Add {
 
 /** A file to take out of the folder, to its new path or to be removed. */
 export interface Outgoing {
-    readonly file: AsideFile
+    /** Where it is now, with the entry it has had. */
+    readonly file: Placement
     /** The entry for it from now on, at its new path or, if it has to stay, at its old one. */
     readonly entry: FolderEntry
 }
 
 export interface Move extends Outgoing {
     readonly to: Target
-    readonly wanted: ContentHash
 }
 
-/** What a projection does. The parts that change as it goes on are changed in place. */
+/** What a projection does. `kept` and `staying` grow as it goes on. */
 export interface Plan {
-    /** Entries of the files that stay where they are. */
+    /** Entries of the files that stay where they are. Those whose file is missing have none. */
     readonly entries: Map<LibraryPath, FolderEntry>
     readonly kept: Set<LibraryPath>
     /** Keys of paths where a file stays although the journal has it elsewhere, or not at all. */
@@ -59,11 +59,12 @@ function splitBlocked<T extends {readonly to: Target}>(items: readonly T[], stay
 }
 
 /** Leaves out what is blocked. A blocked move stays at its old path, and so may block another in turn. */
-export function settleBlocked<A extends Add>(moves: readonly Move[], adds: readonly A[], staying: Set<string>): {
-    moves: Move[]; adds: A[]; blockedMoves: Move[]; blockedPaths: LibraryPath[]
+export function settleBlocked<M extends {readonly file: Placement; readonly to: Target}, A extends {readonly to: Target}>(
+    moves: readonly M[], adds: readonly A[], staying: Set<string>): {
+    moves: M[]; adds: A[]; blockedMoves: M[]; blockedPaths: LibraryPath[]
 } {
     let free = [...moves]
-    const blockedMoves: Move[] = []
+    const blockedMoves: M[] = []
     for (let more = staying.size > 0; more;) {
         const [stillFree, blocked] = splitBlocked(free, staying)
         blocked.forEach(move => {
@@ -119,11 +120,15 @@ function obstacles(folder: string, listing: FolderListing, trackedKeys: Readonly
         }
         // The disk itself is asked too: it may treat names as equal that differ in letter case. Placing would
         // refuse as well, but only after files had been moved out and back.
-        for (const name of foldersAbove(to.name)) {
+        // From the top, because nothing can be asked about names below a link.
+        for (const name of foldersAbove(to.name).reverse()) {
             const kind = kinds.get(name) ?? look(name)
             kinds.set(name, kind)
-            if (await kind === 'other' || (await kind === 'file' && !trackedKeys.has(pathKey(name)))) {
-                return true
+            if (await kind === 'none') {
+                return false
+            }
+            if (await kind !== 'folder') {
+                return await kind === 'other' || !trackedKeys.has(pathKey(name))
             }
         }
         return await look(to.name) === 'other'
@@ -158,6 +163,16 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
     const read = await hashDiskFiles(folder, doubtful)
     const hashes = new Map(doubtful.map((file, index) => [file, read[index]]))
 
+    /** The sample without a file whose content the journal wants at this path, if this is that content. */
+    const wantedAt = new Map<LibraryPath, SampleRecord>()
+    if (doubtful.length > 0) {
+        for (const record of live.values()) {
+            if (!mainPath.has(record.id)) {
+                wantedAt.set(record.path, record)
+            }
+        }
+    }
+
     const targetOf = diskNames(listing.folders)
     const entries = new Map<LibraryPath, FolderEntry>()
     const kept = new Set<LibraryPath>()
@@ -178,25 +193,28 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
         const record = mainPath.get(entry.id) === name ? live.get(entry.id) : undefined
         const wanted = record?.content.hash
         const replaceable = hash === entry.hash || recorded.has(hash)
-        if (record && (hash === wanted || (entry.hash === wanted && !replaceable))) {
-            // The right content, or an unrecorded edit of it, which goes where the sample goes.
+        const other = wantedAt.get(name)
+        if (hash !== entry.hash && hash !== wanted && other?.content.hash === hash) {
+            done.add(other.id)
+            entries.set(name, {id: other.id, hash, size, mtimeMs})
+        } else if (record && (hash === wanted || !replaceable)) {
+            // The right content, or an unrecorded edit, which goes where its sample goes. New content waits.
+            if (hash !== wanted && entry.hash !== wanted) {
+                kept.add(record.path)
+            }
             const next = hash === wanted ? {id: entry.id, hash, size, mtimeMs} : now
             done.add(record.id)
             if (record.path === name) {
                 entries.set(name, next)
             } else {
-                const to = targetOf(record.path)
-                moves.push({file: {...outgoing, to}, entry: next, to, wanted: record.content.hash})
+                moves.push({file: outgoing, entry: next, to: targetOf(record.path)})
             }
         } else if (replaceable) {
-            removals.push({file: {...outgoing, to: null}, entry: now})
+            removals.push({file: outgoing, entry: now})
         } else {
             entries.set(name, now)
             kept.add(name)
             staying.add(pathKey(name))
-            if (record?.path === name) {
-                done.add(record.id)
-            }
         }
     }
     const adds = [...live.values()].filter(({id}) => !done.has(id))
@@ -224,11 +242,12 @@ export async function makePlan(folder: string, records: Iterable<SampleRecord>, 
     const isObstructed = obstacles(folder, listing, trackedKeys)
 
     /** Whether a target is free. An unknown file that already is what belongs there is taken over. */
-    async function fateOf(to: Target, id: SampleId, wanted: ContentHash): Promise<'free' | 'adopted' | 'blocked'> {
+    async function fateOf(to: Target, {id, hash}: {id: SampleId; hash: ContentHash | null}):
+        Promise<'free' | 'adopted' | 'blocked'> {
         const other = occupant.get(to.path)
-        if (other?.hash === wanted) {
+        if (other && other.hash === hash) {
             const {size, mtimeMs} = other.file
-            entries.set(to.path, {id, hash: wanted, size, mtimeMs})
+            entries.set(to.path, {id, hash: other.hash, size, mtimeMs})
             return 'adopted'
         }
         return other || await isObstructed(to) ? 'blocked' : 'free'
@@ -236,21 +255,23 @@ export async function makePlan(folder: string, records: Iterable<SampleRecord>, 
 
     const removals = [...plan.removals]
     const freeMoves: Move[] = []
-    const moveFates = await mapLimited(moves, FILES_AT_ONCE, move => fateOf(move.to, move.entry.id, move.wanted))
+    const moveFates = await mapLimited(moves, FILES_AT_ONCE, ({to, entry}) =>
+        // Not for an edited file, which has to stay the only one of its sample.
+        fateOf(to, {id: entry.id, hash: isEdited(entry) ? null : entry.hash}))
     moves.forEach((move, index) => {
-        const {file, entry, to, wanted} = move
+        const {file, entry, to} = move
         if (moveFates[index] === 'free') {
             freeMoves.push(move)
-        } else if (moveFates[index] === 'adopted' && !isEdited(entry) && entry.hash === wanted) {
-            removals.push({file: {...file, to: null}, entry})
+        } else if (moveFates[index] === 'adopted') {
+            removals.push({file, entry})
         } else {
             entries.set(file.line.path, entry)
             staying.add(pathKey(file.line.path))
-            kept.add(moveFates[index] === 'adopted' ? file.line.path : to.path)
+            kept.add(to.path)
         }
     })
     const addFates = await mapLimited(adds, FILES_AT_ONCE,
-        ({to, record}) => fateOf(to, record.id, record.content.hash))
+        ({to, record}) => fateOf(to, {id: record.id, hash: record.content.hash}))
     adds.filter((_, index) => addFates[index] === 'blocked').forEach(({to}) => kept.add(to.path))
     const freeAdds = adds.filter((_, index) => addFates[index] === 'free')
 

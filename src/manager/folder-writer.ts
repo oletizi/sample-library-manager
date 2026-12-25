@@ -1,10 +1,8 @@
-import {lstat, mkdir, readdir, rmdir, unlink} from "node:fs/promises"
+import {lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
-import {BlobStore, hashFile} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, flushFolder, mapLimited, moveWithoutReplacing} from "@/manager/files"
 import {isIgnored} from "@/manager/folder-scanner"
-import {ContentHash, LibraryPath} from "@/manager/types"
 
 /** Changes the sample folder without ever replacing a file or following a link. */
 export interface FolderWriter {
@@ -14,12 +12,12 @@ export interface FolderWriter {
      */
     place(from: string, name: string): Promise<boolean>
     /**
-     * Returns a file from aside to its old name: true. If that is taken, removes the file if it is stored
-     * and its content is the one given, which is that of its state entry: null. Otherwise places it beside, and gives the path of that.
+     * Takes a file out of the sample folder. Throws if a folder above it is no longer a real one: the name
+     * may lead out of the library then.
      */
-    giveBack(from: string, name: string, unedited: ContentHash): Promise<true | null | LibraryPath>
-    /** Notes that a file was taken from the folder, so that flush covers it. */
-    left(name: string): void
+    take(name: string, to: string): Promise<void>
+    /** A free name for a file whose own name is taken: `name (recovered).ext` in the nearest usable folder. */
+    freeNameBeside(name: string): Promise<string>
     /** Removes those of the folders, and of the folders holding them, that hold nothing but .DS_Store. */
     removeEmpty(folders: Iterable<string>, except: ReadonlySet<string>): Promise<void>
     /** Returns once the names in all changed folders are on the disk. */
@@ -40,9 +38,38 @@ export function foldersAbove(name: string): string[] {
     return found
 }
 
-export function createFolderWriter(folder: string, store: BlobStore): FolderWriter {
+/** The longest name in bytes on Linux. APFS allows 255 UTF-16 units, which are never more than the bytes. */
+const NAME_BYTES = 255
+/** Longer ones are not extensions but part of the name. */
+const EXTENSION_BYTES = 32
+
+/** `name (recovered).ext`, or `name (recovered 2).ext` and so on, with the name shortened to fit. */
+export function recoveredName(name: string, number: number): string {
+    const found = path.extname(name)
+    const extension = Buffer.byteLength(found) > EXTENSION_BYTES ? '' : found
+    const ending = ` (recovered${number === 1 ? '' : ` ${number}`})${extension}`
+    const room = NAME_BYTES - Buffer.byteLength(ending)
+    let stem = ''
+    let bytes = 0
+    // By visible character, so that none is cut in half.
+    for (const {segment} of new Intl.Segmenter().segment(name.slice(0, name.length - extension.length))) {
+        bytes += Buffer.byteLength(segment)
+        if (bytes > room) {
+            break
+        }
+        stem += segment
+    }
+    return stem + ending
+}
+
+export function createFolderWriter(folder: string): FolderWriter {
     const real = new Set<string>(['.'])
     const changed = new Set<string>()
+
+    function forgetFolders(): void {
+        real.clear()
+        real.add('.')
+    }
 
     /** Whether the name is a folder reached without any link. */
     async function isRealFolder(name: string, create: boolean): Promise<boolean> {
@@ -92,33 +119,44 @@ export function createFolderWriter(folder: string, store: BlobStore): FolderWrit
         return true
     }
 
-    async function placeBeside(from: string, name: string): Promise<LibraryPath> {
-        const {name: stem, ext} = path.parse(name)
+    async function take(name: string, to: string): Promise<void> {
+        // Asked anew each time, since a link may have taken a folder's place meanwhile.
+        for (const dir of foldersAbove(name).reverse()) {
+            if (!(await lstat(path.join(folder, dir))).isDirectory()) {
+                throw new ManagerError('FOLDER_UNAVAILABLE',
+                    `${dir} in ${folder} is no longer a folder. Nothing was lost: run the command again`, [dir])
+            }
+        }
+        await rename(path.join(folder, name), to)
+        changed.add(path.dirname(name))
+    }
+
+    async function isFree(name: string): Promise<boolean> {
+        try {
+            await lstat(path.join(folder, name))
+            return false
+        } catch (e) {
+            if (errorCode(e) === 'ENOENT') {
+                return true
+            }
+            throw e
+        }
+    }
+
+    async function freeNameBeside(name: string): Promise<string> {
         // The top folder can always be entered.
         for (const dir of [...foldersAbove(name), '.']) {
             if (!await isRealFolder(dir, true)) {
                 continue
             }
             for (let number = 1; ; number++) {
-                const beside = path.join(dir, `${stem} (recovered${number === 1 ? '' : ` ${number}`})${ext}`)
-                if (await place(from, beside)) {
-                    return beside.normalize('NFC')
+                const beside = path.join(dir, recoveredName(path.basename(name), number))
+                if (await isFree(beside)) {
+                    return beside
                 }
             }
         }
-        throw new ManagerError('FOLDER_UNAVAILABLE', `Cannot put ${from} back into ${folder}`, [from])
-    }
-
-    async function giveBack(from: string, name: string, unedited: ContentHash): Promise<true | null | LibraryPath> {
-        if (await place(from, name)) {
-            return true
-        }
-        const {hash} = await hashFile(from)
-        if (hash === unedited && await store.has(hash)) {
-            await unlink(from)
-            return null
-        }
-        return placeBeside(from, name)
+        throw new ManagerError('FOLDER_UNAVAILABLE', `There is no sample folder at ${folder}`, [folder])
     }
 
     async function removeIfEmpty(name: string): Promise<void> {
@@ -142,6 +180,8 @@ export function createFolderWriter(folder: string, store: BlobStore): FolderWrit
             }
             throw e
         }
+        // On a disk that ignores case, the removed folder may be known under another spelling too.
+        forgetFolders()
         changed.add(path.dirname(name))
     }
 
@@ -151,17 +191,11 @@ export function createFolderWriter(folder: string, store: BlobStore): FolderWrit
             all.add(name)
             foldersAbove(name).forEach(dir => all.add(dir))
         }
-        // On a disk that ignores case, a removed folder may be known under another spelling too.
-        const forget = () => {
-            real.clear()
-            real.add('.')
-        }
-        forget()
+        forgetFolders()
         // The longest first, so that a folder comes after those in it.
         for (const name of [...all].filter(name => !except.has(name)).sort((a, b) => b.length - a.length)) {
             await removeIfEmpty(name)
         }
-        forget()
     }
 
     async function flush(): Promise<void> {
@@ -178,5 +212,5 @@ export function createFolderWriter(folder: string, store: BlobStore): FolderWrit
         changed.clear()
     }
 
-    return {place, giveBack, left: name => void changed.add(path.dirname(name)), removeEmpty, flush}
+    return {place, take, freeNameBeside, removeEmpty, flush}
 }

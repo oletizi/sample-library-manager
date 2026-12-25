@@ -1,20 +1,21 @@
 import {randomUUID} from "node:crypto"
-import {chmod, lstat, mkdir, readdir, rename, rm, stat, unlink} from "node:fs/promises"
+import {chmod, lstat, mkdir, readdir, rm, stat, unlink} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, hashFile} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
 import {errorCode, flushFile, mapLimited, thenCleanUp} from "@/manager/files"
-import {FolderEntry, FolderState, markEdited} from "@/manager/folder-state"
+import {FolderState, markEdited, StateLine} from "@/manager/folder-state"
 import {createFolderWriter, foldersAbove, FolderWriter} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
 import {
-    Aside, AsideFile, createAside, discardAside, identify, isSaved, Manifest, openAside, recover, settle, StepListener,
+    addedFile, Aside, asideFile, beginAside, changesBetween, discardAside, identify, isSaved, makeAsideFolder, Note, openAside,
 } from "@/manager/projection-manifest"
-import {Add, makePlan, Plan, settleBlocked} from "@/manager/projection-planner"
+import {Add, makePlan, Move, Plan, settleBlocked, Target} from "@/manager/projection-planner"
+import {describeFolder, giveBack, recover, StepListener, StoredCheck} from "@/manager/projection-recovery"
 import {ChangeId, ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
 
-export type {StepListener} from "@/manager/projection-manifest"
+export type {StepListener} from "@/manager/projection-recovery"
 
 export interface Projection {
     /** One entry for each file the tool stands behind. The caller saves it. */
@@ -23,8 +24,8 @@ export interface Projection {
     readonly written: number
     readonly removed: number
     /**
-     * Files left alone where the journal wanted something else, because they hold unrecorded edits or are
-     * unknown, paths that something in the way made unusable, and files that had to be put beside their path.
+     * Paths that do not hold what the journal wants, because of an unrecorded edit, an unknown file, something
+     * else in the way, or a damaged stored copy; and files that had to be put beside their path.
      */
     readonly kept: readonly LibraryPath[]
 }
@@ -40,20 +41,33 @@ export interface Projector {
         recorded?: ReadonlySet<ContentHash>): Promise<Projection>
 }
 
-interface Staged extends Add {
+/** An added file, ready to be placed. */
+interface Staged {
     readonly file: string
-    readonly entry: FolderEntry
+    readonly to: Target
+    readonly line: StateLine
+}
+
+/** A file waiting in aside to go to a new path. */
+interface Traveller extends Move {
+    readonly index: number
+}
+
+interface Counts {
+    readonly written: number
+    readonly removed: number
 }
 
 const FILES_AT_ONCE = 8
 const STAGING_PREFIX = 'project-'
 
-/** What an interrupted projection changed, for the manifest of the one that goes on from there. */
-function difference(before: ReadonlyMap<LibraryPath, FolderEntry>,
-    after: ReadonlyMap<LibraryPath, FolderEntry>): Manifest['recovered'] {
-    return {
-        gone: [...before.keys()].filter(name => !after.has(name)),
-        set: [...after].filter(([name, entry]) => before.get(name) !== entry).map(([name, entry]) => ({path: name, ...entry})),
+/** Asks the store about each content once, since it reads the whole stored copy. */
+function checkOnce(store: BlobStore): StoredCheck {
+    const answers = new Map<ContentHash, Promise<boolean>>()
+    return hash => {
+        const answer = answers.get(hash) ?? store.verify(hash)
+        answers.set(hash, answer)
+        return answer
     }
 }
 
@@ -76,21 +90,35 @@ export function createProjector(deps: {
     const {folder, aside, staging, store, cloner} = deps
     const onStep: StepListener = deps.onStep ?? (() => undefined)
 
-    /** Copies the content out of the store, before anything in the folder is touched. */
-    async function stage(adds: readonly Add[], work: string): Promise<Staged[]> {
-        const hashes = [...new Set(adds.map(({record}) => record.content.hash))]
-        const present = await mapLimited(hashes, FILES_AT_ONCE, hash => store.has(hash))
-        const lacking = hashes.filter((_, index) => !present[index])
-        if (lacking.length > 0) {
-            const paths = adds.filter(({record}) => lacking.includes(record.content.hash)).map(({to}) => to.path)
-            throw new ManagerError('MISSING_CONTENT', `The store lacks the content of ${paths.length} samples, `
-                + `such as ${JSON.stringify(paths[0])}. The sample folder was left as it was`, paths)
+    /** Copies the content out of the store into the projection's folder, before the sample folder is touched. */
+    async function stage(adds: readonly Add[], dir: string, cloning: string): Promise<Staged[]> {
+        const copies = adds.map((add, index) => ({...add, file: addedFile(dir, index)}))
+        // One copy of each content from the store, and further ones from those that are made: a command can
+        // copy many files at once only if their names differ, and in the store the same content has one name.
+        const made = new Map<ContentHash, string[]>()
+        for (let rest = copies; rest.length > 0;) {
+            const pairs: {from: string; to: string}[] = []
+            const sources = new Map([...made].map(([hash, files]) => [hash, [...files]]))
+            const later: typeof copies = []
+            for (const copy of rest) {
+                const {hash} = copy.record.content
+                const unused = sources.get(hash) ?? [store.pathOf(hash)]
+                sources.set(hash, unused)
+                const from = unused.pop()
+                if (from === undefined) {
+                    later.push(copy)
+                    continue
+                }
+                pairs.push({from, to: copy.file})
+                const files = made.get(hash) ?? []
+                made.set(hash, files)
+                files.push(copy.file)
+            }
+            await cloner.clone(pairs, cloning)
+            rest = later
         }
-        const copies = adds.map((add, index) => ({...add, file: path.join(work, 'files', `${index}`)}))
-        await cloner.clone(copies.map(({record, file}) => ({from: store.pathOf(record.content.hash), to: file})),
-            path.join(work, 'cloning'))
         return mapLimited(copies, FILES_AT_ONCE, async copy => {
-            const {file, record: {id, content}} = copy
+            const {file, to, record: {id, content}} = copy
             await chmod(file, 0o644)
             if (!cloner.sharesBlocks) {
                 // Shared blocks were flushed when they were stored.
@@ -102,97 +130,107 @@ export function createProjector(deps: {
                     + `${size} bytes instead of ${content.size}`, [content.hash])
             }
             onStep('staged')
-            return {...copy, entry: {id, hash: content.hash, size, mtimeMs}}
+            return {file, to, line: {path: to.path, id, hash: content.hash, size, mtimeMs}}
         })
     }
 
+    async function requireStored(adds: readonly Add[]): Promise<void> {
+        const hashes = [...new Set(adds.map(({record}) => record.content.hash))]
+        const present = await mapLimited(hashes, FILES_AT_ONCE, hash => store.has(hash))
+        const lacking = new Set(hashes.filter((_, index) => !present[index]))
+        if (lacking.size > 0) {
+            const paths = adds.filter(({record}) => lacking.has(record.content.hash)).map(({to}) => to.path)
+            throw new ManagerError('MISSING_CONTENT', `The store lacks the content of ${paths.length} samples, `
+                + `such as ${JSON.stringify(paths[0])}. The sample folder was left as it was`, paths)
+        }
+    }
+
     /** Carries out the plan and returns how many files were written and removed. */
-    async function carryOut(plan: Plan, staged: readonly Staged[], current: Aside | null, writer: FolderWriter,
-        recorded: ReadonlySet<ContentHash>): Promise<{written: number; removed: number}> {
-        const {entries, kept, staying, moves, removals} = plan
-        const back: number[] = []
+    async function carryOut(current: Aside, {moves, removals, kept, staying}: Plan, staged: readonly Staged[],
+        writer: FolderWriter, isStored: StoredCheck, recorded: ReadonlySet<ContentHash>): Promise<Counts> {
+        const {dir, manifest: {files, emptied}} = current
         let removed = 0
         let written = 0
-        const asideFile = (index: number): string => path.join(current?.dir ?? aside, `${index}`)
-
-        async function putBack(index: number, file: AsideFile, entry: FolderEntry): Promise<void> {
-            const outcome = await writer.giveBack(asideFile(index), file.name, file.line.hash)
-            if (outcome === true) {
-                entries.set(file.line.path, entry)
-            } else if (outcome !== null) {
-                kept.add(outcome)
-            }
-            back.push(index)
-        }
-
-        const all = [...moves, ...removals]
-        for (const [index, {file}] of all.entries()) {
-            await rename(path.join(folder, file.name), asideFile(index))
-            writer.left(file.name)
+        for (const [index, {name}] of files.entries()) {
+            await writer.take(name, asideFile(dir, index))
             onStep('moved')
         }
 
-        const addAt = new Map(staged.map(add => [add.to.path, add]))
+        await current.note({phase: 'removing'})
+        const travellers: Traveller[] = moves.map((move, index) => ({...move, index}))
+        const addAt = new Map(staged.map(add => [add.line.path, add]))
+        const addOf = new Map(staged.map(add => [add.line.id, add]))
+        const dropAdd = ({line}: Staged): void => {
+            addAt.delete(line.path)
+            addOf.delete(line.id)
+        }
         for (const [offset, {file, entry}] of removals.entries()) {
             const index = moves.length + offset
-            const {line} = file
-            const {size, mtimeMs} = await lstat(asideFile(index))
-            const {hash} = await hashFile(asideFile(index))
-            const add = addAt.get(line.path)
-            if (add?.record.content.hash === hash) {
-                // It already is what the journal wants here.
-                addAt.delete(line.path)
-                await putBack(index, file, {id: add.record.id, hash, size, mtimeMs})
-            } else if ((hash === line.hash || recorded.has(hash)) && await store.has(hash)) {
-                await unlink(asideFile(index))
+            const {name, line} = file
+            const {size, mtimeMs} = await lstat(asideFile(dir, index))
+            const {hash} = await hashFile(asideFile(dir, index))
+            const own = addOf.get(line.id)
+            const here = addAt.get(line.path)
+            const isWanted = own?.line.hash === hash
+            if (!isWanted && here?.line.hash === hash) {
+                // It already is what the journal wants here, for another sample.
+                dropAdd(here)
+                await current.note({index, goes: 'back', name, line: {...here.line, size, mtimeMs}})
+                await giveBack(current, index, writer, isStored)
+            } else if (!isWanted && (hash === line.hash || recorded.has(hash)) && await isStored(hash)) {
+                await unlink(asideFile(dir, index))
                 removed++
             } else {
-                staying.add(pathKey(line.path))
-                kept.add(line.path)
-                await putBack(index, file, hash === line.hash ? entry : markEdited(line))
+                const now = isWanted ? {id: line.id, hash, size, mtimeMs} : hash === line.hash ? entry : markEdited(line)
+                if (own) {
+                    // It goes where its sample goes, and the new content waits.
+                    dropAdd(own)
+                    travellers.push({index, file, entry: now, to: own.to})
+                    await current.note({index, goes: 'elsewhere', name: own.to.name, line: {...now, path: own.to.path}})
+                    if (!isWanted) {
+                        kept.add(own.to.path)
+                    }
+                } else {
+                    staying.add(pathKey(line.path))
+                    kept.add(line.path)
+                    await current.note({index, goes: 'back', name, line: {...now, path: line.path}})
+                    await giveBack(current, index, writer, isStored)
+                }
             }
             onStep('removed')
         }
-        const {blockedMoves, blockedPaths, ...free} = settleBlocked(moves, [...addAt.values()], staying)
-        blockedPaths.forEach(name => kept.add(name))
-        for (const move of blockedMoves) {
-            await putBack(moves.indexOf(move), move.file, move.entry)
-            onStep('removed')
+        const back = ({index, file: {name, line}, entry}: Traveller): Note =>
+            ({index, goes: 'back', name, line: {...entry, path: line.path}})
+        const free = settleBlocked(travellers, [...addAt.values()], staying)
+        free.blockedPaths.forEach(name => kept.add(name))
+        if (free.blockedMoves.length > 0) {
+            await current.note(...free.blockedMoves.map(back))
+        }
+        for (const {index} of free.blockedMoves) {
+            onStep(await giveBack(current, index, writer, isStored))
         }
 
-        if (current) {
-            await settle(current.dir, back)
-            // Before placing: a file may take the place of a folder, or a folder's name change its letter case.
-            const needed = new Set([...free.moves, ...free.adds].flatMap(({to}) => foldersAbove(to.name)))
-            await writer.removeEmpty(current.manifest.emptied, needed)
-        }
-
-        const freeMoves = new Set(free.moves)
-        for (const [index, move] of moves.entries()) {
-            if (!freeMoves.has(move)) {
-                continue
-            }
-            if (await writer.place(asideFile(index), move.to.name)) {
-                entries.set(move.to.path, move.entry)
-            } else if (current) {
-                kept.add(move.to.path)
-                await settle(current.dir, [...back, index])
-                await putBack(index, move.file, move.entry)
+        await current.note({phase: 'placing'})
+        // Before placing: a file may take the place of a folder, or a folder's name change its letter case.
+        await writer.removeEmpty(emptied, new Set([...free.moves, ...free.adds].flatMap(({to}) => foldersAbove(to.name))))
+        for (const traveller of free.moves) {
+            const {index, to} = traveller
+            if (!await writer.place(asideFile(dir, index), to.name)) {
+                kept.add(to.path)
+                await current.note(back(traveller))
+                await giveBack(current, index, writer, isStored)
             }
             onStep('placed')
         }
-        for (const {file, to, entry} of free.adds) {
+        for (const {file, to} of free.adds) {
             if (await writer.place(file, to.name)) {
-                entries.set(to.path, entry)
                 written++
             } else {
                 kept.add(to.path)
             }
             onStep('placed')
         }
-        if (current) {
-            await writer.removeEmpty(current.manifest.emptied, new Set())
-        }
+        await writer.removeEmpty(emptied, new Set())
         await writer.flush()
         return {written, removed}
     }
@@ -209,38 +247,66 @@ export function createProjector(deps: {
         recorded: ReadonlySet<ContentHash> = new Set()): Promise<Projection> {
         await requireFolder(folder)
         await clearStaging()
-        const writer = createFolderWriter(folder, store)
+        const writer = createFolderWriter(folder)
+        const isStored = checkOnce(store)
         const last = await openAside(aside)
         const unfinished = last && !await isSaved(last, state) ? last : null
         if (last && !unfinished) {
             await discardAside(last.dir)
         }
-        const {entries: before, kept: beside} = unfinished
-            ? await recover(unfinished, state, writer, onStep)
-            : {entries: state.entries, kept: []}
-        const plan = await makePlan(folder, records, before, recorded)
-        beside.forEach(name => plan.kept.add(name))
+        if (unfinished) {
+            await recover(unfinished, writer, isStored, onStep)
+        }
+        const before = unfinished ? await describeFolder(unfinished, state.entries) : {entries: state.entries, beside: []}
+        const plan = await makePlan(folder, records, before.entries, recorded)
+        const {moves, removals, adds, kept} = plan
+        const others = changesBetween(state.entries, plan.entries)
+        const emptied = new Set([
+            ...[...moves, ...removals].map(({file}) => path.dirname(file.name)).filter(name => name !== '.'),
+            ...unfinished?.manifest.emptied ?? [],
+        ])
+        const result = (entries: FolderState['entries'], beside: readonly LibraryPath[], counts: Counts): Projection =>
+            ({state: {applied: head, entries}, ...counts, kept: [...new Set([...kept, ...beside])]})
 
-        const work = path.join(staging, `${STAGING_PREFIX}${randomUUID()}`)
-        const results: {written: number; removed: number}[] = []
-        await thenCleanUp(async () => {
-            const staged = await stage(plan.adds, work)
-            const files = [...plan.moves, ...plan.removals].map(({file}) => file)
-            let current: Aside | null = null
-            if (files.length > 0 || unfinished) {
-                current = await createAside(aside, {
-                    version: 1, head, givenState: identify(state), recovered: difference(state.entries, before),
-                    replaces: unfinished && path.basename(unfinished.dir), files,
-                    emptied: [...new Set([...files.map(({name}) => path.dirname(name)).filter(name => name !== '.'),
-                        ...unfinished?.manifest.emptied ?? []])],
-                })
-            }
+        const isIdle = moves.length + removals.length + adds.length === 0
+        if (isIdle && (!unfinished || others.gone.length + others.set.length + before.beside.length === 0)) {
             if (unfinished) {
+                await writer.removeEmpty(emptied, new Set())
+                await writer.flush()
                 await discardAside(unfinished.dir)
             }
-            results.push(await carryOut(plan, staged, current, writer, recorded))
-        }, () => rm(work, {recursive: true, force: true}))
-        return {state: {applied: head, entries: plan.entries}, ...results[0], kept: [...plan.kept]}
+            return result(plan.entries, before.beside, {written: 0, removed: 0})
+        }
+
+        await requireStored(adds)
+        const dir = await makeAsideFolder(aside)
+        const cloning = path.join(staging, `${STAGING_PREFIX}${randomUUID()}`)
+        const staged: Staged[] = []
+        await thenCleanUp(async () => {
+            try {
+                (await stage(adds, dir, cloning)).forEach(add => staged.push(add))
+            } catch (e) {
+                // Nothing has begun. If this fails too, the next projection does it.
+                await discardAside(dir).catch(() => undefined)
+                throw e
+            }
+        }, () => rm(cloning, {recursive: true, force: true}))
+        const current = await beginAside(dir, {
+            version: 1, head, givenState: identify(state), others,
+            files: [
+                ...moves.map(({file, entry, to}) => ({...file, to: {name: to.name, line: {...entry, path: to.path}}})),
+                ...removals.map(({file}) => ({...file, to: null})),
+            ],
+            adds: staged.map(({to, line}) => ({name: to.name, line})),
+            beside: before.beside, emptied: [...emptied],
+            replaces: unfinished && path.basename(unfinished.dir),
+        })
+        if (unfinished) {
+            await discardAside(unfinished.dir)
+        }
+        const counts = await carryOut(current, plan, staged, writer, isStored, recorded)
+        const {entries, beside, released} = await describeFolder(current, state.entries)
+        return result(entries, [...beside, ...released], counts)
     }
 
     return {project}

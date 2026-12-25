@@ -1,7 +1,10 @@
 import fs from "node:fs"
 import path from "node:path"
 import {scanFolder} from "@/manager/folder-scanner"
+import {createCloner} from "@/manager/file-cloner"
 import {FolderState} from "@/manager/folder-state"
+import {createCommandRunner} from "@/manager/process"
+import {createProjector} from "@/manager/projector"
 import {LibraryPath, SampleRecord} from "@/manager/types"
 import {createSampleFolder, HEAD_1, HEAD_2, hashOf, record, SampleFolder} from "./sample-folder"
 
@@ -299,6 +302,53 @@ test('touches neither of two files with one NFC name, where the disk allows them
         expect((await lab.project(HEAD_2, [record(1, nfc, 'new')], state)).kept).toEqual([nfc])
         expect(lab.contents()).toEqual({[nfc]: 'two'})
     }
+})
+
+test('copies a thousand identical files with a few commands', async () => {
+    await lab.ingest('same')
+    let commands = 0
+    const real = createCommandRunner()
+    const cloner = createCloner({
+        run: (command, args, options) => {
+            commands++
+            return real.run(command, args, options)
+        },
+    }, false)
+    const {folder, aside, staging, store} = lab
+    const records = Array.from({length: 1000}, (_, index) => record(index, `s/${index}.wav`, 'same'))
+    const result = await createProjector({folder, aside, staging, store, cloner})
+        .project(HEAD_2, records, {applied: null, entries: new Map()})
+    expect(result.written).toBe(1000)
+    expect(new Set(Object.values(lab.contents()))).toEqual(new Set(['same']))
+    expect(commands).toBeLessThanOrEqual(11)
+})
+
+test('takes nothing out through a folder that became a link meanwhile', async () => {
+    const state = await given({'a/k.wav': 'one', 'b/l.wav': 'two'})
+    const elsewhere = path.join(lab.root, 'elsewhere')
+    const records = [record(1, 'k.wav', 'one'), record(2, 'l.wav', 'two')]
+    await expect(lab.project(HEAD_2, records, state, {
+        onStep: () => {
+            if (!fs.existsSync(elsewhere)) {
+                fs.renameSync(at('b'), elsewhere)
+                fs.symlinkSync(elsewhere, at('b'))
+            }
+        },
+    })).rejects.toMatchObject({code: 'FOLDER_UNAVAILABLE'})
+    expect(fs.readdirSync(elsewhere)).toEqual(['l.wav'])
+    const result = await lab.project(HEAD_2, records, state)
+    expect(result.kept).toEqual([])
+    expect(fs.readdirSync(elsewhere)).toEqual(['l.wav'])
+    expect(lab.read('k.wav')).toBe('one')
+    expect(lab.read('l.wav')).toBe('two')
+})
+
+test('a link to itself does not stop the rest', async () => {
+    const state = await given({'a.wav': 'one', 'b.wav': 'two'})
+    fs.symlinkSync('LOOP', at('LOOP'))
+    const result = await lab.project(HEAD_2, [record(1, 'loop/deep/a.wav', 'one'), record(2, 'c.wav', 'two')], state)
+    expect(lab.read('c.wav')).toBe('two')
+    expect(result.kept).toEqual(lab.caseSensitive ? [] : ['loop/deep/a.wav'])
 })
 
 test('works in a folder spelled in another letter case', async () => {
