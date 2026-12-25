@@ -234,7 +234,7 @@ describe('restore', () => {
     })
 })
 
-const HEALTHY = {ok: true, missing: [], damaged: [], affected: [], journal: [], edited: [], unreadable: []}
+const HEALTHY = {ok: true, missing: [], damaged: [], affected: [], journal: [], edited: [], unreadable: [], absent: []}
 
 /** As on a disk that cannot share blocks: macOS then copies in full without saying so, Linux refuses. */
 const fullCopies: CommandRunner = {
@@ -311,7 +311,7 @@ describe('check', () => {
         try {
             expect(await library.check()).toMatchObject({
                 ok: false, missing: [hashOf('snare')], edited: ['Drums/kick.wav'],
-                unreadable: ['Bass/sub.wav', 'Loops'],
+                unreadable: ['Bass/sub.wav', 'Loops'], absent: [],
             })
         } finally {
             closed.forEach(name => fs.chmodSync(name, 0o755))
@@ -344,7 +344,16 @@ describe('check', () => {
         const library = await lab.init(FILES)
         lab.editSecretly('Drums/kick.wav', 'kicK')
         lab.remove('Bass/sub.wav')
-        expect(await library.check()).toMatchObject({...HEALTHY, edited: ['Drums/kick.wav']})
+        expect(await library.check()).toMatchObject(
+            {...HEALTHY, edited: ['Drums/kick.wav'], absent: ['Bass/sub.wav']})
+    })
+
+    test('lists a sample whose place holds no file, and does not fail for it', async () => {
+        const library = await lab.init(FILES)
+        lab.remove('Drums/kick.wav')
+        fs.symlinkSync(lab.data, path.join(lab.folder, 'Drums/kick.wav'))
+        fs.rmSync(path.join(lab.data, 'folder-state'))
+        expect(await library.check()).toMatchObject({...HEALTHY, absent: ['Drums/kick.wav']})
     })
 
     test('finds edits when the note of what was written is lost, without writing it', async () => {

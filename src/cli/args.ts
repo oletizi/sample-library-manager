@@ -58,7 +58,7 @@ export const COMMANDS: readonly Command[] = [
     command('undo <change> [path]', 'Reverse a change, or its part under a path', 1, 2),
     command('redo <change> [path]', 'Reapply an undone change', 1, 2),
     command('restore --at <change> --to <folder>', 'Rebuild an earlier state in another folder', 0, 0, 'at', 'to'),
-    command('check', 'Verify all stored audio and the folder (can take hours)', 0, 0),
+    command('check', 'Verify the stored audio and history, and compare the folder with them (can take hours)', 0, 0),
 ]
 
 export interface Arguments {
@@ -85,6 +85,28 @@ export function wantsJson(argv: readonly string[]): boolean {
     return argv.slice(0, end === -1 ? argv.length : end).some(word => word === '--json' || word === '--json=true')
 }
 
+const isOptionName = (name: string): name is OptionName => name in OPTIONS
+
+/**
+ * Refuses what yargs would get wrong: any value but "true" counts as false to it, so that --dry-run=yes would
+ * carry the command out; and a word such as -dash.wav is taken apart into letters.
+ */
+function requireUnderstood(words: readonly string[]): void {
+    words.forEach((word, index) => {
+        const [, name = '', value = ''] = /^--([^=]+)=(.*)$/s.exec(word) ?? []
+        if (isOptionName(name) && OPTIONS[name].type === 'boolean' && value !== 'true' && value !== 'false') {
+            throw new UsageError(`--${name} takes no value, or true or false, not ${JSON.stringify(value)}`)
+        }
+        // There are no options of one letter. A plain number is left to be an argument.
+        if (/^-[^-]/.test(word) && !/^-\d+(\.\d+)?$/.test(word)) {
+            const before = words[index - 1]?.slice(2) ?? ''
+            const otherwise = isOptionName(before) && OPTIONS[before].type === 'string'
+                ? `write --${before}=${word}` : 'put -- before it'
+            throw new UsageError(`Unknown option: ${word}. If it is a name, ${otherwise}`)
+        }
+    })
+}
+
 /** yargs only splits the words: it must not print, exit, guess numbers or treat any word as a command. */
 function split(words: readonly string[], names: readonly OptionName[]) {
     return yargs([...words])
@@ -108,11 +130,14 @@ export function parseArguments(argv: readonly string[]): Arguments {
     const head = end === -1 ? argv : argv.slice(0, end)
     const literal = end === -1 ? [] : argv.slice(end + 1)
 
-    const everything = Object.keys(OPTIONS).filter((name): name is OptionName => name in OPTIONS)
+    requireUnderstood(head)
+    const everything = Object.keys(OPTIONS).filter(isOptionName)
     const [first, ...others] = [...split(head, everything)._.map(String), ...literal]
     const found = COMMANDS.find(({name}) => name === first)
-    if (first !== undefined && first !== 'help' && !found) {
-        throw new UsageError(`Unknown command: ${first}`)
+    const asked = first === 'help' ? COMMANDS.find(({name}) => name === others[0]) : undefined
+    const unknown = first === 'help' ? (asked ? undefined : others[0]) : (found ? undefined : first)
+    if (unknown !== undefined) {
+        throw new UsageError(`Unknown command: ${unknown}`)
     }
     const values = split(head, [...GLOBAL, ...found?.options ?? []])
     const flag = (name: OptionName): boolean => values[name] === true
@@ -138,7 +163,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         }
     }
     return {
-        command: found ?? null, positionals, help, version,
+        command: found ?? asked ?? null, positionals, help, version,
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
         at: text('at'), to: text('to'),

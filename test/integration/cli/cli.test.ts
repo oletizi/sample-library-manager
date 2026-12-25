@@ -238,7 +238,8 @@ test('check that is not ok exits 1', async () => {
 test('--json prints one JSON value and nothing else', async () => {
     const one = async (...argv: string[]): Promise<unknown> => {
         const ran = await lab.cli(...argv, '--json')
-        expect([argv, ran.err, ran.out.includes('\n')]).toEqual([argv, '', false])
+        const expected = ['init', 'check'].includes(argv[0]) ? expect.stringContaining('long time') : ''
+        expect([argv, ran.err, ran.out.includes('\n')]).toEqual([argv, expected, false])
         return JSON.parse(ran.out)
     }
     lab.write('Samples/pad.wav', 'pad')

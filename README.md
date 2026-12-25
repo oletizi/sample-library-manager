@@ -42,6 +42,9 @@ sample-library init ~/Audio/SamplesCopy
 {"version":1,"folder":"/full/path/to/SamplesCopy"}
 ```
 
+`init` on a folder that is a library already, when no other is configured, connects to it and changes nothing
+else.
+
 Set `SAMPLE_LIBRARY_CONFIG` to the path of another file to keep more than one library.
 
 On a disk that can share space between copies (APFS on macOS, for example), the data folder takes little extra
@@ -64,7 +67,7 @@ room. On other disks every sample takes twice its space, and `init` asks for `--
 | `undo <change> [path]` | Reverse a change, or its part under a path |
 | `redo <change> [path]` | Reapply an undone change |
 | `restore --at <change> --to <folder>` | Rebuild an earlier state in a new or empty folder |
-| `check` | Verify all stored audio and the folder (can take hours) |
+| `check` | Verify the stored audio and history, and list samples missing from or edited in the folder (can take hours) |
 
 A `<change>` is the ID that `log` shows, or at least its first 7 digits.
 
@@ -92,7 +95,7 @@ remove by hand stays in the library and is put back by the next change.
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Error, or `check` found problems |
+| 1 | Error, or `check` found problems (missing or edited files in the folder do not count) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
 | 4 | Done, but some files were left out, kept as they were, or are missing |

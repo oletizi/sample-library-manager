@@ -10,7 +10,7 @@ import {
     changeLine, checkLines, count, paths, plain, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
 import {ManagerError} from "@/manager/errors"
-import {configFile, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
+import {configFile, findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
 import {createCommandRunner} from "@/manager/process"
 import {DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
@@ -45,6 +45,8 @@ function done(value: unknown, lines: readonly string[], code = 0): Outcome {
     return {code, value, lines}
 }
 
+const SLOW = 'Reading the whole library; this can take a long time for a large one.'
+
 function defaultDeps(): LibraryDeps {
     return {runner: createCommandRunner(), now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep: () => undefined}
 }
@@ -63,16 +65,43 @@ async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
     return openLibrary(config.folder, deps)
 }
 
+async function isSameFolder(one: string, other: string): Promise<boolean> {
+    const [a, b] = [await statsIfAny(stat, one), await statsIfAny(stat, other)]
+    return one === other || (a !== null && b !== null && a.dev === b.dev && a.ino === b.ino)
+}
+
+/** Opens a library that is there already and, unless the config names it, writes that. Changes nothing else. */
+async function connect({io, deps}: Context, folder: string, isConfigured: boolean): Promise<Outcome> {
+    const file = configPath(io)
+    const library = await openLibrary(folder, deps)
+    // Read before the config is written, so that it never names a library that cannot be read.
+    const samples = (await library.list()).length
+    if (!isConfigured) {
+        await saveConfig(file, {version: 1, folder: library.folder})
+    }
+    const told = isConfigured ? `${library.folder} is the library already, as ${file} says. It has`
+        : `Found an existing library and connected to it: ${library.folder}, with`
+    return done({folder: library.folder, config: file, samples, existing: true}, [`${told} ${count(samples)}.`])
+}
+
 async function init(context: Context): Promise<Outcome> {
     const {args, io, deps} = context
     const file = configPath(io)
+    const folder = path.resolve(io.cwd, args.positionals[0])
     const current = await loadConfig(file)
     if (current && await statsIfAny(lstat, layoutFor(current.folder).data)) {
+        if (await isSameFolder(current.folder, folder)) {
+            return connect(context, current.folder, true)
+        }
         throw new ManagerError('ALREADY_EXISTS', `${current.folder} is the library already, as ${file} says. To make `
             + 'another one, set SAMPLE_LIBRARY_CONFIG to a different config file', [current.folder])
     }
-    const folder = path.resolve(io.cwd, args.positionals[0])
+    const layout = await findFolder(folder)
+    if (await statsIfAny(lstat, layout.data)) {
+        return connect(context, layout.folder, false)
+    }
     const options = {machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace}
+    io.err(SLOW)
     let library: SampleLibrary
     try {
         library = await initLibrary(folder, options, deps)
@@ -86,7 +115,7 @@ async function init(context: Context): Promise<Outcome> {
     // Last, so that the config never names a library that was not made.
     await saveConfig(file, {version: 1, folder: library.folder})
     const samples = (await library.list()).length
-    return done({folder: library.folder, config: file, samples},
+    return done({folder: library.folder, config: file, samples, existing: false},
         [`The library is ready: ${library.folder}`, `Samples: ${samples}`])
 }
 
@@ -123,17 +152,20 @@ function quoted(word: string): string {
 /** `mv` takes the whole new path; a folder as the target is taken for a slip. */
 async function requireNewPath({args}: Context, library: SampleLibrary, from: LibraryPath, to: LibraryPath):
     Promise<void> {
+    const [typedFrom, typedTo] = args.positionals
+    // A slash at the end asks for the sample to go into a folder of that name, even one that is not there yet.
+    const isIntoNew = typedTo.endsWith('/')
+        && (await library.list(from)).some(record => pathKey(record.path) === pathKey(from))
     // Only the letter case changes.
-    if (to !== '' && pathKey(from) === pathKey(to)) {
+    if (!isIntoNew && to !== '' && pathKey(from) === pathKey(to)) {
         return
     }
-    const isFolder = to === '' || (await statsIfAny(stat, path.join(library.folder, to)))?.isDirectory()
+    const isFolder = isIntoNew || to === '' || (await statsIfAny(stat, path.join(library.folder, to)))?.isDirectory()
         || (await library.list(to)).some(record => isUnder(record.path, to) && pathKey(record.path) !== pathKey(to))
     if (isFolder) {
-        const [typedFrom, typedTo] = args.positionals
         const meant = path.join(typedTo, path.basename(from))
         const marker = typedFrom.startsWith('-') || meant.startsWith('-') ? ['--'] : []
-        throw new ManagerError('PATH_TAKEN', `${JSON.stringify(typedTo)} is a folder, and mv takes the whole new path. `
+        throw new ManagerError('PATH_TAKEN', `${JSON.stringify(typedTo)} names a folder, and mv takes the whole new path. `
             + `Did you mean: ${['sample-library mv', ...marker, quoted(typedFrom), quoted(meant)].join(' ')}`, [to])
     }
 }
@@ -199,6 +231,9 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
         limit: limit === undefined ? undefined : parseLimit(limit),
     }
     const changes = await library.log({...filter, path: await part(context, library, positionals[0])})
+    if (changes.length === 0 && !context.json) {
+        context.io.err('No changes match.')
+    }
     return done(changes, changes.map(changeLine))
 }
 
@@ -237,6 +272,7 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
             return done({written, to}, [`Wrote ${count(written)} to ${to}`])
         }
         case 'check': {
+            io.err(SLOW)
             const report = await library.check()
             return done(report, checkLines(report), report.ok ? 0 : 1)
         }
@@ -291,7 +327,8 @@ function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number 
         io.err(plain(message))
         // What would be affected has been shown already.
         if (code !== 'NEEDS_CONFIRMATION') {
-            details.forEach(detail => io.err(plain(detail)))
+            details.filter(detail => detail !== '' && !message.includes(detail))
+                .forEach(detail => io.err(plain(detail)))
         }
         if (code === 'BAD_USAGE') {
             io.err('See: sample-library --help')

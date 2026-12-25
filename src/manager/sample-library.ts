@@ -247,7 +247,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 const {id, kind} = await findChange(operation.change)
                 if (kind === 'init') {
                     throw new ManagerError('NOTHING_TO_DO',
-                        'The first import cannot be undone: that would empty the library', [id])
+                        'The start of the library cannot be undone', [id])
                 }
                 return planUndo(operation, input, await journal.deltas(id))
             }

@@ -2,6 +2,7 @@
 import path from "node:path"
 import {CheckReport} from "@/manager/check"
 import {LibraryStatus} from "@/manager/library-status"
+import {isUnder} from "@/manager/paths"
 import {ApplyResult} from "@/manager/sample-library"
 import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
 
@@ -49,6 +50,16 @@ function group(title: string, items: readonly string[], isShortened = false): st
         : [`${title} (${items.length}):`, ...(isShortened ? shortened(items) : items).map(item => `  ${item}`)]
 }
 
+const PATHS = new Intl.Collator('en', {numeric: true})
+
+/** By path, with numbers in names by their value: kick 2 before kick 10. */
+function sorted<T>(items: readonly T[], pathOf: (item: T) => LibraryPath): T[] {
+    return [...items].sort((a, b) => PATHS.compare(pathOf(a), pathOf(b)))
+}
+
+/** Where the sample of a delta was, which is where the owner knows it. */
+const wasAt = ({before, after}: RecordDelta): LibraryPath => before?.path ?? after.path
+
 export function deltaLine({before, after}: RecordDelta): string {
     if (before === null) {
         return `add ${after.path}`
@@ -70,7 +81,7 @@ export function deltaLine({before, after}: RecordDelta): string {
 
 /** One line for each sample the plan would change. `known` are the samples the library has now. */
 export function planLines({deltas, ingests, operation}: Plan, known: ReadonlySet<SampleId>, folder: string): string[] {
-    const taken = ingests.map(({source, record}) => {
+    const taken = sorted(ingests, ingest => ingest.record.path).map(({source, record}) => {
         if (known.has(record.id)) {
             return `record the new version of ${record.path}`
         }
@@ -79,7 +90,7 @@ export function planLines({deltas, ingests, operation}: Plan, known: ReadonlySet
         return operation.kind === 'record' && file !== record.path
             ? `add ${record.path} (from ${file})` : `add ${record.path}`
     })
-    return [...deltas.map(deltaLine), ...taken]
+    return [...sorted(deltas, wasAt).map(deltaLine), ...taken]
 }
 
 const REASONS: Record<Skip['reason'], string> = {
@@ -89,7 +100,7 @@ const REASONS: Record<Skip['reason'], string> = {
 }
 
 function skipLines(skipped: readonly Skip[]): string[] {
-    return skipped.map(({path: name, reason}) => `${name}: ${REASONS[reason]}`)
+    return sorted(skipped, skip => skip.path).map(({path: name, reason}) => `${name}: ${REASONS[reason]}`)
 }
 
 export function previewLines(lines: readonly string[], skipped: readonly Skip[]): string[] {
@@ -105,19 +116,26 @@ export function resultLines({change, affected, skipped, kept, missing}: ApplyRes
     ]
 }
 
+const EDITED = 'Edited but not recorded; run: sample-library record'
+const ABSENT = 'Missing from the folder; they are still in the library, and the next change puts them back '
+    + '(to delete one, use sample-library rm)'
+
 export function statusLines(folder: string, status: LibraryStatus): string[] {
     const {samples, bytes, pending, waiting, scan: {edited, unknown, missing, unsupported}} = status
+    const changed = edited.map(edit => edit.path)
+    // Each file is told of once, by the group that says most about it.
+    const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
+    const explained = [...changed, ...unknown, ...gone, ...unsupported]
+    const behind = waiting.filter(name => !explained.some(other => isUnder(name, other)))
     const found = [
-        ...group('Edited but not recorded; run: sample-library record',
-            edited.map(edit => edit.path), true),
+        ...group(EDITED, changed, true),
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
             + 'use sample-library mv, not the Finder)', unknown, true),
-        ...group('Missing from the folder; they are still in the library, and the next change puts them back '
-            + '(to delete one, use sample-library rm)', missing, true),
+        ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files or unusable names); rename or remove them',
             unsupported, true),
         ...group('Not up to date in the folder, because a file is in the way or the audio is missing; record or '
-            + 'move your file, or run: sample-library check', waiting, true),
+            + 'move your file, or run: sample-library check', behind, true),
     ]
     return [
         `Library: ${folder}`,
@@ -129,15 +147,19 @@ export function statusLines(folder: string, status: LibraryStatus): string[] {
 }
 
 export function checkLines(report: CheckReport): string[] {
-    const {ok, missing, damaged, affected, journal, edited, unreadable, sharesBlocks} = report
+    const {ok, missing, damaged, affected, journal, edited, absent, unreadable, sharesBlocks} = report
+    const isAsRecorded = edited.length + absent.length === 0
+    const headline = !ok ? 'Problems were found.'
+        : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
     return [
-        ok ? 'Everything is in order.' : 'Problems were found.',
+        headline,
         ...group('Stored audio that is missing', missing),
         ...group('Stored audio that is damaged or unreadable', damaged),
         ...group('Samples affected by that', affected),
         ...group('Problems in the history', journal),
         ...group('Could not be read in the folder', unreadable),
-        ...group('Edited but not recorded', edited, true),
+        ...group(ABSENT, absent, true),
+        ...group(EDITED, edited, true),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]
 }
@@ -150,7 +172,7 @@ export function showLines(change: Change, deltas: readonly RecordDelta[]): strin
     return [
         `change ${short(change.id)}`, `date ${localTime(change.at)}`, change.summary,
         ...change.target === undefined ? [] : [`reverses ${short(change.target)}`],
-        '', ...deltas.map(deltaLine),
+        '', ...sorted(deltas, wasAt).map(deltaLine),
     ]
 }
 

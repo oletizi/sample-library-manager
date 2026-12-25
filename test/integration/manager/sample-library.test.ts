@@ -180,12 +180,12 @@ describe('undo and redo', () => {
         expect(lab.snapshot()).toEqual({'Bass/sub.wav': 'sub'})
     })
 
-    test('refuses the import, changes that were not undone, and unknown changes', async () => {
+    test('refuses the start of the library, changes that were not undone, and unknown changes', async () => {
         const library = await lab.init(FILES)
         for (const {id} of await library.log()) {
             const refused = await refusal(library.plan({kind: 'undo', change: id}))
             expect(refused.code).toBe('NOTHING_TO_DO')
-            expect(refused.message).toMatch(/first import cannot be undone/)
+            expect(refused.message).toBe('The start of the library cannot be undone')
         }
         const {change} = await carryOut(library, {kind: 'move', from: 'Bass', to: 'Low'})
         for (const id of [change, change.slice(0, 8), 'f'.repeat(40)]) {

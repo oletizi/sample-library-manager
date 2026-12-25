@@ -8,6 +8,7 @@ import {listFolder, locate, OnUnreadable, scanFolder, tolerantHash, UNREADABLE_H
 import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/git-journal"
 import {Layout} from "@/manager/layout"
+import {isUnder} from "@/manager/paths"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
@@ -27,6 +28,8 @@ export interface CheckReport {
     readonly journal: readonly string[]
     /** Samples whose file differs from what the tool wrote. */
     readonly edited: readonly LibraryPath[]
+    /** Live samples that have no file in the folder. Where the folder cannot be read, nothing is said of them. */
+    readonly absent: readonly LibraryPath[]
     /** Files and folders of the sample folder that could not be read, so that nothing is known of them. */
     readonly unreadable: readonly string[]
     /** As measured now. */
@@ -48,9 +51,10 @@ export interface CheckDeps {
 
 const FILES_AT_ONCE = 8
 
-/** The samples whose file differs from what the tool wrote. */
+/** The samples whose file differs from what the tool wrote, and the live samples that have no file. */
 async function compare({layout: {folder}, journal, readState}: CheckDeps,
-    onUnreadable: OnUnreadable): Promise<LibraryPath[]> {
+    unreadable: Set<string>): Promise<Pick<CheckReport, 'edited' | 'absent'>> {
+    const onUnreadable: OnUnreadable = name => unreadable.add(name)
     const look = tolerantHash(folder, onUnreadable)
     const read = async () => {
         const head = await journal.head()
@@ -59,14 +63,16 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps,
     }
     const {state} = await read()
     const {edited} = await scanFolder(folder, state, {rehashAll: true, hash: look, onUnreadable})
-    if (edited.length === 0) {
-        return []
-    }
     // Reading everything takes long, and the tool may have written some of these files meanwhile.
     const now = await read()
-    const files = locate((await listFolder(folder, onUnreadable)).files, now.state.entries.keys())
-    const recorded = new Map([...now.records.values()].filter(record => !record.deleted)
-        .map(record => [record.path, record.content.hash]))
+    const listing = await listFolder(folder, onUnreadable)
+    const files = locate(listing.files, now.state.entries.keys())
+    const live = [...now.records.values()].filter(record => !record.deleted)
+    const recorded = new Map(live.map(record => [record.path, record.content.hash]))
+    const present = locate(listing.files, recorded.keys())
+    const isHidden = (name: LibraryPath): boolean =>
+        [...unreadable].some(closed => closed === '.' || isUnder(name, closed))
+    const absent = [...recorded.keys()].filter(name => !present.has(name) && !isHidden(name)).sort()
     const differs = await mapLimited(edited, FILES_AT_ONCE, async ({path: name}) => {
         const entry = now.state.entries.get(name)
         const file = files.get(name)
@@ -76,7 +82,7 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps,
         const hash = await look(path.join(folder, file.name))
         return hash !== '' && hash !== UNREADABLE_HASH && hash !== entry.hash && hash !== recorded.get(name)
     })
-    return edited.filter((_, index) => differs[index]).map(edit => edit.path).sort()
+    return {edited: edited.filter((_, index) => differs[index]).map(edit => edit.path).sort(), absent}
 }
 
 /**
@@ -114,7 +120,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const first = await conditions(contents)
     const suspects = contents.filter((_, index) => first[index] !== 'sound')
     const unreadable = new Set<string>()
-    const edited = await unlessReported(() => compare(deps, name => unreadable.add(name)), [])
+    const {edited, absent} = await unlessReported(() => compare(deps, unreadable), {edited: [], absent: []})
     // Once more: a good copy may have come in meanwhile.
     const second = await conditions(suspects)
 
@@ -125,7 +131,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const bad = new Set([...missing, ...damaged])
     return {
         ok: bad.size === 0 && unreadable.size === 0 && problems.length === 0 && (sharesBlocks || !deps.sharesBlocks),
-        missing, damaged, journal: problems, edited, unreadable: [...unreadable].sort(), sharesBlocks,
+        missing, damaged, journal: problems, edited, absent, unreadable: [...unreadable].sort(), sharesBlocks,
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
     }
 }
