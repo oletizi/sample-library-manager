@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto"
 import {chmod, lstat, mkdir, readdir, rm, stat, unlink} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, hashFile} from "@/manager/blob-store"
+import {cloneContents} from "@/manager/clone-contents"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
 import {errorCode, flushFile, flushFolder, mapLimited, thenCleanUp} from "@/manager/files"
@@ -95,30 +96,8 @@ export function createProjector(deps: {
     /** Copies the content out of the store into the projection's folder, before the sample folder is touched. */
     async function stage(adds: readonly Add[], dir: string, cloning: string): Promise<Staged[]> {
         const copies = adds.map((add, index) => ({...add, file: addedFile(dir, index)}))
-        // One copy of each content from the store, and further ones from those that are made: a command can
-        // copy many files at once only if their names differ, and in the store the same content has one name.
-        const made = new Map<ContentHash, string[]>()
-        for (let rest = copies; rest.length > 0;) {
-            const pairs: {from: string; to: string}[] = []
-            const sources = new Map([...made].map(([hash, files]) => [hash, [...files]]))
-            const later: typeof copies = []
-            for (const copy of rest) {
-                const {hash} = copy.record.content
-                const unused = sources.get(hash) ?? [store.pathOf(hash)]
-                sources.set(hash, unused)
-                const from = unused.pop()
-                if (from === undefined) {
-                    later.push(copy)
-                    continue
-                }
-                pairs.push({from, to: copy.file})
-                const files = made.get(hash) ?? []
-                made.set(hash, files)
-                files.push(copy.file)
-            }
-            await cloner.clone(pairs, cloning)
-            rest = later
-        }
+        await cloneContents(cloner, store,
+            copies.map(({file, record}) => ({hash: record.content.hash, to: file})), cloning)
         return mapLimited(copies, FILES_AT_ONCE, async copy => {
             const {file, to, record: {id, content}} = copy
             await chmod(file, 0o644)

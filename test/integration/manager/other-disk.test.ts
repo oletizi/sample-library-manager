@@ -2,7 +2,7 @@
 import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import {carryOut, createLibraryLab, LibraryLab} from "./library-lab"
+import {carryOut, createLibraryLab, filesIn, LibraryLab} from "./library-lab"
 
 const onMac = process.platform === 'darwin' ? test : test.skip
 
@@ -26,6 +26,11 @@ onMac('files on another disk are added like any others', async () => {
         expect(result).toMatchObject({affected: 2, kept: []})
         expect(lab.snapshot()).toEqual({'k.wav': 'k', 'Kicks/a.wav': 'a', 'b.wav': 'b'})
         expect(fs.readFileSync(path.join(stick, 'Kicks/a.wav'), 'utf8')).toBe('a')
+
+        const [{id}] = await library.log({limit: 1})
+        const restored = path.join(stick, 'restored')
+        expect(await library.restore(id, restored)).toEqual({written: 3})
+        expect(filesIn(restored)).toEqual(lab.snapshot())
     } finally {
         execFileSync('/usr/bin/hdiutil', ['detach', '-quiet', '-force', stick])
     }

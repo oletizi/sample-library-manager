@@ -18,7 +18,8 @@ async function callAll(library: SampleLibrary, plan: Plan): Promise<string[]> {
     const calls = [
         () => library.plan({kind: 'record'}), () => library.apply(plan), () => library.finishPending(),
         () => library.status(), () => library.list(), () => library.find('k'), () => library.log(),
-        () => library.show(head), () => lab.open(),
+        () => library.show(head), () => library.restore(head, path.join(lab.root, 'out')), () => library.check(),
+        () => lab.open(),
     ]
     const codes: string[] = []
     for (const call of calls) {
@@ -27,7 +28,7 @@ async function callAll(library: SampleLibrary, plan: Plan): Promise<string[]> {
     return codes
 }
 
-const everyTime = (code: string): string[] => new Array<string>(9).fill(code)
+const everyTime = (code: string): string[] => new Array<string>(11).fill(code)
 
 describe('when the folder or its data cannot be used', () => {
     let library: SampleLibrary

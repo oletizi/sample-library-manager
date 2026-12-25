@@ -1,0 +1,328 @@
+/** Rebuilding an earlier state somewhere else, and verifying everything. */
+import {execFileSync} from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import {BlobStore, createBlobStore} from "@/manager/blob-store"
+import {checkLibrary} from "@/manager/check"
+import {createCloner} from "@/manager/file-cloner"
+import {FolderState, loadState} from "@/manager/folder-state"
+import {openJournal} from "@/manager/git-journal"
+import {layoutFor} from "@/manager/layout"
+import {withLock} from "@/manager/lock"
+import {loadMachine} from "@/manager/machine-file"
+import {CommandRunner} from "@/manager/process"
+import {SampleLibrary} from "@/manager/sample-library"
+import {ChangeId} from "@/manager/types"
+import {carryOut, createLibraryLab, filesIn, LibraryLab, refusal, runner} from "./library-lab"
+import {hashOf} from "./sample-folder"
+
+/** Root can read a file whatever its mode. */
+const notRoot = process.getuid?.() === 0 ? test.skip : test
+
+let lab: LibraryLab
+beforeEach(() => lab = createLibraryLab())
+afterEach(() => lab.cleanUp())
+
+const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
+
+const stored = (content: string): string => path.join(lab.data, 'store', hashOf(content).slice(0, 2), hashOf(content))
+const lose = (content: string): void => fs.rmSync(stored(content))
+
+function damage(content: string, damaged: string): void {
+    fs.chmodSync(stored(content), 0o644)
+    fs.writeFileSync(stored(content), damaged)
+}
+
+async function headOf(library: SampleLibrary): Promise<ChangeId> {
+    return (await library.log({limit: 1}))[0].id
+}
+
+const out = (name = 'out'): string => path.join(lab.root, name)
+/** What is beside the targets, which a restore that fails must leave as it was. */
+const beside = (): string[] => fs.readdirSync(lab.root).sort()
+
+describe('restore', () => {
+    test('rebuilds an earlier state after a move, an edit and a delete, and changes nothing', async () => {
+        const library = await lab.init(FILES)
+        const first = await headOf(library)
+        await carryOut(library, {kind: 'move', from: 'Drums', to: 'Kit'})
+        lab.write('Bass/sub.wav', 'a new sub')
+        await carryOut(library, {kind: 'record'})
+        await carryOut(library, {kind: 'delete', path: 'Kit/snare.wav'})
+        const now = lab.snapshot()
+        const data = fs.readdirSync(lab.data, {recursive: true, encoding: 'utf8'}).sort()
+
+        expect(await library.restore(first, out())).toEqual({written: 3})
+
+        expect(filesIn(out())).toEqual(FILES)
+        expect(fs.statSync(out('out/Drums/kick.wav')).mode & 0o777).toBe(0o644)
+        expect(await library.restore(await headOf(library), out('later'))).toEqual({written: 2})
+        expect(filesIn(out('later'))).toEqual(now)
+        expect(lab.snapshot()).toEqual(now)
+        expect(fs.readdirSync(lab.data, {recursive: true, encoding: 'utf8'}).sort()).toEqual(data)
+        expect(beside()).toEqual(['Samples', 'Samples.library-data', 'later', 'out'])
+    })
+
+    test('takes no lock, and writing to a restored file leaves the store alone', async () => {
+        const library = await lab.init(FILES)
+        const head = await headOf(library)
+        await withLock(path.join(lab.data, 'lock'), 'another change', () => library.restore(head, out()))
+        fs.writeFileSync(out('out/Drums/kick.wav'), 'mine now')
+        expect(lab.isStored('kick')).toBe(true)
+    })
+
+    test('writes many samples of one content with few commands', async () => {
+        const files = Object.fromEntries(Array.from({length: 40}, (_, i) => [`${i}/meta.json`, i < 20 ? 'a' : 'b']))
+        await lab.init(files)
+        let copies = 0
+        const counting: CommandRunner = {
+            run: (command, args, options) => {
+                copies += command.endsWith('cp') ? 1 : 0
+                return runner.run(command, args, options)
+            },
+        }
+        const library = await lab.open({runner: counting})
+
+        expect(await library.restore(await headOf(library), out())).toEqual({written: 40})
+
+        expect(filesIn(out())).toEqual(files)
+        expect(copies).toBeLessThan(12)
+    })
+
+    test('takes an empty folder', async () => {
+        const library = await lab.init(FILES)
+        fs.mkdirSync(out())
+        await library.restore(await headOf(library), out())
+        expect(filesIn(out())).toEqual(FILES)
+    })
+
+    test('refuses a folder that holds something, and a file', async () => {
+        const library = await lab.init(FILES)
+        const head = await headOf(library)
+        fs.mkdirSync(out())
+        fs.writeFileSync(out('out/mine'), 'mine')
+        fs.writeFileSync(out('file'), 'mine')
+        fs.symlinkSync(lab.root, out('link'))
+        for (const target of ['out', 'file', 'link']) {
+            expect(await refusal(library.restore(head, out(target)))).toMatchObject({code: 'ALREADY_EXISTS'})
+        }
+        expect(filesIn(out())).toEqual({mine: 'mine'})
+    })
+
+    test('refuses a target inside the library or its data, however it is reached', async () => {
+        const library = await lab.init(FILES)
+        const head = await headOf(library)
+        fs.symlinkSync(lab.folder, out('to-folder'))
+        fs.symlinkSync(lab.data, out('to-data'))
+        const targets = [lab.folder, path.join(lab.folder, 'new'), path.join(lab.folder, 'Drums', 'new'), lab.data,
+            path.join(lab.data, 'new'), out('to-folder/new'), out('to-data/store/new')]
+        for (const target of targets) {
+            expect(await refusal(library.restore(head, target))).toMatchObject({code: 'BAD_PATH'})
+        }
+        expect(lab.snapshot()).toEqual(FILES)
+    })
+
+    test('refuses a target without a parent, and a change that is not there', async () => {
+        const library = await lab.init(FILES)
+        const head = await headOf(library)
+        expect(await refusal(library.restore(head, out('none/out')))).toMatchObject({code: 'NOT_FOUND'})
+        expect(await refusal(library.restore('0'.repeat(40), out()))).toMatchObject({code: 'NOT_FOUND'})
+        expect(beside()).toEqual(['Samples', 'Samples.library-data'])
+    })
+
+    test('lists every sample whose content is missing or damaged, and writes nothing', async () => {
+        const library = await lab.init({...FILES, 'copy of kick.wav': 'kick'})
+        const head = await headOf(library)
+        lose('kick')
+        damage('sub', 'SUB')
+
+        expect(await refusal(library.restore(head, out()))).toMatchObject({
+            code: 'MISSING_CONTENT', details: ['Bass/sub.wav', 'Drums/kick.wav', 'copy of kick.wav'],
+        })
+        expect(beside()).toEqual(['Samples', 'Samples.library-data'])
+    })
+
+    test('a failing copy leaves nothing behind', async () => {
+        await lab.init(FILES)
+        const failing: CommandRunner = {
+            run: (command, args, options) => command.endsWith('cp')
+                ? Promise.reject(new Error('the disk is full'))
+                : runner.run(command, args, options),
+        }
+        const library = await lab.open({runner: failing})
+        fs.mkdirSync(out())
+
+        await expect(library.restore(await headOf(library), out())).rejects.toThrow('the disk is full')
+
+        expect(beside()).toEqual(['Samples', 'Samples.library-data', 'out'])
+        expect(fs.readdirSync(out())).toEqual([])
+    })
+})
+
+const HEALTHY = {ok: true, missing: [], damaged: [], affected: [], journal: [], edited: []}
+
+/** Makes copies take their own space, as on a disk that cannot share. */
+const fullCopies: CommandRunner = {
+    run: (command, args, options) => runner.run(command, command.endsWith('cp')
+        ? args.filter(arg => arg !== '-c').map(arg => arg === '--reflink=always' ? '--reflink=never' : arg)
+        : args, options),
+}
+
+function setRecordedSharing(sharesBlocks: boolean): void {
+    const file = path.join(lab.data, 'machine.json')
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), sharesBlocks}))
+}
+
+function git(...args: string[]): string {
+    return execFileSync('git', [`--git-dir=${path.join(lab.data, 'journal')}`, ...args], {
+        encoding: 'utf8',
+        env: {
+            ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+            GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@x.invalid',
+            GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@x.invalid',
+        },
+    }).trim()
+}
+
+describe('check', () => {
+    test('of a healthy library is ok, and leaves nothing behind', async () => {
+        const library = await lab.init(FILES)
+        await carryOut(library, {kind: 'delete', path: 'Bass'})
+        fs.writeFileSync(`${stored('kick')}.damaged-00000000-0000-4000-8000-000000000000`, 'old damage')
+        const data = fs.readdirSync(lab.data).sort()
+
+        const report = await library.check()
+
+        expect(report).toMatchObject(HEALTHY)
+        expect(typeof report.sharesBlocks).toBe('boolean')
+        expect(fs.readdirSync(lab.data).sort()).toEqual(data)
+    })
+
+    test('finds a damaged file, and a missing old version', async () => {
+        const library = await lab.init(FILES)
+        lab.write('Bass/sub.wav', 'a new sub')
+        await carryOut(library, {kind: 'record'})
+        damage('kick', 'KICK')
+        lose('sub')
+
+        expect(await library.check()).toMatchObject({
+            ok: false, damaged: [hashOf('kick')], missing: [hashOf('sub')], affected: ['Drums/kick.wav'],
+            journal: [], edited: [],
+        })
+    })
+
+    notRoot('counts a stored file that cannot be read as damaged, and goes on', async () => {
+        const library = await lab.init(FILES)
+        fs.chmodSync(stored('kick'), 0o000)
+        lose('sub')
+        expect(await library.check()).toMatchObject({
+            ok: false, damaged: [hashOf('kick')], missing: [hashOf('sub')],
+            affected: ['Bass/sub.wav', 'Drums/kick.wav'],
+        })
+    })
+
+    notRoot('lists a sample that cannot be read as edited', async () => {
+        const library = await lab.init(FILES)
+        fs.chmodSync(path.join(lab.folder, 'Drums/kick.wav'), 0o000)
+        expect(await library.check()).toMatchObject({...HEALTHY, edited: ['Drums/kick.wav']})
+    })
+
+    test('finds an edit that kept the size and time, which does not make it fail', async () => {
+        const library = await lab.init(FILES)
+        lab.editSecretly('Drums/kick.wav', 'kicK')
+        lab.remove('Bass/sub.wav')
+        expect(await library.check()).toMatchObject({...HEALTHY, edited: ['Drums/kick.wav']})
+    })
+
+    test('finds edits when the note of what was written is lost, without writing it', async () => {
+        const library = await lab.init(FILES)
+        lab.editSecretly('Drums/kick.wav', 'kicK')
+        fs.rmSync(path.join(lab.data, 'folder-state'))
+        expect(await library.check()).toMatchObject({...HEALTHY, edited: ['Drums/kick.wav']})
+        expect(fs.existsSync(path.join(lab.data, 'folder-state'))).toBe(false)
+    })
+
+    test('finds a hook file added to the journal', async () => {
+        const library = await lab.init(FILES)
+        fs.mkdirSync(path.join(lab.data, 'journal', 'hooks'), {recursive: true})
+        fs.writeFileSync(path.join(lab.data, 'journal', 'hooks', 'pre-receive'), 'true')
+        expect(await library.check()).toMatchObject({ok: false, journal: ['hook file: hooks/pre-receive']})
+    })
+
+    test('reports a history that cannot be read instead of failing', async () => {
+        const library = await lab.init(FILES)
+        git('update-ref', 'refs/heads/main', git('commit-tree', 'main^{tree}', '-p', 'main', '-m', 'by hand'))
+        lose('kick')
+
+        const report = await library.check()
+
+        expect(report).toMatchObject({ok: false, missing: [hashOf('kick')]})
+        expect(report.journal).toEqual([expect.stringContaining('Bad metadata')])
+    })
+
+    test('fails when copies no longer share their blocks as recorded', async () => {
+        await lab.init(FILES)
+        setRecordedSharing(true)
+        const library = await lab.open({runner: fullCopies})
+        expect(await library.check()).toMatchObject({...HEALTHY, ok: false, sharesBlocks: false})
+        setRecordedSharing(false)
+        expect(await (await lab.open({runner: fullCopies})).check()).toMatchObject({...HEALTHY, sharesBlocks: false})
+    })
+})
+
+/** The parts of a check, so that a test can act in the middle of one. */
+async function checking(overrides: {store?: (real: BlobStore) => BlobStore; earlier?: FolderState} = {}) {
+    const layout = layoutFor(lab.folder)
+    const machine = await loadMachine(layout.machine)
+    const store = createBlobStore({dir: layout.store, staging: layout.staging, cloner: createCloner(runner, false)})
+    const states = overrides.earlier ? [overrides.earlier] : []
+    return checkLibrary({
+        layout, runner, sharesBlocks: false,
+        journal: await openJournal(runner, layout.journal, machine),
+        store: overrides.store ? overrides.store(store) : store,
+        readState: async () => {
+            const state = states.shift() ?? await loadState(layout.state)
+            if (!state) {
+                throw new Error('There is no state file')
+            }
+            return state
+        },
+    })
+}
+
+describe('check while the library changes', () => {
+    test('looks again at a content before reporting it', async () => {
+        await lab.init(FILES)
+        lose('kick')
+        let asked = 0
+        const report = await checking({
+            store: real => ({
+                ...real,
+                condition: async hash => {
+                    const found = await real.condition(hash)
+                    if (hash === hashOf('kick') && ++asked === 1) {
+                        await real.ingest([lab.writeOutside('good.wav', 'kick')])
+                    }
+                    return found
+                },
+            }),
+        })
+        expect(report).toMatchObject(HEALTHY)
+        expect(asked).toBe(2)
+    })
+
+    test('does not take what the tool wrote meanwhile for an edit', async () => {
+        const library = await lab.init(FILES)
+        lab.write('Bass/sub.wav', 'a new sub')
+        await carryOut(library, {kind: 'record'})
+        lab.editSecretly('Drums/kick.wav', 'kicK')
+        const earlier = await loadState(path.join(lab.data, 'folder-state'))
+        const [{id}] = await library.log({limit: 1})
+        await carryOut(library, {kind: 'undo', change: id})
+        expect(lab.read('Bass/sub.wav')).toBe('sub')
+
+        const report = await checking({earlier: earlier ?? undefined})
+
+        expect(report.edited).toEqual(['Drums/kick.wav'])
+    })
+})

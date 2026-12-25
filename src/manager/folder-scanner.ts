@@ -186,19 +186,28 @@ export function looksUnchanged(file: DiskFile, entry: FolderEntry): boolean {
     return file.size === entry.size && file.mtimeMs === entry.mtimeMs
 }
 
-export function hashDiskFiles(folder: string, files: readonly DiskFile[]): Promise<string[]> {
-    return mapLimited(files, FILES_AT_ONCE, async file => (await hashFile(path.join(folder, file.name))).hash)
+const hashOfFile = async (file: string): Promise<string> => (await hashFile(file)).hash
+
+export function hashDiskFiles(folder: string, files: readonly DiskFile[],
+    hash: (file: string) => Promise<string> = hashOfFile): Promise<string[]> {
+    return mapLimited(files, FILES_AT_ONCE, file => hash(path.join(folder, file.name)))
+}
+
+export interface ScanOptions {
+    readonly rehashAll?: boolean
+    /** Gives the hash of a file, for a caller that must go on past one it cannot read. */
+    readonly hash?: (file: string) => Promise<string>
 }
 
 /** Compares the folder with the state. Only files whose size or time changed are read, unless `rehashAll`. */
 export async function scanFolder(
-    folder: string, state: FolderState, options: {rehashAll?: boolean} = {}): Promise<FolderScan> {
+    folder: string, state: FolderState, options: ScanOptions = {}): Promise<FolderScan> {
     return scanListing(folder, await listFolder(folder), state, options)
 }
 
 /** scanFolder for a folder that has been listed already. */
 export async function scanListing(folder: string, listing: FolderListing, state: FolderState,
-    options: {rehashAll?: boolean} = {}): Promise<FolderScan> {
+    options: ScanOptions = {}): Promise<FolderScan> {
     const located = locate(listing.files, state.entries.keys())
     const missing: LibraryPath[] = []
     const doubtful: {path: LibraryPath; base: FolderEntry; file: DiskFile}[] = []
@@ -210,7 +219,7 @@ export async function scanListing(folder: string, listing: FolderListing, state:
             doubtful.push({path: wanted, base, file})
         }
     }
-    const hashes = await hashDiskFiles(folder, doubtful.map(({file}) => file))
+    const hashes = await hashDiskFiles(folder, doubtful.map(({file}) => file), options.hash)
     const known = new Set(located.values())
     return {
         missing,

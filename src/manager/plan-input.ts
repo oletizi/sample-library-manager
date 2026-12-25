@@ -25,7 +25,7 @@ function quoted(names: readonly string[]): string {
 }
 
 /** Each folder a real path lies in, and the path itself, by its identity on disk: names can be spelled in several ways. */
-async function lineage(file: string): Promise<Set<string>> {
+export async function lineage(file: string): Promise<Set<string>> {
     const found = new Set<string>()
     for (let name = file; ; name = path.dirname(name)) {
         const {dev, ino} = await lstat(name)
