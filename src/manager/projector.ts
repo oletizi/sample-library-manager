@@ -28,6 +28,8 @@ export interface Projection {
      * else in the way, or a damaged stored copy; and files that had to be put beside their path.
      */
     readonly kept: readonly LibraryPath[]
+    /** Paths whose content the store lacks. They are left as they are, and are placed once it is back. */
+    readonly missing: readonly LibraryPath[]
 }
 
 export interface Projector {
@@ -132,17 +134,6 @@ export function createProjector(deps: {
             onStep('staged')
             return {file, to, line: {path: to.path, id, hash: content.hash, size, mtimeMs}}
         })
-    }
-
-    async function requireStored(adds: readonly Add[]): Promise<void> {
-        const hashes = [...new Set(adds.map(({record}) => record.content.hash))]
-        const present = await mapLimited(hashes, FILES_AT_ONCE, hash => store.has(hash))
-        const lacking = new Set(hashes.filter((_, index) => !present[index]))
-        if (lacking.size > 0) {
-            const paths = adds.filter(({record}) => lacking.has(record.content.hash)).map(({to}) => to.path)
-            throw new ManagerError('MISSING_CONTENT', `The store lacks the content of ${paths.length} samples, `
-                + `such as ${JSON.stringify(paths[0])}. The sample folder was left as it was`, paths)
-        }
     }
 
     /** Carries out the plan and returns how many files were written and removed. */
@@ -266,15 +257,16 @@ export function createProjector(deps: {
             await writer.flush()
         }
         const before = unfinished ? await describeFolder(unfinished, state.entries) : {entries: state.entries, beside: []}
-        const plan = await makePlan(folder, records, before.entries, recorded)
-        const {moves, removals, adds, kept} = plan
+        const plan = await makePlan(folder, records, before.entries, recorded, store.holds)
+        const {moves, removals, adds, kept, missing} = plan
         const others = changesBetween(state.entries, plan.entries)
         const emptied = new Set([
             ...[...moves, ...removals].map(({file}) => path.dirname(file.name)).filter(name => name !== '.'),
             ...unfinished?.manifest.emptied ?? [],
         ])
         const result = (entries: FolderState['entries'], beside: readonly LibraryPath[], counts: Counts): Projection =>
-            ({state: {applied: head, entries}, ...counts, kept: [...new Set([...kept, ...beside])]})
+            ({state: {applied: head, entries}, ...counts, kept: [...new Set([...kept, ...beside])],
+                missing: [...missing]})
 
         const isIdle = moves.length + removals.length + adds.length === 0
         if (isIdle && (!unfinished || others.gone.length + others.set.length + before.beside.length === 0)) {
@@ -286,7 +278,6 @@ export function createProjector(deps: {
             return result(plan.entries, before.beside, {written: 0, removed: 0})
         }
 
-        await requireStored(adds)
         const dir = await makeAsideFolder(aside)
         const cloning = path.join(staging, `${STAGING_PREFIX}${randomUUID()}`)
         const staged: Staged[] = []

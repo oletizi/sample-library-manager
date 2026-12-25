@@ -10,6 +10,9 @@ import {Content, ContentHash} from "@/manager/types"
 export interface BlobStore {
     has(hash: ContentHash): Promise<boolean>
 
+    /** Whether the content is there and has the right size. Does not read it. */
+    holds(content: Content): Promise<boolean>
+
     /** `<store>/<first 2 digits>/<hash>` */
     pathOf(hash: ContentHash): string
 
@@ -50,15 +53,24 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return path.join(dir, hash.slice(0, 2), hash)
     }
 
-    async function has(hash: ContentHash): Promise<boolean> {
+    async function sizeOf(hash: ContentHash): Promise<number | null> {
         try {
-            return (await stat(pathOf(hash))).isFile()
+            const found = await stat(pathOf(hash))
+            return found.isFile() ? found.size : null
         } catch (e) {
             if (errorCode(e) === 'ENOENT') {
-                return false
+                return null
             }
             throw e
         }
+    }
+
+    async function has(hash: ContentHash): Promise<boolean> {
+        return await sizeOf(hash) !== null
+    }
+
+    async function holds({hash, size}: Content): Promise<boolean> {
+        return await sizeOf(hash) === size
     }
 
     async function verify(hash: ContentHash): Promise<boolean> {
@@ -133,5 +145,5 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         }
     }
 
-    return {has, pathOf, ingest, verify}
+    return {has, holds, pathOf, ingest, verify}
 }

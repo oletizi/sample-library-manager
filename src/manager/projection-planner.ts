@@ -6,7 +6,7 @@ import {FolderEntry, isEdited, markEdited} from "@/manager/folder-state"
 import {foldersAbove} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
 import {Placement} from "@/manager/projection-manifest"
-import {ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 export interface Target {
     readonly path: LibraryPath
@@ -37,6 +37,8 @@ export interface Plan {
     /** Entries of the files that stay where they are. Those whose file is missing have none. */
     readonly entries: Map<LibraryPath, FolderEntry>
     readonly kept: Set<LibraryPath>
+    /** Paths whose content the store lacks. An older version stays with its sample. */
+    readonly missing: ReadonlySet<LibraryPath>
     /** Keys of paths where a file stays although the journal has it elsewhere, or not at all. */
     readonly staying: Set<string>
     readonly moves: readonly Move[]
@@ -135,10 +137,14 @@ function obstacles(folder: string, listing: FolderListing, trackedKeys: Readonly
     }
 }
 
+/** Whether the store has a content to place. */
+export type HeldCheck = (content: Content) => Promise<boolean>
+
 /** Decides about every file in the state, from its content where the size or time has changed. */
 async function classify(folder: string, records: Iterable<SampleRecord>, before: ReadonlyMap<LibraryPath, FolderEntry>,
     recorded: ReadonlySet<ContentHash>, listing: FolderListing,
-    tracked: ReadonlyMap<LibraryPath, DiskFile>): Promise<Plan> {
+    tracked: ReadonlyMap<LibraryPath, DiskFile>, isHeld: HeldCheck):
+    Promise<Plan & {readonly lacking: ReadonlySet<ContentHash>}> {
     const live = new Map<SampleId, SampleRecord>()
     for (const record of records) {
         if (!record.deleted) {
@@ -173,7 +179,18 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
         }
     }
 
+    /** The contents that would have to come from the store, but are not there. */
+    const needed = [...live.values()].filter(({id, content}) => {
+        const name = mainPath.get(id)
+        const file = name === undefined ? undefined : tracked.get(name)
+        const entry = name === undefined ? undefined : before.get(name)
+        return !file || !entry || (hashes.get(file) ?? entry.hash) !== content.hash
+    }).map(record => record.content)
+    const held = await mapLimited(needed, FILES_AT_ONCE, isHeld)
+    const lacking = new Set(needed.filter((_, index) => !held[index]).map(({hash}) => hash))
+
     const targetOf = diskNames(listing.folders)
+    const missing = new Set<LibraryPath>()
     const entries = new Map<LibraryPath, FolderEntry>()
     const kept = new Set<LibraryPath>()
     const staying = new Set<string>()
@@ -197,9 +214,12 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
         if (hash !== entry.hash && hash !== wanted && other?.content.hash === hash) {
             done.add(other.id)
             entries.set(name, {id: other.id, hash, size, mtimeMs})
-        } else if (record && (hash === wanted || !replaceable)) {
+        } else if (record && (hash === wanted || !replaceable || lacking.has(record.content.hash))) {
             // The right content, or an unrecorded edit, which goes where its sample goes. New content waits.
-            if (hash !== wanted && entry.hash !== wanted) {
+            // So does an older version if there is no new content to put in its place.
+            if (hash !== wanted && replaceable) {
+                missing.add(record.path)
+            } else if (hash !== wanted && entry.hash !== wanted) {
                 kept.add(record.path)
             }
             const next = hash === wanted ? {id: entry.id, hash, size, mtimeMs} : now
@@ -219,15 +239,18 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
     }
     const adds = [...live.values()].filter(({id}) => !done.has(id))
         .map(record => ({record, to: targetOf(record.path)}))
-    return {entries, kept, staying, moves, removals, adds}
+    return {entries, kept, missing, staying, moves, removals, adds, lacking}
 }
 
-/** Compares the folder with the live records and decides what to do. Changes nothing on the disk. */
+/**
+ * Compares the folder with the live records and decides what to do. Changes nothing on the disk. What the
+ * store lacks is left out and reported as missing.
+ */
 export async function makePlan(folder: string, records: Iterable<SampleRecord>, before: ReadonlyMap<LibraryPath, FolderEntry>,
-    recorded: ReadonlySet<ContentHash>): Promise<Plan> {
+    recorded: ReadonlySet<ContentHash>, isHeld: HeldCheck): Promise<Plan> {
     const listing = await listFolder(folder)
     const tracked = locate(listing.files, before.keys())
-    const plan = await classify(folder, records, before, recorded, listing, tracked)
+    const plan = await classify(folder, records, before, recorded, listing, tracked, isHeld)
     const {entries, kept, staying, moves, adds} = plan
     if (moves.length + adds.length === 0) {
         return plan
@@ -273,10 +296,13 @@ export async function makePlan(folder: string, records: Iterable<SampleRecord>, 
     const addFates = await mapLimited(adds, FILES_AT_ONCE,
         ({to, record}) => fateOf(to, {id: record.id, hash: record.content.hash}))
     adds.filter((_, index) => addFates[index] === 'blocked').forEach(({to}) => kept.add(to.path))
-    const freeAdds = adds.filter((_, index) => addFates[index] === 'free')
+    const free = adds.filter((_, index) => addFates[index] === 'free')
+    const isLacking = ({record}: Add): boolean => plan.lacking.has(record.content.hash)
+    const freeAdds = free.filter(add => !isLacking(add))
+    const missing = new Set([...plan.missing, ...free.filter(isLacking).map(({to}) => to.path)])
 
     const settled = settleBlocked(freeMoves, freeAdds, staying)
     settled.blockedMoves.forEach(({file, entry}) => entries.set(file.line.path, entry))
     settled.blockedPaths.forEach(name => kept.add(name))
-    return {entries, kept, staying, moves: settled.moves, removals, adds: settled.adds}
+    return {entries, kept, missing, staying, moves: settled.moves, removals, adds: settled.adds}
 }

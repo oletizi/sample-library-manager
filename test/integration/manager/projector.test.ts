@@ -44,7 +44,7 @@ test('changes nothing when nothing changed', async () => {
     const state = await given({'k.wav': 'one'})
     const before = inode('k.wav')
     const result = await lab.project(HEAD_2, [record(1, 'k.wav', 'one')], state)
-    expect(result).toEqual({state: {applied: HEAD_2, entries: state.entries}, written: 0, removed: 0, kept: []})
+    expect(result).toEqual({state: {applied: HEAD_2, entries: state.entries}, written: 0, removed: 0, kept: [], missing: []})
     expect(inode('k.wav')).toBe(before)
     expect(fs.existsSync(lab.aside)).toBe(false)
 })
@@ -359,12 +359,52 @@ test('works in a folder spelled in another letter case', async () => {
     expect([...result.state.entries.keys()].sort()).toEqual(['Drums/a.wav', 'c.wav'])
 })
 
-test('stored content that is missing leaves the old file and throws MISSING_CONTENT', async () => {
-    const state = await given({'k.wav': 'one', 'm.wav': 'two'})
-    await expect(lab.project(HEAD_2, [record(1, 'k.wav', 'never stored'), record(2, 'n.wav', 'two')], state))
-        .rejects.toMatchObject({code: 'MISSING_CONTENT', details: ['k.wav']})
-    expect(lab.contents()).toEqual({'k.wav': 'one', 'm.wav': 'two'})
-    expect(fs.existsSync(lab.aside)).toBe(false)
+describe.each(['missing', 'cut short'])('stored content that is %s', fault => {
+    /** Stores the content and then breaks the stored copy. */
+    async function spoil(content: string): Promise<void> {
+        await lab.ingest(content)
+        const stored = lab.store.pathOf(hashOf(content))
+        fs.rmSync(stored)
+        if (fault === 'cut short') {
+            fs.writeFileSync(stored, content.slice(1))
+        }
+    }
+
+    async function repair(content: string): Promise<void> {
+        fs.rmSync(lab.store.pathOf(hashOf(content)), {force: true})
+        await lab.ingest(content)
+    }
+
+    test('leaves the old version, carries on with the rest, and is placed once it is back', async () => {
+        const state = await given({'k.wav': 'one', 'm.wav': 'two', 'o.wav': 'three'})
+        await spoil('version 2')
+        await spoil('other')
+        await spoil('new one')
+        const records = [record(1, 'k.wav', 'version 2'), record(2, 'n.wav', 'two'), record(3, 'Moved/o.wav', 'other'),
+            record(4, 'new.wav', 'new one')]
+        const result = await lab.project(HEAD_2, records, state)
+        expect([...result.missing].sort()).toEqual(['Moved/o.wav', 'k.wav', 'new.wav'])
+        expect(result.kept).toEqual([])
+        expect(lab.contents()).toEqual({'k.wav': 'one', 'n.wav': 'two', 'Moved/o.wav': 'three'})
+        expect(await editedPaths(result.state)).toEqual([])
+
+        for (const content of ['version 2', 'other', 'new one']) {
+            await repair(content)
+        }
+        const later = await lab.project(HEAD_2, records, result.state)
+        expect(later).toMatchObject({missing: [], kept: []})
+        expect(lab.contents()).toEqual({'k.wav': 'version 2', 'n.wav': 'two', 'Moved/o.wav': 'other', 'new.wav': 'new one'})
+    })
+
+    test('is not missing while the right file is in the folder', async () => {
+        const state = await given({'k.wav': 'one', 'l.wav': 'two'})
+        await spoil('one')
+        await spoil('brought back')
+        lab.write('u.wav', 'brought back')
+        const records = [record(1, 'moved.wav', 'one'), record(2, 'l.wav', 'two'), record(3, 'u.wav', 'brought back')]
+        expect(await lab.project(HEAD_2, records, state)).toMatchObject({missing: [], kept: []})
+        expect(lab.contents()).toEqual({'moved.wav': 'one', 'l.wav': 'two', 'u.wav': 'brought back'})
+    })
 })
 
 test('a missing sample folder is FOLDER_UNAVAILABLE, and is not made', async () => {
