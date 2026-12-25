@@ -156,6 +156,18 @@ describe('names of conflicts', () => {
         expect(shown({...short, [V]: sample({path: `K (conflict ${T})/x.wav`})}).pathOf(T)).toBe(`k (conflict ${T}-1)`)
     })
 
+    it('takes a name that a copy wants as taken for a sample whose ID begins with the digits of that content', () => {
+        const low = '11111111-0000-4000-8000-000000000001'
+        const alike = `${HIGH.hash.slice(0, 8)}-0000-4000-8000-000000000002`
+        const {pathOf} = shown({
+            [low]: sample({path: 'k.wav', content: [[C1, LOW], [C2, HIGH]]}),
+            [alike]: sample({path: 'k.wav', content: MIDDLE}),
+        })
+        expect(pathOf(low)).toBe('k.wav')
+        expect(pathOf(copyId(low, HIGH.hash))).toBe(`k (conflict ${HIGH.hash.slice(0, 8)}).wav`)
+        expect(pathOf(alike)).toBe(`k (conflict ${alike}).wav`)
+    })
+
     it('lays out the ID of a copy as a UUID', () => {
         const digits = createHash('sha256').update(`${S}\n${HIGH.hash}`).digest('hex')
         expect(copyId(S, HIGH.hash).replace(/-/g, '')).toBe(digits.slice(0, 32))
@@ -214,6 +226,17 @@ describe('copies and real samples', () => {
         expect([...conflicts.keys()]).toEqual([S])
     })
 
+    it('takes a live sample of that ID as the copy even if it holds the content only as a write not shown', () => {
+        const {records, conflicts} = shown(
+            {[S]: edited, [copy]: sample({path: 'mine.wav', content: [[C1, LOW], [C3, HIGH]]})})
+        const own = copyId(copy, HIGH.hash)
+        expect([...records.keys()].sort()).toEqual([S, copy, own].sort())
+        expect(records.get(copy)).toEqual({id: copy, path: 'mine.wav', content: LOW, deleted: false})
+        // The content is beside the sample that counts as the copy, not beside the original.
+        expect(records.get(own)).toMatchObject({path: `mine (conflict ${HIGH.hash.slice(0, 8)}).wav`, content: HIGH})
+        expect(conflicts.get(own)).toEqual({id: own, copyOf: copy})
+    })
+
     it.each([
         ['deleted', sample({path: 'mine.wav', content: HIGH, state: 'deleted'})],
         ['edited', sample({path: 'mine.wav', content: MIDDLE})],
@@ -250,6 +273,12 @@ describe('what cannot be shown or read', () => {
     it('refuses an entry of a sample that has no record', () =>
         expect(() => readWrites({records: new Map(), conflicts: new Map([[S, {id: S, copyOf: T}]])}))
             .toThrow(badRecord))
+
+    it('refuses a copy of a sample that has no record, whose content would be lost', () => {
+        const record = {id: S, path: 'k.wav', content: LOW, deleted: false}
+        expect(() => readWrites({records: new Map([[S, record]]), conflicts: new Map([[S, {id: S, copyOf: T}]])}))
+            .toThrow(badRecord)
+    })
 })
 
 it('gives records and entries that the journal accepts', () => {

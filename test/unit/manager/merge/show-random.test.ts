@@ -188,12 +188,32 @@ it('gives equal results for any order of the map and of the writes', () => {
     })
 })
 
+/** Whether a content of a live sample is where it belongs: in the sample, in its own copy, or in the real sample that is. */
+function isHeard(library: Library, {records, conflicts}: Shown, id: SampleId, hash: string): boolean {
+    const shown = records.get(id)
+    if (shown?.content.hash === hash) {
+        // One that is shown as deleted has its content in the sample it points to.
+        const at = shown.deleted ? records.get(conflicts.get(id)?.sameAs ?? '') : shown
+        return at !== undefined && !at.deleted && at.content.hash === hash
+    }
+    let copy = copyId(id, hash)
+    for (let real = library.get(copy); real !== undefined; real = library.get(copy)) {
+        if (isLive(real) && real.content.some(w => w.value.hash === hash)) {
+            return true             // Where that sample has it is checked for that sample.
+        }
+        copy = copyId(copy, hash)
+    }
+    const record = records.get(copy)
+    return record !== undefined && !record.deleted && record.content.hash === hash
+        && conflicts.get(copy)?.copyOf === id
+}
+
 it('shows no two samples in one place and all the audio, in names and entries that the journal accepts', () => {
     eachLibrary((seed, _, library) => {
-        const {records, conflicts} = show(library)
-        const audible = new Set([...records.values()].filter(r => !r.deleted).map(r => r.content.hash))
-        const unheard = [...library.values()].filter(isLive)
-            .flatMap(({content}) => content.map(w => w.value.hash)).filter(hash => !audible.has(hash))
+        const result = show(library)
+        const {records, conflicts} = result
+        const unheard = [...library].flatMap(([id, writes]) => isLive(writes)
+            ? writes.content.map(w => w.value.hash).filter(hash => !isHeard(library, result, id, hash)) : [])
         const tooLong = [...records.values()].flatMap(r => r.path.split('/'))
             .filter(name => Buffer.byteLength(name.normalize('NFD')) > 255)
         const refused = [...records.values()].filter(r =>

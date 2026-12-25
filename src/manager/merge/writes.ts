@@ -11,9 +11,12 @@ function lone<T>(value: T): readonly Write<T>[] {
  * are no samples of their own, and their content is among the writes of their source.
  */
 export function readWrites({records, conflicts}: Shown): Map<SampleId, SampleWrites> {
-    for (const id of conflicts.keys()) {
+    for (const [id, {copyOf}] of conflicts) {
         if (!records.has(id)) {
             throw new ManagerError('BAD_RECORD', `There is a conflict entry but no record for the sample ${id}`, [id])
+        }
+        if (copyOf !== undefined && !records.has(copyOf)) {
+            throw new ManagerError('BAD_RECORD', `${id} is a copy of ${copyOf}, which has no record`, [id])
         }
     }
     const samples = new Map<SampleId, SampleWrites>()
