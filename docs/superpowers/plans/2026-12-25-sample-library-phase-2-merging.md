@@ -412,7 +412,14 @@ export type Conflict =
 export function describeConflicts(shown: Shown): readonly Conflict[]   // sorted by path
 ```
 
-`LibraryStatus` gains `conflicts: readonly Conflict[]`. `Operation` gains `{ kind: 'resolve'; path: LibraryPath }`, which accepts what is shown at or below the path.
+`LibraryStatus` gains `conflicts: readonly Conflict[]`. `Operation` gains `{ kind: 'resolve'; path: LibraryPath }`, which accepts what is shown at or below the path; '' means the whole library.
+
+A resolve cannot be undone, so it must be hard to do by mistake and easy to look up:
+
+- `Plan` gains `readonly settles: readonly Conflict[]`: every conflict that the resolve ends, including any outside the path that share a name or a sample with one inside it. Empty for other operations.
+- For a resolve, `needsConfirmation` is true when it settles more than one conflict. The question names the number of conflicts, not of samples. `--yes` and `--dry-run` work as for other commands.
+- `ChangeMeta` gains `readonly settled?: readonly Conflict[]`, only for a resolve and never empty there. It is checked strictly when read. `log` and `show` print these lines under the change, and `--json` holds them.
+- A resolve has no record deltas, so it is committed from `settleAsShown`, not `settleChange`. `Conflict` moves to `src/manager/types.ts`.
 
 - [ ] **Step 1: Write the failing tests.** One for each kind of conflict; writes that differ in change but not in value are not a conflict. For the CLI:
 
@@ -422,6 +429,11 @@ it('resolve accepts what is shown: the files stay, and status lists no conflict'
 it('resolve on a path without conflicts exits 1 and says so')
 it('choosing the other version is rm and mv, after which nothing is left to resolve')
 it('undo of a resolve is refused with a reason')
+it('resolve lists every conflict it settles, also one outside the path that shares a name')
+it('resolve asks first when it settles more than one conflict, and changes nothing if the answer is no')
+it('resolve of several conflicts without a terminal needs --yes')
+it('log and show tell which conflicts a resolve settled, also on another machine after a merge')
+it('refuses a resolve whose list of settled conflicts is missing or malformed')   // BAD_RECORD
 ```
 
 - [ ] **Step 2: Run them, then implement.** A resolve changes no shown record, so there is nothing for `undo` to reverse: `NOTHING_TO_DO`, "the conflict cannot be reopened".

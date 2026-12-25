@@ -123,7 +123,7 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 
 `rm`, `mv`, `undo` and `redo` show what they will affect. Anything touching more than 100 samples asks first **(proposed)**.
 
-`undo` works field by field: undoing a rename does not disturb a later edit to the same sample. A field that has changed again since is left alone and reported, and the rest is handled. Paths given to `undo` refer to where samples were in that change. Every undo and redo names the change it acts on. Merges cannot be undone. Neither can `resolve`: it accepts the library as it is shown, so it alters no sample and there is nothing to reverse. The other destination or name stays in the history, and can still be chosen with `mv` **(proposed; this said before that a resolve can be undone)**.
+`undo` works field by field: undoing a rename does not disturb a later edit to the same sample. A field that has changed again since is left alone and reported, and the rest is handled. Paths given to `undo` refer to where samples were in that change. Every undo and redo names the change it acts on. Merges cannot be undone. Neither can `resolve`: it accepts the library as it is shown, so it alters no sample and there is nothing to reverse. The other destination or name stays in the history, and can still be chosen with `mv`. In place of undo, `resolve` lists every conflict it will settle, asks first if there is more than one, and the change keeps that list, so `log` and `show` tell later what was settled.
 
 `restore` takes a change, not a time, because offline machines share no single timeline. `log` finds the change by date. If any audio is unavailable, `restore` lists it and reports failure.
 
