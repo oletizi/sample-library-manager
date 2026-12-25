@@ -1,6 +1,6 @@
 # Distributed sample library: design
 
-Status: draft, awaiting approval. Replaces the earlier git-annex design on this branch.
+Status: approved for phase 1 planning. Replaces the earlier git-annex design on this branch.
 
 Items marked **(proposed)** are the author's calls, not something the owner has asked for.
 
@@ -14,7 +14,7 @@ The replacement gives every machine the same library and the same complete histo
 
 - **The journal determines every change.** A machine's sample folder is built from the journal. The state of a disk never decides what was added, edited, moved or deleted.
 - **No machine's loss may lose the shared history.** Every machine has all of it. Work not yet synced exists only where it was made.
-- **Each machine chooses which parts of the library it holds.** One machine with a large disk, backed up daily to a remote location, holds everything.
+- **Each machine chooses which parts of the library it holds.** One machine with a large disk, backed up continuously to a remote location, holds everything.
 - **Files are managed with our own tools**, not the Finder.
 - **Reuse existing technology** rather than inventing it. No database.
 
@@ -83,9 +83,12 @@ Not tested: rsync, SSH, Linux, applying large changes to real folders, and anyth
 - **Audio store:** files named by SHA-256 of their content, never modified once written.
 - **Sample folder:** ordinary files at their library paths, for the parts this machine holds.
 
-The journal and store sit outside the sample folder. The store must be on the same disk as the folder so files can share disk blocks. `init` and `join` test for this directly. Where it is missing (ext4 and HFS+, for example), the parts a machine holds take twice their size, and the owner is asked first.
+The journal and store sit outside the sample folder. The store must be on the same disk as the folder so files can share disk blocks. `init` and `join` test for this directly. Where it is missing (ext4 and HFS+, for example), the owner chooses **(proposed)**:
 
-**Identical audio is stored once.** The store keeps one file per distinct content, however many samples use it. Each sample is still separate, with its own path and history. Where the disk supports block sharing, the files in the sample folder share the store's data too, so ten copies of a kick take the space of one. Editing one of them changes only that file, and only the changed parts take new space. Where block sharing is missing, the store still holds one copy, but each file in the sample folder takes its own space.
+- **Linked:** files in the sample folder are hard links to the store, so nothing is duplicated. They are read-only, because editing a hard link in place would change the stored original and every other use of it. `edit <path>` replaces one with a separate, writable copy.
+- **Copied:** every file is separate and editable, and the parts held take twice their size.
+
+**Identical audio is stored once.** The store keeps one file per distinct content, however many samples use it. Each sample is still separate, with its own path and history. Where the disk supports block sharing, the files in the sample folder share the store's data too, so ten copies of a kick take the space of one. Editing one of them changes only that file, and only the changed parts take new space. Where block sharing is missing, linked folders also store it once; copied folders do not.
 
 ### The journal
 
@@ -107,6 +110,7 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 | `join <machine>` | Connect another machine |
 | `add`, `mv`, `rm` | Add, move or delete samples or folders |
 | `record` | Record files that were edited or created in the folder |
+| `edit <path>` | In a linked folder, make one sample separate and writable |
 | `hold`, `release` | Choose which library folders this machine holds |
 | `sync` | Exchange history and audio, then update this folder |
 | `status` | Unrecorded files, conflicts, missing audio, unreachable machines |
@@ -155,7 +159,7 @@ The choice is a list of paths, and the most specific one wins:
 - `mv` on a folder updates every machine's list to match, so a held folder stays held under its new name.
 - Folders exist only through the samples in them, so empty folders are not kept.
 
-`release` removes files from this machine, never from the library. It refuses if there are unrecorded edits, or if the machine holding everything has not verified a copy of every version being removed. Audio is kept while any other held sample uses it. The remote backup is daily, so audio released on the day it was archived is briefly protected only by that machine **(proposed: accepted)**.
+`release` removes files from this machine, never from the library. It refuses if there are unrecorded edits, or if the machine holding everything has not verified a copy of every version being removed. Audio is kept while any other held sample uses it. The remote backup runs continuously, so newly archived audio is protected only by that machine for a short time. The owner accepts this.
 
 ### Syncing
 
@@ -224,8 +228,8 @@ The first library is created with `init` on the machine with the most complete c
 - Stored audio is never deleted in this version, including old versions and deleted samples **(proposed)**, except copies removed by `release`.
 - One operation at a time per machine, enforced with a lock.
 - Each operation goes in order: store and verify audio, flush it to disk, record the change, update the folder. A change is recorded entirely or not at all. If updating the folder is interrupted, the change stands, `status` shows it as pending, and the next command finishes it.
-- Files in the folder never share storage with the store in a way that lets an edit reach it. Block sharing is allowed, hard links are not.
-- The backup of the machine that holds everything must include its audio store. If that machine is restored from an older backup, it gets the current history from the others, asks them for audio it lacks, and lists anything still missing. That recovery is tested before the old copies are retired.
+- Files in the folder never share storage with the store in a way that lets an edit reach it. Block sharing is allowed. Hard links are allowed only in linked, read-only folders.
+- The backup of the machine that holds everything must include its audio store. If that machine is restored from an older backup, it gets the current history from the others, asks them for audio it lacks, and lists anything still missing. That recovery is tested before the old copies are retired. The backup service keeps deleted files for a limited time (30 days by default), so `check` should run on that machine at least monthly, to notice damaged or missing audio while the backup still has it.
 - SSH host keys are always verified. A new machine address is used only after the owner accepts it.
 
 ## Constraints
@@ -242,7 +246,7 @@ The first library is created with `init` on the machine with the most complete c
 ## Order of work
 
 1. **One machine:** the API and CLI for the journal, store and folder.
-2. **Several machines:** `join`, `sync`, `hold`, `release` and conflicts.
+2. **Several machines:** `join`, `sync`, `hold`, `release`, linked folders with `edit`, and conflicts.
 3. **Web app:** its own design, on the same API.
 
 No real library is converted until phase 2 passes on copies.
@@ -265,6 +269,7 @@ Phase 2, on at least two Macs and one Linux machine over real SSH:
 - The full machine unreachable, then back; then restored from an older backup.
 - Simultaneous syncs, and one-way and dropped connections.
 - Joining a drifted copy with moved, duplicated and conflicting files, interrupted and repeated.
+- Linked folders on ext4: edits in place refused, `edit` separates one file, the store never changes.
 - Case and accent differences; release refused when it should be; a wiped machine rebuilt from another.
 
 ## Left to the builder
