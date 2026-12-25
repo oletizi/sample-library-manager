@@ -13,6 +13,7 @@
   "scripts": {
     "test": "jest --coverage",
     "test-ci": "jest --ci --coverage",
+    "typecheck": "tsc --project tsconfig.json --noEmit",
     "scale": "tsx --tsconfig tsconfig.json test/scale/scale.ts",
     "build": "tsc --project tsconfig.build.json && tsc-alias -p tsconfig.build.json",
     "publish": "npm run clean && npm run test-ci && npm run build && npm --access public publish",
