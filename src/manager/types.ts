@@ -1,0 +1,35 @@
+export type SampleId = string        // lower-case UUID
+export type ContentHash = string     // 64 lower-case hex digits
+export type ChangeId = string        // git commit hash
+export type LibraryPath = string     // relative, "/"-separated, NFC
+
+export interface Content { readonly hash: ContentHash; readonly size: number }
+export interface SampleRecord {
+  readonly id: SampleId; readonly path: LibraryPath
+  readonly content: Content; readonly deleted: boolean
+}
+export type ChangeKind = 'init' | 'add' | 'edit' | 'move' | 'delete' | 'undo' | 'redo'
+export interface ChangeMeta {
+  readonly version: 1; readonly kind: ChangeKind; readonly machine: string
+  readonly summary: string; readonly target?: ChangeId; readonly path?: LibraryPath
+}
+export interface Change extends ChangeMeta { readonly id: ChangeId; readonly at: Date }
+export interface RecordDelta { readonly before: SampleRecord | null; readonly after: SampleRecord }
+
+export type Operation =
+  | { kind: 'add'; sources: readonly string[]; into: LibraryPath }   // into '' means the top level
+  | { kind: 'move'; from: LibraryPath; to: LibraryPath }
+  | { kind: 'delete'; path: LibraryPath }
+  | { kind: 'record'; paths?: readonly LibraryPath[] }
+  | { kind: 'undo'; change: ChangeId; path?: LibraryPath }
+  | { kind: 'redo'; change: ChangeId; path?: LibraryPath }
+
+export interface Skip { readonly path: LibraryPath; readonly reason: 'changed-since' | 'path-taken' | 'still-changing' }
+export interface Ingest { readonly source: string; readonly record: Omit<SampleRecord, 'content'> }
+export interface Plan {
+  readonly operation: Operation; readonly expectedHead: ChangeId; readonly meta: ChangeMeta
+  readonly deltas: readonly RecordDelta[]      // changes whose content is already stored
+  readonly ingests: readonly Ingest[]          // content to store when applied
+  readonly skipped: readonly Skip[]
+  readonly needsConfirmation: boolean          // more than 100 samples affected
+}
