@@ -93,6 +93,9 @@ function deltaBetween(before: Shown, after: Shown): ShownDelta {
  * Each round works out the whole library. When the holder of a contested name goes, that is one round for each sample
  * waiting for the name, as each in turn would get it. That is acceptable because hardly more samples wait for one
  * name than there are machines.
+ *
+ * Every sample that is wrong in a round is written, though another write of the same round might have put it right.
+ * So now and then a conflict ends that could have been left alone. What is shown is right all the same.
  */
 function finish(before: Shown, settling: Settling): ShownDelta {
     const {samples, expected} = settling
@@ -196,11 +199,10 @@ export function settleAsShown(before: Shown, ids: ReadonlySet<SampleId>): ShownD
             settling.put(id, undefined, undefined)
             continue
         }
-        const isEdit = content !== undefined && before.records.get(id)?.deleted === false
         settling.write(id, [
             ...path === undefined ? [] : ['path' as const],
             ...content === undefined ? [] : ['content' as const],
-            ...state === undefined && !isEdit ? [] : ['state' as const],
+            ...state === undefined ? [] : ['state' as const],
         ])
     }
     return finish(before, settling)
