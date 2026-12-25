@@ -19,7 +19,8 @@ const FOLDERS = ['', 'A', 'A/B', 'C', 'C/D']
 const NAMES = ['k.wav', 'l.wav', 'm', 'B']
 const STEPS: readonly ApplyStep[] = ['stored', 'committed', 'projected', 'state-saved']
 /** What an operation may be refused with; anything else is a failure. */
-const REFUSALS = ['PATH_TAKEN', 'UNRECORDED_EDITS', 'NOTHING_TO_DO', 'NOT_FOUND', 'BAD_PATH', 'STALE_PLAN']
+const REFUSALS = ['PATH_TAKEN', 'UNRECORDED_EDITS', 'NOTHING_TO_DO', 'NOT_FOUND', 'BAD_PATH', 'STALE_PLAN',
+    'MISSING_CONTENT']
 
 /** What a session showed, so that the test can tell whether it tested anything. */
 interface Tally {
@@ -51,6 +52,8 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     const removed = new Set<string>()
     /** What the last change reported as kept; null if it was stopped too late to report it. */
     let kept: ReadonlySet<string> | null = new Set()
+    /** Whether the store has lost anything. */
+    let hasLost = false
 
     const randomPath = (): string => path.posix.join(random.pick(FOLDERS), random.pick(NAMES))
     const files = (): string[] => Object.keys(lab.snapshot())
@@ -75,6 +78,16 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         const elsewhere = Object.entries(lab.snapshot()).some(([other, held]) => other !== name && held === content)
         if (!elsewhere && !lab.isStored(content)) {
             precious.delete(content)
+        }
+    }
+
+    /** The disk loses the stored copy of a file in the folder, which may then be the only one. */
+    function loseStored(): void {
+        const present = files()
+        if (present.length > 0) {
+            const hash = hashOf(lab.read(random.pick(present)))
+            fs.rmSync(path.join(lab.data, 'store', hash.slice(0, 2), hash), {force: true})
+            hasLost = true
         }
     }
 
@@ -189,28 +202,34 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     /** The folder holds what the library lists, but for what the owner did and has not recorded. */
     async function check(library: SampleLibrary): Promise<void> {
         checkNothingLost()
-        const {pending, scan} = await library.status()
+        const {pending, scan, waiting: late} = await library.status()
         expect(pending).toBe(false)
         const found = lab.snapshot()
         const wanted = await listed(library)
+        const waits = new Set(late)
         const edited = new Set(scan.edited.map(edit => edit.path))
         const unknown = new Set(scan.unknown)
         /** Contents of samples whose path is taken by something else: their files wait where they were. */
         const waiting = new Set<string>()
         for (const [name, hash] of Object.entries(wanted)) {
             if (!kept || kept.has(name)) {
+                expect({name, waits: !kept || waits.has(name) || edited.has(name)}).toEqual({name, waits: true})
                 waiting.add(hash)
             }
             if (!(name in found)) {
-                expect({name, explained: !kept || removed.has(name) || kept.has(name)}).toEqual({name, explained: true})
+                expect({name, explained: removed.has(name) || waits.has(name)}).toEqual({name, explained: true})
             } else if (hashOf(found[name]) !== hash) {
                 const isSecret = secret.has(found[name])
-                expect({name, explained: edited.has(name) || unknown.has(name) || isSecret, content: found[name],
-                    isOwn: precious.has(found[name])}).toEqual({name, explained: true, content: found[name], isOwn: true})
+                const isOlder = hasLost && waits.has(name)
+                expect({name, explained: edited.has(name) || unknown.has(name) || isSecret || isOlder, content: found[name],
+                    isOwn: precious.has(found[name]) || isOlder}).toEqual({name, explained: true, content: found[name], isOwn: true})
             }
         }
         for (const [name, content] of Object.entries(found).filter(([name]) => !(name in wanted))) {
-            const isExplained = edited.has(name) || unknown.has(name) || secret.has(content) || waiting.has(hashOf(content))
+            // The last copy of a deleted sample stays, and so may an older version whose place is taken.
+            const isLastCopy = hasLost && (!kept || kept.has(name) || waits.size > 0)
+            const isExplained = edited.has(name) || unknown.has(name) || secret.has(content)
+                || waiting.has(hashOf(content)) || isLastCopy
             expect({name, explained: isExplained}).toEqual({name, explained: true})
         }
     }
@@ -220,7 +239,7 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         // Shows the secret edits.
         files().forEach((name, index) => fs.utimesSync(path.join(lab.folder, name), 2e9 + index, 2e9 + index))
         const last = await unlessRefused(async () => library.apply(await library.plan({kind: 'record'})))
-        let isComplete = (last?.skipped.length ?? 0) + (last?.kept.length ?? 0) === 0
+        let isComplete = !hasLost && (last?.skipped.length ?? 0) + (last?.kept.length ?? 0) === 0
         const {scan} = await library.status()
         isComplete = isComplete && scan.edited.length + scan.unknown.length === 0
         const changes: ChangeId[] = (await library.log()).filter(({kind}) => kind !== 'init').map(({id}) => id)
@@ -246,6 +265,9 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     for (let round = 0; round < 7; round++) {
         for (let count = random.below(3); count > 0; count--) {
             ownerChanges()
+        }
+        if (random.chance(0.05)) {
+            loseStored()
         }
         const {head} = await library.status()
         const result = await applyOne(library, await randomOperation(library))

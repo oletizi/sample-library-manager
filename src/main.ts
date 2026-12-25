@@ -23,9 +23,10 @@ export type {ErrorCode} from "@/manager/errors"
 export type {FolderScan} from "@/manager/folder-scanner"
 export type {FolderEntry} from "@/manager/folder-state"
 export type {InitOptions} from "@/manager/library-init"
+export type {LibraryStatus} from "@/manager/library-status"
 export type {CommandRunner, RunOptions} from "@/manager/process"
 export type {
-  ApplyResult, ApplyStep, LibraryDeps, LibraryStatus, LogFilter, SampleLibrary
+  ApplyResult, ApplyStep, LibraryDeps, LogFilter, SampleLibrary
 } from "@/manager/sample-library"
 export type {
   Change, ChangeId, ChangeKind, ChangeMeta, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,

@@ -3,7 +3,7 @@ import path from "node:path"
 import {CommandRunner} from "@/manager/process"
 import {SampleLibrary} from "@/manager/sample-library"
 import {Plan} from "@/manager/types"
-import {carryOut, createLibraryLab, hashes, LibraryLab, listed, refusal, runner} from "./library-lab"
+import {carryOut, createLibraryLab, hashes, LibraryLab, listed, refusal, runner, stoppingAt} from "./library-lab"
 import {hashOf} from "./sample-folder"
 
 let lab: LibraryLab
@@ -194,6 +194,140 @@ describe('undo and redo', () => {
     })
 })
 
+describe('redo by the change that was undone in parts', () => {
+    const undoAt = async (library: SampleLibrary, change: string, at: string): Promise<string> =>
+        (await carryOut(library, {kind: 'undo', change, path: at})).change
+
+    test('by path, takes the undo that covers it', async () => {
+        const library = await lab.init(FILES)
+        const {change} = await carryOut(library, {kind: 'delete', path: 'Drums'})
+        const first = await undoAt(library, change, 'Drums/kick.wav')
+        await undoAt(library, change, 'Drums/snare.wav')
+        const plan = await library.plan({kind: 'redo', change, path: 'Drums/kick.wav'})
+        expect(plan.meta.target).toBe(first)
+        await library.apply(plan)
+        expect(lab.snapshot()).toEqual({'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'})
+        // Only one undo is left to redo now.
+        await carryOut(library, {kind: 'redo', change})
+        expect(lab.snapshot()).toEqual({'Bass/sub.wav': 'sub'})
+    })
+
+    test('as a whole, names the undos to choose from', async () => {
+        const library = await lab.init(FILES)
+        const {change} = await carryOut(library, {kind: 'move', from: 'Drums', to: 'Kit'})
+        const undos = [await undoAt(library, change, 'Kit/kick.wav'), await undoAt(library, change, 'Drums/snare.wav')]
+        for (const at of [undefined, 'Drums']) {
+            const refused = await refusal(library.plan({kind: 'redo', change, path: at}))
+            expect(refused).toMatchObject({code: 'NOT_FOUND', details: [...undos].reverse()})
+            undos.forEach(id => expect(refused.message).toContain(id))
+        }
+        // By either of the names a sample had in the change.
+        expect((await library.plan({kind: 'redo', change, path: 'Drums/kick.wav'})).meta.target).toBe(undos[0])
+        expect((await library.plan({kind: 'redo', change: undos[1]})).deltas).toHaveLength(1)
+    })
+})
+
+describe('when the store has lost a content', () => {
+    const lose = (content: string): void =>
+        fs.rmSync(path.join(lab.data, 'store', hashOf(content).slice(0, 2), hashOf(content)))
+
+    test('changes to other samples go on, and a good copy brings it back', async () => {
+        const library = await lab.init(FILES)
+        lab.remove('Drums/kick.wav')
+        lose('kick')
+        const moved = await carryOut(library, {kind: 'move', from: 'Drums', to: 'Kit'})
+        expect(moved).toMatchObject({affected: 2, kept: [], missing: ['Kit/kick.wav']})
+        expect(lab.snapshot()).toEqual({'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub'})
+        expect(await library.status()).toMatchObject({pending: false, waiting: ['Kit/kick.wav']})
+
+        const added = await carryOut(library, {kind: 'add', sources: [lab.writeOutside('good.wav', 'kick')], into: ''})
+        expect(added.missing).toEqual([])
+        expect(lab.snapshot()).toEqual({'Kit/kick.wav': 'kick', 'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub', 'good.wav': 'kick'})
+        expect((await library.status()).waiting).toEqual([])
+    })
+
+    test('a change that itself needs it is refused', async () => {
+        const library = await lab.init(FILES)
+        const {change} = await carryOut(library, {kind: 'delete', path: 'Drums'})
+        fs.chmodSync(path.join(lab.data, 'store', hashOf('kick').slice(0, 2), hashOf('kick')), 0o644)
+        fs.writeFileSync(path.join(lab.data, 'store', hashOf('kick').slice(0, 2), hashOf('kick')), 'kic')
+        expect(await refusal(carryOut(library, {kind: 'undo', change})))
+            .toMatchObject({code: 'MISSING_CONTENT', details: ['Drums/kick.wav']})
+        expect(await library.status()).toMatchObject({head: change, pending: false, waiting: []})
+    })
+})
+
+describe('samples whose file cannot be at its path yet', () => {
+    test('are waiting, until the path is free', async () => {
+        const library = await lab.init(FILES)
+        const plan = await library.plan({kind: 'move', from: 'Drums/kick.wav', to: 'k.wav'})
+        lab.write('k.wav', 'in the way')
+        expect(await library.apply(plan)).toMatchObject({kept: ['k.wav'], missing: []})
+        expect((await library.status()).waiting).toEqual(['k.wav'])
+        lab.remove('k.wav')
+        await carryOut(library, {kind: 'move', from: 'Bass', to: 'Low'})
+        expect(lab.read('k.wav')).toBe('kick')
+        expect((await library.status()).waiting).toEqual([])
+    })
+
+    test('an ordinary edit or a removed file is not waiting, an edit of an older version is', async () => {
+        const library = await lab.init(FILES)
+        lab.write('Drums/kick.wav', 'kick 2')
+        lab.remove('Bass/sub.wav')
+        expect((await library.status()).waiting).toEqual([])
+        const {change} = await carryOut(library, {kind: 'record'})
+        lab.write('Drums/kick.wav', 'mine')
+        await carryOut(library, {kind: 'undo', change})
+        expect((await library.status()).waiting).toEqual(['Drums/kick.wav'])
+    })
+
+    test('apply also reports what finishing an earlier change kept', async () => {
+        const library = await lab.init(FILES)
+        await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums/kick.wav'}))
+            .rejects.toThrow('stop')
+        lab.write('Drums/kick.wav', 'mine')
+        const {head} = await library.status()
+        const nothing: Plan = {operation: {kind: 'record'}, expectedHead: head, deltas: [], ingests: [], skipped: [],
+            needsConfirmation: false, meta: {version: 1, kind: 'add', machine: 'm', summary: 'Nothing'}}
+        expect(await library.apply(nothing)).toMatchObject({affected: 0, kept: ['Drums/kick.wav'], missing: []})
+    })
+})
+
+describe('status while another process changes the library', () => {
+    /** Runs the work each time the status reads the records. */
+    const interleaved = (work: () => Promise<unknown>): CommandRunner => ({
+        run: async (command, args, options) => {
+            const output = await runner.run(command, args, options)
+            if (args.includes('ls-tree')) {
+                await work()
+            }
+            return output
+        },
+    })
+
+    test('looks again, and tells of one moment', async () => {
+        const other = await lab.init(FILES)
+        const works = [() => carryOut(other, {kind: 'move', from: 'Drums', to: 'Kit'})]
+        const library = await lab.open({runner: interleaved(async () => works.pop()?.())})
+        const {head, ...status} = await library.status()
+        expect(head).toBe((await other.log())[0].id)
+        expect(status).toMatchObject({samples: 3, pending: false, waiting: [], scan: {missing: [], unknown: []}})
+        expect(works).toEqual([])
+    })
+
+    test('gives up with LOCKED if it never stops', async () => {
+        const other = await lab.init(FILES)
+        let turn = 0
+        const library = await lab.open({runner: interleaved(() => {
+            turn++
+            return carryOut(other, {kind: 'move', from: `Bass${turn === 1 ? '' : turn - 1}`, to: `Bass${turn}`})
+        })})
+        const refused = await refusal(library.status())
+        expect(refused.code).toBe('LOCKED')
+        expect(refused.message).toMatch(/being changed/)
+    })
+})
+
 describe('apply', () => {
     test('refuses a plan made before another change, and changes nothing', async () => {
         const library = await lab.init(FILES)
@@ -229,7 +363,7 @@ describe('apply', () => {
         const {head} = await library.status()
         lab.write('Drums/kick.wav', 'changing')
         const result = await carryOut(library, {kind: 'record'})
-        expect(result).toEqual({change: head, affected: 0, kept: [],
+        expect(result).toEqual({change: head, affected: 0, kept: [], missing: [],
             skipped: [{path: 'Drums/kick.wav', reason: 'still-changing'}]})
         expect((await library.status()).head).toBe(head)
     })

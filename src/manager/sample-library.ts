@@ -5,19 +5,20 @@ import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {createCloner, createSourceCloner, removeCopies} from "@/manager/file-cloner"
 import {errorCode, mapLimited} from "@/manager/files"
-import {FolderScan, scanFolder} from "@/manager/folder-scanner"
 import {FolderState, loadState, saveState} from "@/manager/folder-state"
 import {Journal, openJournal} from "@/manager/git-journal"
 import {findFolder, Layout, requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
+import {LibraryStatus, readStatus} from "@/manager/library-status"
 import {withLock} from "@/manager/lock"
 import {loadMachine} from "@/manager/machine-file"
 import {findClashes, isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {findNewFiles, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
 import {pathTaken, planAdd, planDelete, PlanInput, planMove} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
-import {createProjector} from "@/manager/projector"
+import {createProjector, Projection} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
+import {findUndo} from "@/manager/redo-target"
 import {abandonLostNotes, rebuildState, recoverRemains} from "@/manager/state-rebuild"
 import {
     Change, ChangeId, ContentHash, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
@@ -40,12 +41,16 @@ export interface LogFilter {
  */
 export interface SampleLibrary {
     readonly folder: string
-    /** Works out what an operation would do, after finishing any pending change. */
+    /**
+     * Works out what an operation would do, after finishing any pending change. What that kept or missed is
+     * in `status` afterwards, as waiting.
+     */
     plan(operation: Operation): Promise<Plan>
     /** Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. */
     apply(plan: Plan): Promise<ApplyResult>
     /** Brings the folder up to date with a recorded change that was interrupted; null if there is none. */
     finishPending(): Promise<ApplyResult | null>
+    /** LOCKED if another process keeps changing the library meanwhile. */
     status(): Promise<LibraryStatus>
     /** The live samples, sorted by path; with a path, those at or below it. */
     list(path?: LibraryPath): Promise<readonly SampleRecord[]>
@@ -65,16 +70,8 @@ export interface ApplyResult {
     readonly skipped: readonly Skip[]
     /** Paths in the folder that do not hold what the journal has, to protect files of the owner. */
     readonly kept: readonly LibraryPath[]
-}
-
-export interface LibraryStatus {
-    readonly head: ChangeId
-    /** How many live samples there are, and their total size. */
-    readonly samples: number
-    readonly bytes: number
-    /** Whether the folder has yet to follow the journal. Until it has, the scan compares with the older state. */
-    readonly pending: boolean
-    readonly scan: FolderScan
+    /** Paths of samples whose audio the store has lost. They are left as they are until it is back. */
+    readonly missing: readonly LibraryPath[]
 }
 
 export type ApplyStep = 'stored' | 'committed' | 'projected' | 'state-saved'
@@ -182,9 +179,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         return {affected: affected.size, recorded}
     }
 
-    /** Brings the folder up to date with the head. Its kept paths are the result. */
+    /** Brings the folder up to date with the head. */
     async function followHead(head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>, state: FolderState,
-        recorded: ReadonlySet<ContentHash>): Promise<{state: FolderState; kept: readonly LibraryPath[]}> {
+        recorded: ReadonlySet<ContentHash>): Promise<Projection> {
         const projection = await project(head, records.values(), state, recorded)
         deps.onStep('projected')
         await saveState(layout.state, projection.state)
@@ -199,8 +196,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             return {head, state, finished: null}
         }
         const {affected, recorded} = await changesSince(state.applied)
-        const {state: next, kept} = await followHead(head, await journal.records(head), state, recorded)
-        return {head, state: next, finished: {change: head, affected, skipped: [], kept}}
+        const {state: next, kept, missing} = await followHead(head, await journal.records(head), state, recorded)
+        return {head, state: next, finished: {change: head, affected, skipped: [], kept, missing}}
     }
 
     async function findChange(id: ChangeId): Promise<Change> {
@@ -209,17 +206,6 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             throw new ManagerError('NOT_FOUND', `There is no change ${JSON.stringify(id)}`, [id])
         }
         return change
-    }
-
-    /** The undo that a redo reverses: the one named, or the latest one of the change named. */
-    async function findUndo(id: ChangeId): Promise<Change> {
-        const change = await findChange(id)
-        const undo = change.kind === 'undo' ? change
-            : (await journal.changes()).find(({kind, target}) => kind === 'undo' && target === id)
-        if (!undo) {
-            throw new ManagerError('NOT_FOUND', `Change ${id} was not undone, so there is nothing to redo`, [id])
-        }
-        return undo
     }
 
     async function planFor(operation: Operation, {head, state}: Settled): Promise<Plan> {
@@ -251,7 +237,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 return planUndo(operation, input, await journal.deltas(id))
             }
             case 'redo': {
-                const change = await findUndo(operation.change)
+                const wanted = operation.path === undefined ? undefined : toLibraryPath(operation.path)
+                const change = await findUndo(
+                    await findChange(operation.change), wanted, await journal.changes(), id => journal.deltas(id))
                 return planRedo(operation, input, {change, deltas: await journal.deltas(change.id)})
             }
         }
@@ -291,7 +279,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             const current = records.get(id)
             return !current || current.content.hash !== content.hash || (current.deleted && !deleted)
         })
-        const stored = await mapLimited(needed, FILES_AT_ONCE, ({content}) => store.has(content.hash))
+        const stored = await mapLimited(needed, FILES_AT_ONCE, ({content}) => store.holds(content))
         const lacking = needed.filter((_, index) => !stored[index]).map(record => record.path)
         if (lacking.length > 0) {
             throw new ManagerError('MISSING_CONTENT', `The store lacks the audio of ${lacking.length} samples, such as `
@@ -309,14 +297,15 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     }
 
     async function applyLocked(plan: Plan): Promise<ApplyResult> {
-        const {head, state} = await settle()
+        const {head, state, finished} = await settle()
         if (plan.expectedHead !== head) {
             throw new ManagerError('STALE_PLAN',
                 'The library has changed since the plan was made; plan again', [plan.expectedHead])
         }
         const {deltas, ingests, skipped, meta} = plan
+        const earlier = finished ?? {kept: [], missing: []}
         if (deltas.length + ingests.length === 0) {
-            return {change: head, affected: 0, skipped, kept: []}
+            return {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
         }
         const records = await journal.records(head)
         requireNoClashes(records, plan)
@@ -331,8 +320,11 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         const result = new Map(records)
         changed.forEach(record => result.set(record.id, record))
         const recorded = new Set(meta.kind === 'edit' ? changed.map(record => record.content.hash) : [])
-        const {kept} = await followHead(change, result, state, recorded)
-        return {change, affected: changed.length, skipped, kept}
+        const {kept, missing} = await followHead(change, result, state, recorded)
+        return {
+            change, affected: changed.length, skipped,
+            kept: [...new Set([...earlier.kept, ...kept])], missing: [...new Set([...earlier.missing, ...missing])],
+        }
     }
 
     async function locked<T>(purpose: string, work: () => Promise<T>): Promise<T> {
@@ -347,17 +339,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
 
     async function status(): Promise<LibraryStatus> {
         await requireLibrary(layout)
-        const head = await journal.head()
-        const records = await journal.records(head)
-        const live = [...records.values()].filter(record => !record.deleted)
-        const {state: saved} = await readState(layout.state)
-        const isLate = isBehind(saved, new Set((await journal.changes()).map(({id}) => id)))
-        const state = saved && !isLate ? saved
-            : await rebuildState(folder, journal, records, isLate ? {} : {pending: head})
-        return {
-            head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
-            pending: state.applied !== head, scan: await scanFolder(folder, state),
-        }
+        return readStatus(layout, journal, async (head, records) => {
+            const {state} = await readState(layout.state)
+            const isLate = isBehind(state, new Set((await journal.changes()).map(({id}) => id)))
+            return state && !isLate ? state
+                : rebuildState(folder, journal, records, isLate ? {} : {pending: head})
+        })
     }
 
     async function log(filter: LogFilter = {}): Promise<readonly Change[]> {
