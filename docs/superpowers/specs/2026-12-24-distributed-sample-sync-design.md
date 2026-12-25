@@ -197,7 +197,9 @@ A machine's folder changes only when the owner runs `sync` or another command th
 | Edited on one machine, deleted on another | The edit is kept |
 | Moved to two different places | One place is used |
 
-Git finds which records changed on both sides, and our own rules settle them field by field. After each merge the whole library is checked for clashing paths, which git cannot see.
+Git's history tells which changes each side has made, and our own rules settle them field by field. After each merge the whole library is checked for clashing paths, which git cannot see.
+
+The library shown is worked out only from the writes that no later change has replaced, so machines with the same changes show the same library **(proposed, tried in a simulation of 18,000 random histories with 3 to 5 machines)**. The competing writes are kept in the journal beside the records until an ordinary change settles them. A change settles the conflicts it touches as they were shown, so nothing else moves or vanishes because of it.
 
 These must hold however many machines merge, in whatever order:
 
