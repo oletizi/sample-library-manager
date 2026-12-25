@@ -22,7 +22,8 @@ export interface Journal {
 
     /**
      * Records everything given as one change, or nothing. With `mergedWith` the change has that as its second
-     * parent, and `changed` is what differs from `expectedHead`. Only such a merge may drop records.
+     * parent, and `changed` is what differs from `expectedHead`. A change of kind merge must have it, and no
+     * other may. Only a merge may drop records.
      */
     commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta, mergedWith?: ChangeId): Promise<ChangeId>
 
@@ -120,6 +121,11 @@ export class GitJournal implements Journal {
                  mergedWith?: ChangeId): Promise<ChangeId> {
         const message = commitMessage(meta)
         const {dropped = []} = changed
+        if ((meta.kind === 'merge') !== (mergedWith !== undefined)) {
+            throw new ManagerError('BAD_RECORD', mergedWith === undefined
+                ? 'A merge must name the change it merges with'
+                : `Only a merge can have a second parent, not a change of kind ${meta.kind}`, [meta.kind])
+        }
         if (mergedWith === undefined && dropped.length > 0) {
             throw new ManagerError('BAD_RECORD', 'Only a merge can remove records', dropped)
         }
