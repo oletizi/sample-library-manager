@@ -1,6 +1,7 @@
 import {ManagerError} from "@/manager/errors"
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
 import {ConflictEntry, Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {isLive, lowestPath} from "@/manager/merge/writes"
 import {ancestors, pathKey} from "@/manager/paths"
 import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
@@ -36,10 +37,6 @@ function inOrder<T>(id: SampleId, field: Field, writes: readonly Write<T>[]): re
     return ordered
 }
 
-function isLive({state}: SampleWrites): boolean {
-    return state.some(({value}) => value === 'live')
-}
-
 /** The distinct contents, the one to show first. */
 function contentsOf({content}: SampleWrites): readonly Content[] {
     if (content.length === 1) {
@@ -47,10 +44,6 @@ function contentsOf({content}: SampleWrites): readonly Content[] {
     }
     const byHash = new Map(content.map(({value}) => [value.hash, value]))
     return [...byHash.values()].sort((a, b) => compare(a.hash, b.hash))
-}
-
-function lowestPath({path}: SampleWrites): LibraryPath {
-    return path.reduce((lowest, {value}) => value < lowest ? value : lowest, path[0].value)
 }
 
 /** Names the writes that the record does not tell, or nothing if it tells them all. */
