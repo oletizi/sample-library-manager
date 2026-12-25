@@ -50,12 +50,29 @@ function byChange<T>(id: SampleId, field: Field, writes: readonly Write<T>[], ne
     }))
 }
 
+function isSame<T>(a: readonly Write<T>[], b: readonly Write<T>[]): boolean {
+    return a.length === b.length && a.every(({value, change}, n) =>
+        change === b[n].change && (value === b[n].value || isDeepStrictEqual(value, b[n].value)))
+}
+
+/** Refuses a sample that only this side has, unless it was made since the histories parted. */
+function checkMade(id: SampleId, {newest}: Side): void {
+    const written = newest.get(id)
+    const missing = FIELDS.find(field => written?.has(field) !== true)
+    if (missing !== undefined) {
+        throw contradiction(id, missing, 'only one has the sample, but is not said to have written it')
+    }
+}
+
 /** Keeps each write that both sides have, or that the other side has never seen. */
 function mergeField<T>(id: SampleId, field: Field, ours: Side, a: readonly Write<T>[],
                        theirs: Side, b: readonly Write<T>[]): readonly Write<T>[] {
     const newestOfOurs = ours.newest.get(id)?.get(field)
     const newestOfTheirs = theirs.newest.get(id)?.get(field)
     if (newestOfOurs === undefined) {
+        if (newestOfTheirs === undefined && !isSame(a, b)) {
+            throw contradiction(id, field, 'it differs, but neither is said to have written it')
+        }
         return b
     }
     if (newestOfTheirs === undefined) {
@@ -88,18 +105,23 @@ function mergeField<T>(id: SampleId, field: Field, ours: Side, a: readonly Write
 export function mergeSides(ours: Side, theirs: Side): Shown {
     checkEntries(ours, theirs)
     checkEntries(theirs, ours)
-    const merged = readWrites(ours.shown)
-    for (const [id, b] of readWrites(theirs.shown)) {
-        const a = merged.get(id)
-        if (a === undefined) {
+    const [mine, others] = [readWrites(ours.shown), readWrites(theirs.shown)]
+    const merged = new Map<SampleId, SampleWrites>()
+    for (const [id, a] of mine) {
+        const b = others.get(id)
+        if (b === undefined) {
+            checkMade(id, ours)
+        }
+        merged.set(id, b === undefined ? a : {
+            path: mergeField(id, 'path', ours, a.path, theirs, b.path),
+            content: mergeField(id, 'content', ours, a.content, theirs, b.content),
+            state: mergeField(id, 'state', ours, a.state, theirs, b.state),
+        })
+    }
+    for (const [id, b] of others) {
+        if (!mine.has(id)) {
+            checkMade(id, theirs)
             merged.set(id, b)
-        } else if (theirs.newest.has(id)) {         // Otherwise ours is the same or newer.
-            const writes: SampleWrites = {
-                path: mergeField(id, 'path', ours, a.path, theirs, b.path),
-                content: mergeField(id, 'content', ours, a.content, theirs, b.content),
-                state: mergeField(id, 'state', ours, a.state, theirs, b.state),
-            }
-            merged.set(id, writes)
         }
     }
     return show(merged)
