@@ -273,6 +273,8 @@ describe('sides that contradict each other', () => {
         it('refuses two older writes, or one of another value, where the other has a lone write', () => {
             const none = {own: new Set<string>(), newest: new Map()}
             expectRefused({...none, shown: a.shown}, theirs)
+            const equal = more.shown.conflicts.get(S)?.content?.map(write => ({...write, value: HIGH}))
+            expectRefused({...none, shown: a.shown}, {...theirs, shown: withContent(more, equal)})
             expectRefused({...none, shown: start.shown}, sideOf(conflicted, a))
         })
     })
