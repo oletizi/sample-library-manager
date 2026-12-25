@@ -253,6 +253,25 @@ test('writes nothing through a linked folder', async () => {
     expect([...result.state.entries.keys()]).toEqual(['a.wav'])
 })
 
+test('plans around a link that differs from the folder only in letter case, where the disk ignores case', async () => {
+    const state = await given({'a.wav': 'one'})
+    const elsewhere = path.join(lab.root, 'elsewhere')
+    fs.mkdirSync(elsewhere)
+    fs.symlinkSync(elsewhere, at('DRUMS'))
+    let steps = 0
+    const result = await lab.project(HEAD_2, [record(1, 'Drums/a.wav', 'one')], state, {onStep: () => steps++})
+    expect(fs.readdirSync(elsewhere)).toEqual([])
+    if (lab.caseSensitive) {
+        expect(result.kept).toEqual([])
+        expect(lab.read('Drums/a.wav')).toBe('one')
+    } else {
+        // Not even moved out and back.
+        expect(steps).toBe(0)
+        expect(result.kept).toEqual(['Drums/a.wav'])
+        expect(lab.read('a.wav')).toBe('one')
+    }
+})
+
 test('moves and replaces files whose names are stored in NFD', async () => {
     const [folder, one, two] = ['Café', 'é.wav', 'ü.wav'].map(name => name.normalize('NFC'))
     const state = await given({[`${folder}/${one}`]: 'one', [`${folder}/${two}`]: 'two'})
