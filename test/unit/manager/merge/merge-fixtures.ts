@@ -27,9 +27,10 @@ export const EMPTY: State = {shown: {records: new Map(), conflicts: new Map()}, 
 export function startHistory(name = '') {
     const log: Logged[] = []
 
-    function record(state: State, delta: ShownDelta): State {
+    /** Notes an ordinary change, under the ID that a journal gave it or else under one that is made up. */
+    function record(state: State, delta: ShownDelta, given?: ChangeId): State {
         // Like git's, these IDs say nothing of the order in which the changes were made.
-        const id = createHash('sha1').update(`${name}\n${log.length}`).digest('hex')
+        const id = given ?? createHash('sha1').update(`${name}\n${log.length}`).digest('hex')
         const shown = applied(state.shown, delta)
         log.push({id, seen: state.seen, records: shown.records, written: allWritten(state.shown, shown)})
         return {shown, seen: new Set([...state.seen, id])}
@@ -48,6 +49,39 @@ export function startHistory(name = '') {
             }
         }
         return {shown: state.shown, own: new Set(own.map(({id}) => id)), newest}
+    }
+
+    /**
+     * For each sample and field that the first has written and the other has not seen, the changes that did so and
+     * that no other of these came after. That is one, unless machines wrote the field without knowing of each other.
+     */
+    function latestOf(state: State, other: State): Map<SampleId, Map<Field, ReadonlySet<ChangeId>>> {
+        const own = log.filter(({id}) => state.seen.has(id) && !other.seen.has(id))
+        const latest = new Map<SampleId, Map<Field, ReadonlySet<ChangeId>>>()
+        for (const {id: change, written} of own) {
+            for (const [id, fields] of written) {
+                const changes = latest.get(id) ?? new Map<Field, ReadonlySet<ChangeId>>()
+                latest.set(id, changes)
+                for (const field of fields) {
+                    if (!own.some(later => later.seen.has(change) && later.written.get(id)?.has(field))) {
+                        changes.set(field, new Set([...changes.get(field) ?? [], change]))
+                    }
+                }
+            }
+        }
+        return latest
+    }
+
+    /** How often the first has written each field without the other seeing it: the highest count. */
+    function mostWrites(state: State, other: State): number {
+        const counts = new Map<string, number>([['', 0]])
+        for (const {id: change, written} of log) {
+            if (state.seen.has(change) && !other.seen.has(change)) {
+                written.forEach((fields, id) => fields.forEach(field =>
+                    counts.set(`${field} ${id}`, (counts.get(`${field} ${id}`) ?? 0) + 1)))
+            }
+        }
+        return Math.max(...counts.values())
     }
 
     /** The writes that no later change has replaced, by the definition: from the whole history, without any merge. */
@@ -84,7 +118,7 @@ export function startHistory(name = '') {
     }
 
     return {
-        sideOf, writesOf, merge,
+        record, sideOf, latestOf, mostWrites, writesOf, merge,
         change: (state: State, ...wanted: readonly SampleRecord[]) => record(state, settleChange(state.shown, wanted)),
         settle: (state: State, ...ids: readonly SampleId[]) => record(state, settleAsShown(state.shown, new Set(ids))),
     }

@@ -1,23 +1,26 @@
 import {CommandRunner} from "@/manager/process"
 
+/** What update-ref is to find where a ref does not exist yet. */
+export const NO_COMMIT = '0'.repeat(40)
+
 /** Runs git on one journal. */
 export interface Git {
-    run(args: readonly string[], input?: Iterable<string>): Promise<Buffer>
+    run(args: readonly string[], input?: Iterable<string>, env?: Record<string, string>): Promise<Buffer>
 
     text(args: readonly string[]): Promise<string>
 }
 
 /** Every git call goes through here, so that none can run a hook, whatever the journal's config says. */
 export function runGit(runner: CommandRunner, dir: string | null, args: readonly string[],
-                       input?: Iterable<string>): Promise<Buffer> {
+                       input?: Iterable<string>, env?: Record<string, string>): Promise<Buffer> {
     const where = dir === null ? [] : [`--git-dir=${dir}`]
     return runner.run('git', [...where, '-c', 'core.hooksPath=/dev/null', ...args],
-        input === undefined ? {} : {input})
+        {...input === undefined ? {} : {input}, ...env === undefined ? {} : {env}})
 }
 
 export function createGit(runner: CommandRunner, dir: string): Git {
     return {
-        run: (args, input) => runGit(runner, dir, args, input),
+        run: (args, input, env) => runGit(runner, dir, args, input, env),
         text: async args => (await runGit(runner, dir, args)).toString(),
     }
 }
