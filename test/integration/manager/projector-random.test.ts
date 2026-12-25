@@ -180,6 +180,7 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
             contentOf.set(hashOf(content), content)
             recorded.add(hashOf(content))
             editOf.delete(content)
+            newAt.delete(content)
             const edit = record(++made, `edited ${made}.wav`, content)
             journal(random.chance(0.5) ? {...sample, content: edit.content} : edit)
         }
@@ -188,6 +189,8 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     function removeByOwner(name: string): void {
         precious.delete(lab.read(name))
         cleared.add(name.toLowerCase())
+        // A file differing only by letter case now stands for the removed one.
+        newAt.forEach((other, content) => other.toLowerCase() === name.toLowerCase() && newAt.delete(content))
         fs.rmSync(path.join(lab.folder, name))
     }
 
