@@ -105,6 +105,10 @@ The list of machines and their addresses is shared through the library, so a mac
 
 Machines are identified by their git-annex ID, not their address, so an address can change. The shared list only suggests addresses. Access still depends on each machine's own SSH keys, host keys are always verified, and a new or changed address is used only after the owner accepts it on that machine.
 
+### When changes appear
+
+A workstation's sample folder changes only when the owner runs `sync` on that machine. History and audio may arrive earlier, sent by another machine, but they wait out of sight until then, so nothing moves under an open session. The owner can turn on `watch` per machine for automatic updates; it is off by default.
+
 ### Conflicts
 
 When two machines change the same file, both versions are kept. One keeps the original name, so presets and projects still find a file there, and the others sit beside it with a short content code in their names **(proposed)**. The choice follows a fixed rule based only on the files' contents, so every machine makes the same one without comparing clocks. It is arbitrary, not a judgement of which version is better. This replaces git-annex's default of renaming every version. `status` lists conflicts, and `resolve <file>` settles one by keeping either version or both, and is recorded and synced like any other change. One conflict never blocks other files from syncing.
@@ -160,6 +164,16 @@ The owner's rules forbid git hooks. `init` and `join` remove those git-annex ins
 
 `FilesystemDataSource.loadNode` in `src/LibraryFactory.ts` walks every subfolder. In a synced library it would descend into `.git` and list stored audio as duplicate samples. It must skip `.git`, and nothing else about it changes.
 
+## The machines
+
+Five workstations take part. Three have been checked: two Macs whose system disks use APFS, and one Linux machine on ext4. The other two could not be reached yet, so their details must be confirmed before they join.
+
+- On ext4 the library takes about twice its size. The Linux machine has ample room, so this is acceptable there.
+- One Mac also has external drives in the older HFS+ format, which cannot share blocks. Its synced library should live on an APFS drive.
+- The three checked machines are enough for the phase 2 tests.
+
+Only the owner's own sample library folder is synced **(proposed)**. Installed vendor libraries (Kontakt, drum instruments and the like) stay out: they are far larger, have their own installers, and would not fit on every machine.
+
 ## Constraints on the code
 
 - TypeScript, in this package, with `@/` imports.
@@ -194,14 +208,9 @@ Each phase is useful alone. The owner's real library is not converted until phas
 
 ## Success looks like
 
-- A change on any workstation reaches the others with one command, and later with none.
-- A folder deleted by mistake comes back on every machine with one command.
+- A change on one workstation appears on another after one `sync` on each, or with no commands where `watch` is on.
+- A folder deleted by mistake comes back with one `undo`, and reaches the other machines at their next `sync`.
 - Any one machine can be wiped and rebuilt from another with files and history intact.
-
-## Open questions for the owner
-
-- Which machines take part, with their operating systems and filesystems? With only two, the minimum-copies rule means neither could ever discard audio.
-- Should incoming changes appear in a workstation's folder automatically, or only when the owner says so on that machine?
 
 ## Left to the builder
 
