@@ -355,7 +355,7 @@ it('reads the writes of samples that came in through an earlier merge')
 ```
 
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Read the changes only one side has with one `git log --raw --no-renames --no-merges --topo-order -z <other>..<head>` and one `cat-file --batch`. `--no-merges` leaves out only the merges themselves, not what they brought, and they write nothing. When a change altered only one of a sample's two files, record and entry, read the other from that change's tree: without it, some settled conflicts are missed and the merge comes out wrong. Give `git log` no path limit: it would leave out sides of merges. Disable hooks and the owner's settings as for every git call. Received objects are checked with `fetch.fsckObjects=true`.
+- [ ] **Step 3: Implement.** Read the changes only one side has with one `git log --raw --no-renames --no-merges --topo-order -z <other>..<head>` and one `cat-file --batch`. That range is only a first guess: git stops walking by commit times, so with a machine's clock wrong it can list changes that both sides have. Leave out every change that a full walk of the other history (`rev-list <other>`) contains. `--no-merges` leaves out only the merges themselves, not what they brought, and they write nothing. When a change altered only one of a sample's two files, record and entry, read the other from that change's tree: without it, some settled conflicts are missed and the merge comes out wrong. Give `git log` no path limit: it would leave out sides of merges. Disable hooks and the owner's settings as for every git call. Received objects are checked with `fetch.fsckObjects=true`.
 - [ ] **Step 4: Run them.** Expected: PASS. Commit `feat: merge the journals of two machines`.
 
 ---
