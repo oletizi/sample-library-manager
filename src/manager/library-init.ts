@@ -3,7 +3,7 @@ import {lstat, mkdir, readdir, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
 import {createBlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
-import {createCloner, probeBlockSharing, removeCopies} from "@/manager/file-cloner"
+import {createCloner, FreeBytes, probeBlockSharing, removeCopies} from "@/manager/file-cloner"
 import {flushFile, flushFolder, mapLimited} from "@/manager/files"
 import {DiskFile, listFolder} from "@/manager/folder-scanner"
 import {FolderEntry, saveState} from "@/manager/folder-state"
@@ -60,9 +60,9 @@ async function flushTree(folder: string): Promise<void> {
 
 /** Makes the whole data folder under another name. */
 async function build(folder: string, partial: string, files: readonly DiskFile[], options: InitOptions,
-    runner: CommandRunner): Promise<void> {
+    runner: CommandRunner, freeBytes?: FreeBytes): Promise<void> {
     const at = dataLayout(partial)
-    const sharesBlocks = await probeBlockSharing(runner, partial)
+    const sharesBlocks = await probeBlockSharing(runner, partial, freeBytes)
     if (!sharesBlocks && !options.acceptDoubleSpace) {
         throw new ManagerError('NO_BLOCK_SHARING', `The disk of ${folder} cannot share space between copies, so the `
             + 'library would take twice the space of its files. This has to be accepted explicitly', [folder])
@@ -96,7 +96,8 @@ async function build(folder: string, partial: string, files: readonly DiskFile[]
  * Makes a library from an existing folder, which is only read. Everything is made under a temporary name
  * and appears at once, so an interrupted one can simply be run again.
  */
-export async function makeLibrary(folder: string, options: InitOptions, runner: CommandRunner): Promise<Layout> {
+export async function makeLibrary(
+    folder: string, options: InitOptions, runner: CommandRunner, freeBytes?: FreeBytes): Promise<Layout> {
     const layout = await findFolder(folder)
     const parent = path.dirname(layout.data)
     if ((await stat(layout.folder)).dev !== (await stat(parent)).dev) {
@@ -119,7 +120,7 @@ export async function makeLibrary(folder: string, options: InitOptions, runner: 
         await removeCopies(runner, partial)
         await mkdir(partial)
         try {
-            await build(layout.folder, partial, files, options, runner)
+            await build(layout.folder, partial, files, options, runner, freeBytes)
             await rename(partial, layout.data)
         } catch (e) {
             // The first error is the one to report; what stays is removed by the next attempt.

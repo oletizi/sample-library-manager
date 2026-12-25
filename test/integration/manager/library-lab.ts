@@ -40,6 +40,12 @@ export function depsWith(changed: Partial<LibraryDeps> = {}): LibraryDeps {
     return {runner, now: () => new Date(), settleMs: 5000, onStep: () => undefined, ...changed}
 }
 
+/** Free space as on a disk where every copy takes its own, whatever else happens on the real one. */
+export function takingSpace(): (dir: string) => Promise<number> {
+    let free = 2 ** 40
+    return async () => free -= 64 * 1024 * 1024
+}
+
 export function stoppingAt(step: ApplyStep): Partial<LibraryDeps> {
     return {
         onStep: reached => {

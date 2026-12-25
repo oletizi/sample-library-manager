@@ -1,5 +1,5 @@
 import {BlobStore} from "@/manager/blob-store"
-import {DiskFile, hashDiskFiles, listFolder, locate} from "@/manager/folder-scanner"
+import {DiskFile, hashDiskFiles, listFolder, locate, OnUnreadable, tolerantHash} from "@/manager/folder-scanner"
 import {FolderEntry, FolderState, markEdited} from "@/manager/folder-state"
 import {createFolderWriter, FolderWriter} from "@/manager/folder-writer"
 import {Journal} from "@/manager/git-journal"
@@ -42,6 +42,8 @@ export interface Hints {
     readonly known?: Entries
     /** The last change, if the folder may not have followed it yet. */
     readonly pending?: ChangeId
+    /** Given by a caller that goes on past what cannot be read. */
+    readonly onUnreadable?: OnUnreadable
 }
 
 /** A located file and what its content is. */
@@ -76,8 +78,9 @@ class Attribution {
  * state it returns applies no change, so the folder counts as pending until it has been projected again.
  */
 export async function rebuildState(folder: string, journal: Journal, records: Records,
-    {known = new Map(), pending}: Hints = {}): Promise<FolderState> {
-    const {files} = await listFolder(folder)
+    {known = new Map(), pending, onUnreadable}: Hints = {}): Promise<FolderState> {
+    const {files} = await listFolder(folder, onUnreadable)
+    const hash = onUnreadable && tolerantHash(folder, onUnreadable)
     const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
     const located = new Map<LibraryPath, Found>()
 
@@ -85,7 +88,7 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
     async function look(paths: Iterable<LibraryPath>): Promise<void> {
         const taken = new Set([...located.values()].map(({file}) => file))
         const more = [...locate(files.filter(file => !taken.has(file)), [...paths].filter(name => !located.has(name)))]
-        const hashes = await hashDiskFiles(folder, more.map(([, file]) => file))
+        const hashes = await hashDiskFiles(folder, more.map(([, file]) => file), hash)
         more.forEach(([name, file], index) => located.set(name, {name, file, hash: hashes[index]}))
     }
 

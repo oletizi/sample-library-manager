@@ -1,12 +1,13 @@
 import {randomUUID} from "node:crypto"
-import {link, readdir, stat} from "node:fs/promises"
+import {link, readdir} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {CheckReport, checkLibrary} from "@/manager/check"
 import {ManagerError} from "@/manager/errors"
-import {createCloner, createSourceCloner, FileCloner, removeCopies} from "@/manager/file-cloner"
-import {errorCode, mapLimited} from "@/manager/files"
+import {createCloner, createSourceCloner, FileCloner, FreeBytes, removeCopies} from "@/manager/file-cloner"
+import {deviceOf, errorCode, mapLimited} from "@/manager/files"
 import {FolderState, loadState, saveState} from "@/manager/folder-state"
+import {OnUnreadable} from "@/manager/folder-scanner"
 import {Journal, openJournal} from "@/manager/git-journal"
 import {findFolder, Layout, requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
@@ -17,7 +18,7 @@ import {findClashes, isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {findNewFiles, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
 import {pathTaken, planAdd, planDelete, PlanInput, planMove} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
-import {createProjector, Projection} from "@/manager/projector"
+import {checkOnce, createProjector, Projection} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
 import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
@@ -93,6 +94,8 @@ export interface LibraryDeps {
     readonly settleMs: number
     /** Called after each step of a change; tests throw from it. */
     readonly onStep: (step: ApplyStep) => void
+    /** How block sharing is measured; the disk's free space unless a test says otherwise. */
+    readonly freeBytes?: FreeBytes
 }
 
 export const DEFAULT_SETTLE_MS = 5000
@@ -104,7 +107,7 @@ interface Parts {
     readonly machine: MachineFile
     readonly journal: Journal
     readonly store: BlobStore
-    /** Copies from any disk to the library's, or to any other. */
+    /** Copies within the library's disk. */
     readonly cloner: FileCloner
     readonly project: ReturnType<typeof createProjector>['project']
 }
@@ -140,7 +143,7 @@ function broughtIn(deltas: readonly RecordDelta[]): ContentHash[] {
 }
 
 function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
-    const {layout, machine, journal, store, cloner: sources, project} = parts
+    const {layout, machine, journal, store, cloner, project} = parts
     const {folder} = layout
 
     /**
@@ -291,8 +294,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             const current = records.get(id)
             return !current || current.content.hash !== content.hash || (current.deleted && !deleted)
         })
+        const isSound = checkOnce(store)
         const stored = await mapLimited(needed, FILES_AT_ONCE,
-            async ({content}) => await store.holds(content) && store.verify(content.hash))
+            async ({content}) => await store.holds(content) && isSound(content.hash))
         const lacking = needed.filter((_, index) => !stored[index]).map(record => record.path)
         if (lacking.length > 0) {
             throw new ManagerError('MISSING_CONTENT', `The store lacks the audio of ${lacking.length} samples, such as `
@@ -351,10 +355,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     }
 
     /** What the tool last wrote to the folder, for reading only: a lost note is rebuilt but not saved. */
-    async function peekState(head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>): Promise<FolderState> {
+    async function peekState(head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>,
+        onUnreadable?: OnUnreadable): Promise<FolderState> {
         const {state} = await readState(layout.state)
         const isLate = isBehind(state, new Set((await journal.changes()).map(({id}) => id)))
-        return state && !isLate ? state : rebuildState(folder, journal, records, isLate ? {} : {pending: head})
+        return state && !isLate ? state : rebuildState(folder, journal, records,
+            {onUnreadable, ...isLate ? {} : {pending: head}})
     }
 
     async function status(): Promise<LibraryStatus> {
@@ -400,12 +406,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         restore: async (change, to) => {
             await requireLibrary(layout)
             const records = [...(await journal.records(change)).values()].filter(record => !record.deleted)
-            return restoreRecords(records, to, {layout, store, cloner: sources, runner: deps.runner})
+            return restoreRecords(records, to, {layout, store, cloner, runner: deps.runner, deviceOf})
         },
         check: async () => {
             await requireLibrary(layout)
             return checkLibrary({layout, journal, store, runner: deps.runner, sharesBlocks: machine.sharesBlocks,
-                readState: peekState})
+                freeBytes: deps.freeBytes, readState: peekState})
         },
     }
 }
@@ -418,16 +424,14 @@ export async function openLibrary(folder: string, deps: LibraryDeps): Promise<Sa
     const journal = await openJournal(deps.runner, layout.journal, machine)
     const cloner = createCloner(deps.runner, machine.sharesBlocks)
     const {aside, staging} = layout
-    const sources = createSourceCloner({
-        within: cloner, across: createCloner(deps.runner, false), deviceOf: async file => (await stat(file)).dev,
-    })
+    const sources = createSourceCloner({within: cloner, across: createCloner(deps.runner, false), deviceOf})
     const store = createBlobStore({dir: layout.store, staging, cloner: sources})
     const {project} = createProjector({folder: layout.folder, aside, staging, store, cloner})
-    return createLibrary({layout, machine, journal, store, cloner: sources, project}, deps)
+    return createLibrary({layout, machine, journal, store, cloner, project}, deps)
 }
 
 /** Makes a library from an existing folder, which is only read, and opens it. */
 export async function initLibrary(folder: string, options: InitOptions, deps: LibraryDeps): Promise<SampleLibrary> {
-    const layout = await makeLibrary(folder, options, deps.runner)
+    const layout = await makeLibrary(folder, options, deps.runner, deps.freeBytes)
     return openLibrary(layout.folder, deps)
 }

@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {CommandRunner} from "@/manager/process"
 import {initLibrary} from "@/manager/sample-library"
-import {carryOut, createLibraryLab, depsWith, hashes, LibraryLab, listed, refusal, runner} from "./library-lab"
+import {carryOut, createLibraryLab, depsWith, hashes, LibraryLab, listed, refusal, runner, takingSpace} from "./library-lab"
 import {hashOf} from "./sample-folder"
 
 let lab: LibraryLab
@@ -96,11 +96,11 @@ test('refuses a disk that does not share blocks, unless the double space is acce
         },
     }
     lab.write('k.wav', 'k')
-    await expect(initLibrary(lab.folder, {...OPTIONS, acceptDoubleSpace: false}, depsWith({runner: noSharing})))
+    await expect(initLibrary(lab.folder, {...OPTIONS, acceptDoubleSpace: false}, depsWith({runner: noSharing, freeBytes: takingSpace()})))
         .rejects.toMatchObject({code: 'NO_BLOCK_SHARING'})
     expect(fs.existsSync(lab.data)).toBe(false)
     expect(fs.existsSync(`${lab.data}.partial`)).toBe(false)
-    const library = await initLibrary(lab.folder, OPTIONS, depsWith({runner: noSharing}))
+    const library = await initLibrary(lab.folder, OPTIONS, depsWith({runner: noSharing, freeBytes: takingSpace()}))
     expect(await listed(library)).toEqual(hashes({'k.wav': 'k'}))
     const machine: unknown = JSON.parse(fs.readFileSync(path.join(lab.data, 'machine.json'), 'utf8'))
     expect(machine).toMatchObject({sharesBlocks: false})

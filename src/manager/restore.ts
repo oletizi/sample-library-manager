@@ -1,6 +1,6 @@
 import {randomUUID} from "node:crypto"
-import {Stats} from "node:fs"
-import {chmod, lstat, mkdir, readdir, realpath, rename, rm, stat} from "node:fs/promises"
+import {constants, Stats} from "node:fs"
+import {chmod, copyFile, lstat, mkdir, readdir, realpath, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore} from "@/manager/blob-store"
 import {cloneContents} from "@/manager/clone-contents"
@@ -8,6 +8,7 @@ import {ManagerError} from "@/manager/errors"
 import {FileCloner, removeCopies} from "@/manager/file-cloner"
 import {errorCode, flushFile, flushFolder, mapLimited, moveWithoutReplacing} from "@/manager/files"
 import {Layout, statsIfAny} from "@/manager/layout"
+import {pathKey} from "@/manager/paths"
 import {lineage} from "@/manager/plan-input"
 import {CommandRunner} from "@/manager/process"
 import {ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
@@ -15,14 +16,18 @@ import {ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
 export interface RestoreDeps {
     readonly layout: Layout
     readonly store: BlobStore
-    /** Copies from any disk to any other. */
+    /** Copies within the library's disk. Never used for a target on another. */
     readonly cloner: FileCloner
     readonly runner: CommandRunner
+    /** Tells which device a file or folder is on. */
+    readonly deviceOf: (file: string) => Promise<number>
 }
 
 const FILES_AT_ONCE = 8
 /** What rename() says when something has appeared at the target that it cannot replace. */
 const TARGET_TAKEN = ['ENOTEMPTY', 'EEXIST', 'ENOTDIR']
+/** What chmod says on a disk that has no file modes. */
+const NO_MODES = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM']
 
 function alreadyExists(target: string): ManagerError {
     return new ManagerError('ALREADY_EXISTS', `Can only restore to a new or empty folder, not ${target}`, [target])
@@ -74,29 +79,92 @@ async function requireSound(records: readonly SampleRecord[], store: BlobStore):
     }
 }
 
-/** Makes the files of the records in a new folder, and returns once all of it is on the disk. */
-async function build(records: readonly SampleRecord[], into: string, work: string,
-    {layout, store, cloner}: RestoreDeps): Promise<void> {
+/** Makes a restored file writable. */
+async function makeWritable(file: string): Promise<void> {
+    try {
+        await chmod(file, 0o644)
+    } catch (e) {
+        if (!NO_MODES.includes(errorCode(e) ?? '')) {
+            throw e
+        }
+    }
+}
+
+/**
+ * For a target on the library's disk: the files are cloned under numbers, so that one command can make many,
+ * and then linked to their paths.
+ */
+async function cloneHere(records: readonly SampleRecord[], into: string, work: string,
+    {store, cloner}: RestoreDeps): Promise<void> {
     await mkdir(work)
-    // Shared blocks were flushed when they were stored.
-    const isShared = cloner.sharesBlocks && (await stat(work)).dev === (await stat(layout.data)).dev
     const copies = records.map((record, index) => ({record, hash: record.content.hash, to: path.join(work, `${index}`)}))
     await cloneContents(cloner, store, copies, path.join(work, 'cloning'))
-    const folders = new Set([into])
     await mapLimited(copies, FILES_AT_ONCE, async ({record, to}) => {
         const file = path.join(into, record.path)
-        await chmod(to, 0o644)
-        if (!isShared) {
+        await makeWritable(to)
+        // A clone that shares its blocks is on the disk as the stored file is.
+        if (!cloner.sharesBlocks) {
             await flushFile(to)
         }
         await mkdir(path.dirname(file), {recursive: true})
         // Never rename(): a disk may treat as one two names that the journal keeps apart.
         await moveWithoutReplacing(to, file)
-        for (let dir = path.dirname(file); dir !== into; dir = path.dirname(dir)) {
-            folders.add(dir)
-        }
     })
-    await mapLimited([...folders], FILES_AT_ONCE, flushFolder)
+}
+
+/** On some disks macOS keeps the attributes of a file `x` in a file `._x` beside it, which it makes itself. */
+const COMPANION = '._'
+
+/**
+ * For a target on another disk, where nothing can be shared and there may be no hard links: each file is
+ * copied in full from the store to its place. Samples named like companions come last, and one that is named
+ * as the companion of another sample replaces the file macOS may have made there.
+ */
+async function copyAcross(records: readonly SampleRecord[], into: string, {store}: RestoreDeps): Promise<void> {
+    const paths = new Set(records.map(record => pathKey(record.path)))
+    const isCompanionName = ({path: name}: SampleRecord): boolean => path.basename(name).startsWith(COMPANION)
+    const hasMain = ({path: name}: SampleRecord): boolean =>
+        paths.has(pathKey(path.posix.join(path.posix.dirname(name), path.basename(name).slice(COMPANION.length))))
+    const copy = async (record: SampleRecord): Promise<void> => {
+        const {path: name, content} = record
+        const file = path.join(into, name)
+        await mkdir(path.dirname(file), {recursive: true})
+        const flags = isCompanionName(record) && hasMain(record) ? 0 : constants.COPYFILE_EXCL
+        try {
+            await copyFile(store.pathOf(content.hash), file, flags)
+        } catch (e) {
+            if (errorCode(e) !== 'EEXIST') {
+                throw e
+            }
+            throw new ManagerError('PATH_TAKEN', `The disk of ${into} takes ${JSON.stringify(name)} for the name `
+                + 'of another file that is there already', [name])
+        }
+        await makeWritable(file)
+        await flushFile(file)
+    }
+    await mapLimited(records.filter(record => !isCompanionName(record)), FILES_AT_ONCE, copy)
+    await mapLimited(records.filter(isCompanionName), FILES_AT_ONCE, copy)
+}
+
+/** The folders that the records' files are in, below `into` and with it. */
+function foldersOf(records: readonly SampleRecord[], into: string): string[] {
+    const found = new Set([into])
+    for (const record of records) {
+        for (let dir = path.dirname(path.join(into, record.path)); dir !== into; dir = path.dirname(dir)) {
+            found.add(dir)
+        }
+    }
+    return [...found]
+}
+
+/** Makes the files of the records in a new folder, and returns once all of it is on the disk. */
+async function build(records: readonly SampleRecord[], into: string, work: string, deps: RestoreDeps): Promise<void> {
+    if (await deps.deviceOf(into) === await deps.deviceOf(deps.layout.data)) {
+        await cloneHere(records, into, work, deps)
+    } else {
+        await copyAcross(records, into, deps)
+    }
+    await mapLimited(foldersOf(records, into), FILES_AT_ONCE, flushFolder)
 }
 
 /**
@@ -113,7 +181,7 @@ export async function restoreRecords(
     await mkdir(partial)
     try {
         await build(records, partial, work, deps)
-        await rm(work, {recursive: true})
+        await rm(work, {recursive: true, force: true})
         await take(partial, target)
     } catch (e) {
         // Only the first error is reported: a failing cleanup must not hide what went wrong.

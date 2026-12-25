@@ -11,9 +11,10 @@ import {layoutFor} from "@/manager/layout"
 import {withLock} from "@/manager/lock"
 import {loadMachine} from "@/manager/machine-file"
 import {CommandRunner} from "@/manager/process"
+import {restoreRecords} from "@/manager/restore"
 import {SampleLibrary} from "@/manager/sample-library"
 import {ChangeId} from "@/manager/types"
-import {carryOut, createLibraryLab, filesIn, LibraryLab, refusal, runner} from "./library-lab"
+import {carryOut, createLibraryLab, filesIn, LibraryLab, refusal, runner, takingSpace} from "./library-lab"
 import {hashOf} from "./sample-folder"
 
 /** Root can read a file whatever its mode. */
@@ -89,6 +90,52 @@ describe('restore', () => {
         expect(copies).toBeLessThan(12)
     })
 
+    test('runs no cp and links nothing when the target is on another device', async () => {
+        const files = {'a/k.wav': 'k', 'b/k.wav': 'k', 'c.wav': 'k'}
+        const library = await lab.init(files)
+        const layout = layoutFor(lab.folder)
+        const commands: string[] = []
+        const recording: CommandRunner = {
+            run: (command, args, options) => {
+                commands.push(command)
+                return runner.run(command, args, options)
+            },
+        }
+        const cloner = createCloner(recording, true)
+        const store = createBlobStore({dir: layout.store, staging: layout.staging, cloner})
+
+        const written = await restoreRecords(await library.list(), out(), {
+            layout, store, cloner, runner: recording,
+            deviceOf: async file => file === layout.data ? 1 : 2,
+        })
+
+        expect(written).toEqual({written: 3})
+        expect(commands).toEqual([])
+        expect(filesIn(out())).toEqual(files)
+        const stats = fs.statSync(out('out/c.wav'))
+        expect([stats.mode & 0o777, stats.nlink]).toEqual([0o644, 1])
+    })
+
+    test.each(['a file', 'a folder with a file'])('does not overwrite %s that appears at the target meanwhile', async what => {
+        await lab.init(FILES)
+        const appeared = what === 'a file' ? out() : out('out/mine')
+        const meanwhile: CommandRunner = {
+            run: async (command, args, options) => {
+                if (command.endsWith('cp') && !fs.existsSync(appeared)) {
+                    fs.mkdirSync(path.dirname(appeared), {recursive: true})
+                    fs.writeFileSync(appeared, 'mine')
+                }
+                return runner.run(command, args, options)
+            },
+        }
+        const library = await lab.open({runner: meanwhile})
+
+        expect(await refusal(library.restore(await headOf(library), out()))).toMatchObject({code: 'ALREADY_EXISTS'})
+
+        expect(fs.readFileSync(appeared, 'utf8')).toBe('mine')
+        expect(beside()).toEqual(['Samples', 'Samples.library-data', 'out'])
+    })
+
     test('takes an empty folder', async () => {
         const library = await lab.init(FILES)
         fs.mkdirSync(out())
@@ -159,7 +206,7 @@ describe('restore', () => {
     })
 })
 
-const HEALTHY = {ok: true, missing: [], damaged: [], affected: [], journal: [], edited: []}
+const HEALTHY = {ok: true, missing: [], damaged: [], affected: [], journal: [], edited: [], unreadable: []}
 
 /** As on a disk that cannot share blocks: macOS then copies in full without saying so, Linux refuses. */
 const fullCopies: CommandRunner = {
@@ -224,10 +271,45 @@ describe('check', () => {
         })
     })
 
-    notRoot('lists a sample that cannot be read as edited', async () => {
-        const library = await lab.init(FILES)
-        fs.chmodSync(path.join(lab.folder, 'Drums/kick.wav'), 0o000)
-        expect(await library.check()).toMatchObject({...HEALTHY, edited: ['Drums/kick.wav']})
+    notRoot.each(['kept', 'lost'])('lists what cannot be read, with the note of what was written %s', async note => {
+        const library = await lab.init({...FILES, 'Loops/a.wav': 'a'})
+        lab.editSecretly('Drums/kick.wav', 'kicK')
+        lose('snare')
+        if (note === 'lost') {
+            fs.rmSync(path.join(lab.data, 'folder-state'))
+        }
+        const closed = [path.join(lab.folder, 'Loops'), path.join(lab.folder, 'Bass/sub.wav')]
+        closed.forEach(name => fs.chmodSync(name, 0o000))
+        try {
+            expect(await library.check()).toMatchObject({
+                ok: false, missing: [hashOf('snare')], edited: ['Drums/kick.wav'],
+                unreadable: ['Bass/sub.wav', 'Loops'],
+            })
+        } finally {
+            closed.forEach(name => fs.chmodSync(name, 0o755))
+        }
+    })
+
+    test('measures sharing first, with files that the next change would sweep away', async () => {
+        await lab.init(FILES)
+        const layout = layoutFor(lab.folder)
+        const done: string[] = []
+        const recording: CommandRunner = {
+            run: (command, args, options) => {
+                if (command.endsWith('cp')) {
+                    done.push(path.dirname(args[args.length - 1]))
+                } else if (args.includes('fsck-merged') || args.includes('cat-file')) {
+                    done.push('journal')
+                }
+                return runner.run(command, args, options)
+            },
+        }
+        const library = await lab.open({runner: recording})
+        done.length = 0
+        await library.check()
+        const probed = done.filter(at => at !== 'journal')
+        expect(new Set(probed)).toEqual(new Set([layout.staging]))
+        expect(done.slice(done.indexOf('journal')).filter(at => at !== 'journal')).toEqual([])
     })
 
     test('finds an edit that kept the size and time, which does not make it fail', async () => {
@@ -266,10 +348,10 @@ describe('check', () => {
     test('fails when copies no longer share their blocks as recorded', async () => {
         await lab.init(FILES)
         setRecordedSharing(true)
-        const library = await lab.open({runner: fullCopies})
+        const library = await lab.open({runner: fullCopies, freeBytes: takingSpace()})
         expect(await library.check()).toMatchObject({...HEALTHY, ok: false, sharesBlocks: false})
         setRecordedSharing(false)
-        expect(await (await lab.open({runner: fullCopies})).check()).toMatchObject({...HEALTHY, sharesBlocks: false})
+        expect(await (await lab.open({runner: fullCopies, freeBytes: takingSpace()})).check()).toMatchObject({...HEALTHY, sharesBlocks: false})
     })
 })
 

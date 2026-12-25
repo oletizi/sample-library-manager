@@ -1,9 +1,10 @@
+import {mkdir} from "node:fs/promises"
 import path from "node:path"
-import {BlobStore, ContentCondition, hashFile, isUnreadable} from "@/manager/blob-store"
+import {BlobStore, ContentCondition} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
-import {probeBlockSharing} from "@/manager/file-cloner"
-import {errorCode, mapLimited} from "@/manager/files"
-import {listFolder, locate, scanFolder} from "@/manager/folder-scanner"
+import {FreeBytes, probeBlockSharing} from "@/manager/file-cloner"
+import {mapLimited} from "@/manager/files"
+import {listFolder, locate, OnUnreadable, scanFolder, tolerantHash, UNREADABLE_HASH} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/git-journal"
 import {Layout} from "@/manager/layout"
@@ -12,7 +13,7 @@ import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/mana
 
 export interface CheckReport {
     /**
-     * Nothing is missing or damaged, the journal has no problems, and copies still share their blocks if they
+     * Nothing is missing, damaged or unreadable, the journal has no problems, and copies still share their blocks if they
      * did when the library was made. Unrecorded edits do not count.
      */
     readonly ok: boolean
@@ -24,8 +25,10 @@ export interface CheckReport {
     readonly affected: readonly LibraryPath[]
     /** Where the journal has problems, the other findings may be incomplete. */
     readonly journal: readonly string[]
-    /** Samples whose file differs from what the tool wrote, or cannot be read. */
+    /** Samples whose file differs from what the tool wrote. */
     readonly edited: readonly LibraryPath[]
+    /** Files and folders of the sample folder that could not be read, so that nothing is known of them. */
+    readonly unreadable: readonly string[]
     /** As measured now. */
     readonly sharesBlocks: boolean
 }
@@ -37,42 +40,31 @@ export interface CheckDeps {
     readonly runner: CommandRunner
     /** Whether copies shared their blocks when the library was made. */
     readonly sharesBlocks: boolean
+    readonly freeBytes?: FreeBytes
     /** What the tool last wrote to the folder, worked out without writing anything. */
-    readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>
+    readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>,
+        onUnreadable: OnUnreadable) => Promise<FolderState>
 }
 
 const FILES_AT_ONCE = 8
 
-/** The hash of a file in the sample folder; '' if it is gone and null if it cannot be read. */
-async function lookAt(file: string): Promise<string | null> {
-    try {
-        return (await hashFile(file)).hash
-    } catch (e) {
-        if (errorCode(e) === 'ENOENT') {
-            return ''
-        }
-        if (isUnreadable(e)) {
-            return null
-        }
-        throw e
-    }
-}
-
-async function compare({layout: {folder}, journal, readState}: CheckDeps): Promise<LibraryPath[]> {
+/** The samples whose file differs from what the tool wrote. */
+async function compare({layout: {folder}, journal, readState}: CheckDeps,
+    onUnreadable: OnUnreadable): Promise<LibraryPath[]> {
+    const look = tolerantHash(folder, onUnreadable)
     const read = async () => {
         const head = await journal.head()
         const records = await journal.records(head)
-        return {records, state: await readState(head, records)}
+        return {records, state: await readState(head, records, onUnreadable)}
     }
     const {state} = await read()
-    const {edited} = await scanFolder(folder, state,
-        {rehashAll: true, hash: async file => await lookAt(file) ?? 'unreadable'})
+    const {edited} = await scanFolder(folder, state, {rehashAll: true, hash: look, onUnreadable})
     if (edited.length === 0) {
         return []
     }
     // Reading everything takes long, and the tool may have written some of these files meanwhile.
     const now = await read()
-    const files = locate((await listFolder(folder)).files, now.state.entries.keys())
+    const files = locate((await listFolder(folder, onUnreadable)).files, now.state.entries.keys())
     const recorded = new Map([...now.records.values()].filter(record => !record.deleted)
         .map(record => [record.path, record.content.hash]))
     const differs = await mapLimited(edited, FILES_AT_ONCE, async ({path: name}) => {
@@ -81,8 +73,8 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps): Promi
         if (!entry || !file) {
             return false
         }
-        const hash = await lookAt(path.join(folder, file.name))
-        return hash === null || (hash !== '' && hash !== entry.hash && hash !== recorded.get(name))
+        const hash = await look(path.join(folder, file.name))
+        return hash !== '' && hash !== UNREADABLE_HASH && hash !== entry.hash && hash !== recorded.get(name)
     })
     return edited.filter((_, index) => differs[index]).map(edit => edit.path).sort()
 }
@@ -93,6 +85,10 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps): Promi
  */
 export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const {layout, journal, store, runner} = deps
+    // First, so that a failure here does not throw away hours of reading. In staging, which the next change
+    // sweeps, so that the files of a check that is killed do not stay.
+    await mkdir(layout.staging, {recursive: true})
+    const sharesBlocks = await probeBlockSharing(runner, layout.staging, deps.freeBytes)
     const problems = await journal.problems()
     /** What cannot be read in a journal with problems is left out of the report, which names those. */
     async function unlessReported<T>(work: () => Promise<T>, nothing: T): Promise<T> {
@@ -117,8 +113,8 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
         mapLimited(hashes, FILES_AT_ONCE, hash => store.condition(hash))
     const first = await conditions(contents)
     const suspects = contents.filter((_, index) => first[index] !== 'sound')
-    const edited = await unlessReported(() => compare(deps), [])
-    const sharesBlocks = await probeBlockSharing(runner, layout.data)
+    const unreadable = new Set<string>()
+    const edited = await unlessReported(() => compare(deps, name => unreadable.add(name)), [])
     // Once more: a good copy may have come in meanwhile.
     const second = await conditions(suspects)
 
@@ -128,8 +124,8 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const damaged = found('damaged')
     const bad = new Set([...missing, ...damaged])
     return {
-        ok: bad.size === 0 && problems.length === 0 && (sharesBlocks || !deps.sharesBlocks),
-        missing, damaged, journal: problems, edited, sharesBlocks,
+        ok: bad.size === 0 && unreadable.size === 0 && problems.length === 0 && (sharesBlocks || !deps.sharesBlocks),
+        missing, damaged, journal: problems, edited, unreadable: [...unreadable].sort(), sharesBlocks,
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
     }
 }

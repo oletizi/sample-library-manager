@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto"
-import {FileHandle, link, open, rename, rm, unlink} from "node:fs/promises"
+import {FileHandle, link, open, rename, rm, stat, unlink} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 
@@ -39,6 +39,11 @@ export async function moveWithoutReplacing(from: string, to: string): Promise<vo
         throw moveFailure(from, to, e)
     }
     await unlink(from)
+}
+
+/** Which device a file or folder is on. Blocks can be shared, and files linked, only within one. */
+export async function deviceOf(file: string): Promise<number> {
+    return (await stat(file)).dev
 }
 
 async function flush(target: string): Promise<void> {

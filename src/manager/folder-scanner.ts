@@ -1,7 +1,7 @@
 import {Dirent} from "node:fs"
 import {lstat, readdir} from "node:fs/promises"
 import path from "node:path"
-import {hashFile} from "@/manager/blob-store"
+import {hashFile, isUnreadable} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, mapLimited} from "@/manager/files"
 import {FolderEntry, FolderState} from "@/manager/folder-state"
@@ -37,6 +37,41 @@ export interface FolderScan {
     readonly unsupported: readonly string[]
 }
 
+/**
+ * Told the name, below the folder, of a file or folder that cannot be read. A caller that gives this goes on
+ * without it; others get the error, since what is in it must not look as if it were gone.
+ */
+export type OnUnreadable = (name: string) => void
+
+/** What stands for the hash of a file that cannot be read. */
+export const UNREADABLE_HASH = 'unreadable'
+
+/** True if the error says that this cannot be read and the caller wants to hear of that and go on. */
+function isReported(error: unknown, name: string, onUnreadable?: OnUnreadable): boolean {
+    if (!onUnreadable || !isUnreadable(error)) {
+        return false
+    }
+    onUnreadable(name === '' ? '.' : name.normalize('NFC'))
+    return true
+}
+
+/** Hashes files of a folder; '' for one that is gone and UNREADABLE_HASH for one that is reported. */
+export function tolerantHash(folder: string, onUnreadable: OnUnreadable): (file: string) => Promise<string> {
+    return async file => {
+        try {
+            return (await hashFile(file)).hash
+        } catch (e) {
+            if (isGone(e)) {
+                return ''
+            }
+            if (isReported(e, path.relative(folder, file), onUnreadable)) {
+                return UNREADABLE_HASH
+            }
+            throw e
+        }
+    }
+}
+
 const FOLDERS_AT_ONCE = 8
 const FILES_AT_ONCE = 8
 
@@ -50,34 +85,34 @@ function isGone(error: unknown): boolean {
 }
 
 /** Null if it is gone, or no longer a file. A name that is not UTF-8 is listed with replacement characters and never found. */
-async function look(folder: string, name: string): Promise<DiskFile | null> {
+async function look(folder: string, name: string, onUnreadable?: OnUnreadable): Promise<DiskFile | null> {
     try {
         const stats = await lstat(path.join(folder, name))
         return stats.isFile() ? {name, path: name.normalize('NFC'), size: stats.size, mtimeMs: stats.mtimeMs} : null
     } catch (e) {
-        if (isGone(e)) {
+        if (isGone(e) || isReported(e, name, onUnreadable)) {
             return null
         }
         throw e
     }
 }
 
-async function entriesOf(folder: string, name: string): Promise<Dirent[] | null> {
+async function entriesOf(folder: string, name: string, onUnreadable?: OnUnreadable): Promise<Dirent[] | null> {
     try {
         return await readdir(path.join(folder, name), {withFileTypes: true})
     } catch (e) {
         if (name === '' && (isGone(e) || errorCode(e) === 'ENOTDIR')) {
             throw new ManagerError('FOLDER_UNAVAILABLE', `There is no sample folder at ${folder}`, [folder])
         }
-        if (isGone(e)) {
+        if (isGone(e) || isReported(e, name, onUnreadable)) {
             return null
         }
         throw e
     }
 }
 
-async function listOne(folder: string, name: string): Promise<FolderListing> {
-    const entries = await entriesOf(folder, name)
+async function listOne(folder: string, name: string, onUnreadable?: OnUnreadable): Promise<FolderListing> {
+    const entries = await entriesOf(folder, name, onUnreadable)
     if (entries === null) {
         return {files: [], folders: [], unsupported: name.includes('\uFFFD') ? [name] : []}
     }
@@ -98,7 +133,7 @@ async function listOne(folder: string, name: string): Promise<FolderListing> {
         }
     }
     const files: DiskFile[] = []
-    const found = await mapLimited(names, FILES_AT_ONCE, child => look(folder, child))
+    const found = await mapLimited(names, FILES_AT_ONCE, child => look(folder, child, onUnreadable))
     found.forEach((file, index) => {
         if (file) {
             files.push(file)
@@ -110,13 +145,13 @@ async function listOne(folder: string, name: string): Promise<FolderListing> {
 }
 
 /** Everything in the sample folder, in one walk. Links are never followed. `.DS_Store` files are left out. */
-export async function listFolder(folder: string): Promise<FolderListing> {
+export async function listFolder(folder: string, onUnreadable?: OnUnreadable): Promise<FolderListing> {
     const files: DiskFile[] = []
     const folders: string[] = []
     const unsupported: string[] = []
     for (let level = ['']; level.length > 0;) {
         const next: string[] = []
-        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, name => listOne(folder, name))) {
+        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, name => listOne(folder, name, onUnreadable))) {
             found.files.forEach(file => files.push(file))
             found.folders.forEach(name => next.push(name))
             found.unsupported.forEach(name => unsupported.push(name))
@@ -197,12 +232,13 @@ export interface ScanOptions {
     readonly rehashAll?: boolean
     /** Gives the hash of a file, for a caller that must go on past one it cannot read. */
     readonly hash?: (file: string) => Promise<string>
+    readonly onUnreadable?: OnUnreadable
 }
 
 /** Compares the folder with the state. Only files whose size or time changed are read, unless `rehashAll`. */
 export async function scanFolder(
     folder: string, state: FolderState, options: ScanOptions = {}): Promise<FolderScan> {
-    return scanListing(folder, await listFolder(folder), state, options)
+    return scanListing(folder, await listFolder(folder, options.onUnreadable), state, options)
 }
 
 /** scanFolder for a folder that has been listed already. */

@@ -65,7 +65,7 @@ const FILES_AT_ONCE = 8
 const STAGING_PREFIX = 'project-'
 
 /** Asks the store about each content once, since it reads the whole stored copy. */
-function checkOnce(store: BlobStore): StoredCheck {
+export function checkOnce(store: BlobStore): StoredCheck {
     const answers = new Map<ContentHash, Promise<boolean>>()
     return hash => {
         const answer = answers.get(hash) ?? store.verify(hash)

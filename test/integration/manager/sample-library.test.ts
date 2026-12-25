@@ -469,11 +469,25 @@ describe('apply', () => {
         expect(fs.readdirSync(path.join(lab.data, 'staging'))).toEqual([])
     })
 
-    test('sweeps what an interrupted ingest left in staging', async () => {
+    test('reads each stored content that a change needs once, however many samples have it', async () => {
+        const library = await lab.init({'a/1': 'kick', 'a/2': 'kick', 'a/3': 'kick', 'a/4': 'kick', 'b': 'sub'})
+        const {change} = await carryOut(library, {kind: 'delete', path: 'a'})
+        const plan = await library.plan({kind: 'undo', change})
+        const reads = jest.spyOn(fs, 'createReadStream')
+        try {
+            await library.apply(plan)
+            expect(reads.mock.calls.filter(([file]) => String(file).endsWith(hashOf('kick')))).toHaveLength(1)
+        } finally {
+            reads.mockRestore()
+        }
+    })
+
+    test('sweeps what an interrupted ingest or a killed check left in staging', async () => {
         const library = await lab.init(FILES)
         const left = path.join(lab.data, 'staging', 'ingest-abc', 'copies')
         fs.mkdirSync(left, {recursive: true})
         fs.writeFileSync(path.join(left, '0'), 'half')
+        fs.writeFileSync(path.join(lab.data, 'staging', 'probe-abc-source'), 'measure')
         await carryOut(library, {kind: 'add', sources: [lab.writeOutside('hat.wav', 'hat')], into: ''})
         expect(fs.readdirSync(path.join(lab.data, 'staging'))).toEqual([])
     })

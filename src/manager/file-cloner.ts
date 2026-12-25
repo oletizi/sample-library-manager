@@ -1,8 +1,9 @@
-import {randomBytes} from "node:crypto"
-import {mkdir, mkdtemp, readdir, rm, statfs, writeFile} from "node:fs/promises"
+import {randomBytes, randomUUID} from "node:crypto"
+import {lstat, mkdir, mkdtemp, readdir, rm, statfs, writeFile} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, flushFile, mapLimited, moveWithoutReplacing, thenCleanUp} from "@/manager/files"
+import {statsIfAny} from "@/manager/layout"
 import {CommandRunner} from "@/manager/process"
 
 export interface FileCloner {
@@ -34,7 +35,10 @@ const FILES_AT_ONCE = 8
 
 const PROBE_BYTES = 64 * 1024 * 1024
 const PROBE_SHARED_LIMIT = 16 * 1024 * 1024
-const PROBE_TRIALS = 3
+const PROBE_TRIALS = 7
+const PROBE_SHARED_NEEDED = 2
+/** How often a probe starts again when its files are swept away under it. */
+const PROBE_ATTEMPTS = 20
 
 function copyCommand(sharesBlocks: boolean): {command: string; flags: readonly string[]} {
     if (process.platform === 'darwin') {
@@ -170,54 +174,108 @@ export function createSourceCloner({within, across, deviceOf}: {
     return {sharesBlocks: within.sharesBlocks, clone}
 }
 
-async function freeBytes(dir: string): Promise<number> {
+/** How much room is left on the disk holding a folder. */
+export type FreeBytes = (dir: string) => Promise<number>
+
+const freeBytesOf: FreeBytes = async dir => {
     const {bavail, bsize} = await statfs(dir)
     return bavail * bsize
 }
 
-async function reflinks(runner: CommandRunner, dir: string): Promise<boolean> {
-    const source = path.join(dir, 'source')
+/** Whether any of the files is not there any more. */
+async function anyGone(files: readonly string[]): Promise<boolean> {
+    const found = await mapLimited(files, FILES_AT_ONCE, file => statsIfAny(lstat, file))
+    return found.includes(null)
+}
+
+/** One probe. Its files are named after `prefix`, and those it has made are noted in `made`. */
+interface Probe {
+    readonly runner: CommandRunner
+    readonly prefix: string
+    readonly made: string[]
+}
+
+async function reflinks({runner, prefix, made}: Probe): Promise<boolean> {
+    const source = `${prefix}-source`
     await writeFile(source, randomBytes(64 * 1024))
+    made.push(source)
     const {command, flags} = copyCommand(true)
     try {
-        await runner.run(command, [...flags, '--', source, path.join(dir, 'copy')])
+        await runner.run(command, [...flags, '--', source, `${prefix}-copy`])
         return true
     } catch (e) {
-        if (e instanceof ManagerError && e.code === 'COMMAND_FAILED') {
+        // A copy of a file that has been removed fails as well, and says nothing about the disk.
+        if (e instanceof ManagerError && e.code === 'COMMAND_FAILED' && !await anyGone(made)) {
             return false
         }
         throw e
     }
 }
 
-/** `cp -c` on macOS copies in full where it cannot share, without saying so: measure what a copy takes. */
-async function copiesTakeNoSpace(runner: CommandRunner, dir: string): Promise<boolean> {
-    const source = path.join(dir, 'source')
-    await writeFile(source, randomBytes(PROBE_BYTES))
-    await flushFile(source)
-    const {command, flags} = copyCommand(true)
+/**
+ * Says yes as soon as two measurements show sharing, and no only after seven without two: other programs
+ * take and free space too, so that a single measurement can be wrong.
+ */
+export async function measureSharing(isShared: () => Promise<boolean>): Promise<boolean> {
     let shared = 0
-    // The copies stay until the end: space freed late by a removed one would hide what the next one takes.
     for (let trial = 0; trial < PROBE_TRIALS; trial++) {
-        const copy = path.join(dir, `copy-${trial}`)
-        const before = await freeBytes(dir)
-        await runner.run(command, [...flags, '--', source, copy])
-        await flushFile(copy)
-        if (before - await freeBytes(dir) < PROBE_SHARED_LIMIT) {
-            shared++
+        if (await isShared() && ++shared === PROBE_SHARED_NEEDED) {
+            return true
         }
     }
-    return shared * 2 > PROBE_TRIALS
+    return false
 }
 
-/** Whether copies made on the disk holding `dir` share their blocks. Leaves `dir` as it found it. */
-export async function probeBlockSharing(runner: CommandRunner, dir: string): Promise<boolean> {
-    const work = await mkdtemp(path.join(path.resolve(dir), 'probe-'))
-    try {
-        return process.platform === 'darwin'
-            ? await copiesTakeNoSpace(runner, work)
-            : await reflinks(runner, work)
-    } finally {
-        await rm(work, {recursive: true, force: true})
+/** `cp -c` on macOS copies in full where it cannot share, without saying so: measure what a copy takes. */
+async function copiesTakeNoSpace({runner, prefix, made}: Probe, freeBytes: FreeBytes): Promise<boolean> {
+    const source = `${prefix}-source`
+    await writeFile(source, randomBytes(PROBE_BYTES))
+    await flushFile(source)
+    made.push(source)
+    const {command, flags} = copyCommand(true)
+    // The copies stay until the end: space freed late by a removed one would hide what the next one takes.
+    return measureSharing(async () => {
+        const copy = `${prefix}-copy-${made.length}`
+        const before = await freeBytes(path.dirname(prefix))
+        await runner.run(command, [...flags, '--', source, copy])
+        made.push(copy)
+        await flushFile(copy)
+        const taken = before - await freeBytes(path.dirname(prefix))
+        // A removed file gives its space back, which would look like sharing.
+        if (await anyGone(made)) {
+            throw new ManagerError('COMMAND_FAILED', `The files that measure block sharing were removed: ${prefix}`)
+        }
+        return taken < PROBE_SHARED_LIMIT
+    })
+}
+
+/** Removes a probe's files one by one, also one that a failed copy left half made. */
+async function removeProbe(prefix: string): Promise<void> {
+    const dir = path.dirname(prefix)
+    const names = (await readdir(dir)).filter(name => name.startsWith(path.basename(prefix)))
+    await mapLimited(names, FILES_AT_ONCE, name => rm(path.join(dir, name), {force: true}))
+}
+
+/**
+ * Whether copies made on the disk holding `dir` share their blocks. Leaves `dir` as it found it. Its files
+ * lie directly in `dir`, so that another process can sweep them away one by one without being disturbed;
+ * the measurement then starts again.
+ */
+export async function probeBlockSharing(
+    runner: CommandRunner, dir: string, freeBytes: FreeBytes = freeBytesOf): Promise<boolean> {
+    for (let attempt = 1; ; attempt++) {
+        const probe: Probe = {runner, prefix: path.join(path.resolve(dir), `probe-${randomUUID()}`), made: []}
+        try {
+            return process.platform === 'darwin'
+                ? await copiesTakeNoSpace(probe, freeBytes)
+                : await reflinks(probe)
+        } catch (e) {
+            const isSwept = errorCode(e) === 'ENOENT' || await anyGone(probe.made)
+            if (!isSwept || attempt === PROBE_ATTEMPTS) {
+                throw e
+            }
+        } finally {
+            await removeProbe(probe.prefix)
+        }
     }
 }
