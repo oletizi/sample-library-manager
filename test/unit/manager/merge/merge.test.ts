@@ -215,6 +215,16 @@ describe('sides that contradict each other', () => {
         expectRefused({...ours, own: new Set()}, theirs)
     })
 
+    it('refuses a field that differs though neither side is said to have written it', () => {
+        expectRefused({...sideOf(a, start), newest: new Map()}, sideOf(start, a))
+    })
+
+    it('refuses a sample that only one side has and is not said to have made', () => {
+        const [ours, theirs] = [sideOf(start, EMPTY), sideOf(EMPTY, start)]
+        expectRefused({...ours, newest: new Map()}, theirs)
+        expectRefused({...ours, newest: newest('path', change(start))}, theirs)
+    })
+
     it('refuses two values for one change', () => {
         // Both have the conflict, and each has since added a competing edit to it.
         const third = make(start, but(start, S, {content: {hash: '7'.repeat(64), size: 1}}))
