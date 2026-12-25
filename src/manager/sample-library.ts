@@ -1,10 +1,10 @@
 import {randomUUID} from "node:crypto"
-import {readdir} from "node:fs/promises"
+import {link, readdir, stat} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
-import {createCloner, removeCopies} from "@/manager/file-cloner"
-import {errorCode, mapLimited, moveWithoutReplacing} from "@/manager/files"
+import {createCloner, createSourceCloner, removeCopies} from "@/manager/file-cloner"
+import {errorCode, mapLimited} from "@/manager/files"
 import {FolderScan, scanFolder} from "@/manager/folder-scanner"
 import {FolderState, loadState, saveState} from "@/manager/folder-state"
 import {Journal, openJournal} from "@/manager/git-journal"
@@ -18,7 +18,7 @@ import {pathTaken, planAdd, planDelete, PlanInput, planMove} from "@/manager/pla
 import {CommandRunner} from "@/manager/process"
 import {createProjector} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
-import {rebuildState, recoverRemains} from "@/manager/state-rebuild"
+import {abandonLostNotes, rebuildState, recoverRemains} from "@/manager/state-rebuild"
 import {
     Change, ChangeId, ContentHash, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
 } from "@/manager/types"
@@ -134,20 +134,33 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     const {layout, machineId, journal, store, project} = parts
     const {folder} = layout
 
+    /**
+     * Whether the journal lacks the change the state applies: a power cut lost it, or an older copy of the
+     * journal was restored. Projecting from such a state would take back what was recorded since.
+     */
+    function isBehind(state: FolderState | null, history: ReadonlySet<ChangeId>): boolean {
+        return state !== null && state.applied !== null && !history.has(state.applied)
+    }
+
     /** Reads or rebuilds the note of what the tool wrote to the folder. The caller holds the lock. */
-    async function currentState(records: () => Promise<ReadonlyMap<SampleId, SampleRecord>>): Promise<FolderState> {
+    async function currentState(head: ChangeId): Promise<FolderState> {
         const {state, isDamaged} = await readState(layout.state)
-        if (state) {
+        const history = new Set((await journal.changes()).map(({id}) => id))
+        await abandonLostNotes(folder, layout.aside, store, () => journal.records(head), history)
+        const isLate = isBehind(state, history)
+        if (state && !isLate) {
             return state
         }
-        if (isDamaged) {
-            await moveWithoutReplacing(layout.state, `${layout.state}.damaged-${randomUUID()}`)
+        const {known, pending, discard} = await recoverRemains(folder, layout.aside, store, head)
+        // If the folder is ahead of the journal, it has not still to follow the last change.
+        const rebuilt = await rebuildState(folder, journal, await journal.records(head),
+            {known, pending: isLate ? undefined : pending})
+        if (state || isDamaged) {
+            // Under a second name, so that until the new state replaces it, it still tells what happened.
+            await link(layout.state, `${layout.state}.damaged-${randomUUID()}`)
         }
-        const all = await records()
-        const remains = await recoverRemains(folder, layout.aside, store)
-        const rebuilt = await rebuildState(folder, journal, all, remains.known)
         await saveState(layout.state, rebuilt)
-        await remains.discard()
+        await discard()
         return rebuilt
     }
 
@@ -181,7 +194,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
 
     async function settle(): Promise<Settled> {
         const head = await journal.head()
-        const state = await currentState(() => journal.records(head))
+        const state = await currentState(head)
         if (state.applied === head) {
             return {head, state, finished: null}
         }
@@ -337,7 +350,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         const head = await journal.head()
         const records = await journal.records(head)
         const live = [...records.values()].filter(record => !record.deleted)
-        const state = (await readState(layout.state)).state ?? await rebuildState(folder, journal, records)
+        const {state: saved} = await readState(layout.state)
+        const isLate = isBehind(saved, new Set((await journal.changes()).map(({id}) => id)))
+        const state = saved && !isLate ? saved
+            : await rebuildState(folder, journal, records, isLate ? {} : {pending: head})
         return {
             head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
             pending: state.applied !== head, scan: await scanFolder(folder, state),
@@ -390,7 +406,10 @@ export async function openLibrary(folder: string, deps: LibraryDeps): Promise<Sa
     const journal = await openJournal(deps.runner, layout.journal, machine)
     const cloner = createCloner(deps.runner, machine.sharesBlocks)
     const {aside, staging} = layout
-    const store = createBlobStore({dir: layout.store, staging, cloner})
+    const sources = createSourceCloner({
+        within: cloner, across: createCloner(deps.runner, false), deviceOf: async file => (await stat(file)).dev,
+    })
+    const store = createBlobStore({dir: layout.store, staging, cloner: sources})
     const {project} = createProjector({folder: layout.folder, aside, staging, store, cloner})
     return createLibrary({layout, machineId: machine.id, journal, store, project}, deps)
 }

@@ -1,4 +1,5 @@
 /** What happens when the note of what the tool wrote to the sample folder is lost or damaged. */
+import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import {CommandRunner} from "@/manager/process"
@@ -107,6 +108,68 @@ test('a damaged state file is kept under another name', async () => {
     expect(await library.status()).toMatchObject({pending: false})
 })
 
+describe('when the journal is behind the state, as after a power cut or a restored backup', () => {
+    const setBack = (change: string): void => {
+        execFileSync('git', [`--git-dir=${path.join(lab.data, 'journal')}`, 'update-ref', 'refs/heads/main', change])
+    }
+
+    test('what was recorded since stays in the folder and counts as unrecorded', async () => {
+        const library = await lab.init(FILES)
+        const {head} = await library.status()
+        lab.write('Drums/kick.wav', 'mine')
+        lab.write('new.wav', 'new')
+        await record(library)
+        const before = lab.snapshot()
+        setBack(head)
+
+        const again = await lab.open()
+        const scan = {missing: [], edited: [{path: 'Drums/kick.wav', base: {hash: hashOf('kick')}}], unknown: ['new.wav']}
+        expect(await again.status()).toMatchObject({head, pending: true, scan})
+        await again.finishPending()
+        expect(lab.snapshot()).toEqual(before)
+        expect(await again.status()).toMatchObject({head, pending: false, scan})
+        expect(fs.readdirSync(lab.data).filter(name => name.startsWith('folder-state.'))).toHaveLength(1)
+        await record(again)
+        expect(lab.snapshot()).toEqual(before)
+        expect(await listed(again)).toEqual(hashes(before))
+    })
+
+    test('the notes of the lost change are not used either', async () => {
+        const library = await lab.init(FILES)
+        const {head} = await library.status()
+        // Leaves notes that have the new file and the moved ones as the tool's own.
+        await carryOut(library, {kind: 'add', sources: [lab.writeOutside('hat.wav', 'hat')], into: ''})
+        const before = lab.snapshot()
+        setBack(head)
+        await runAndKill({left: 1, afterwards: true, only: ['rename']}, () => library.finishPending())
+        await library.finishPending()
+        expect(lab.snapshot()).toEqual(before)
+        expect(await library.status()).toMatchObject({head, pending: false, scan: {...CLEAN, unknown: ['hat.wav']}})
+    })
+})
+
+/** The journal loses a change whose files were still on their way. The owner's audio must be in the folder. */
+test.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])('a change lost while the folder followed it, stopped at %i', async left => {
+    const library = await lab.init({...FILES, 'Drums/tom.wav': 'tom'})
+    lab.write('Drums/kick.wav', 'kick 2')
+    await record(library)
+    const [{id}] = await library.log()
+    lab.write('Drums/kick.wav', 'mine')
+    await carryOut(library, {kind: 'undo', change: id})
+    const {head} = await library.status()
+    await expect(record(await lab.open(stoppingAt('committed')))).rejects.toThrow('stop')
+    await runAndKill({left, afterwards: true, only: ['rename', 'link', 'unlink']}, () => library.finishPending())
+    execFileSync('git', [`--git-dir=${path.join(lab.data, 'journal')}`, 'update-ref', 'refs/heads/main', head])
+    await library.finishPending()
+    expect(Object.values(lab.snapshot())).toContain('mine')
+    expect(await library.status()).toMatchObject({head, pending: false})
+    // Whatever is missing comes back with the next change, and nothing is taken away.
+    await carryOut(library, {kind: 'move', from: 'Bass', to: 'Low'})
+    expect(Object.values(lab.snapshot()).sort()).toEqual(expect.arrayContaining(['mine', 'snare', 'sub', 'tom']))
+    expect(fs.readdirSync(lab.data).filter(name => name === 'aside').flatMap(name => fs.readdirSync(path.join(lab.data, name)))
+        .length).toBeLessThanOrEqual(1)
+})
+
 describe('lost after a change was recorded but before the folder followed', () => {
     test('an edited copy just recorded is not taken for an unrecorded edit', async () => {
         const library = await lab.init(FILES)
@@ -148,14 +211,12 @@ test('they also tell whose files a delete that never reached the folder is about
 
 test('a file of a deleted sample that the owner put back is not taken away again', async () => {
     const library = await lab.init(FILES)
-    await carryOut(library, {kind: 'move', from: 'Drums', to: 'Kit'})
-    lab.remove('Kit/kick.wav')
-    await carryOut(library, {kind: 'delete', path: 'Kit/kick.wav'})
-    lab.write('Kit/kick.wav', 'kick')
+    await carryOut(library, {kind: 'delete', path: 'Drums/kick.wav'})
+    lab.write('Drums/kick.wav', 'kick')
     fs.rmSync(state)
     await library.finishPending()
-    expect(lab.read('Kit/kick.wav')).toBe('kick')
-    expect((await library.status()).scan.unknown).toEqual(['Kit/kick.wav'])
+    expect(lab.read('Drums/kick.wav')).toBe('kick')
+    expect((await library.status()).scan.unknown).toEqual(['Drums/kick.wav'])
 })
 
 test('a new file at the path a sample was moving to is not taken for its file', async () => {
@@ -169,6 +230,45 @@ test('a new file at the path a sample was moving to is not taken for its file', 
     expect(await library.finishPending()).toMatchObject({kept: ['Kit/kick.wav']})
     expect(lab.snapshot()).toEqual({'Bass/sub.wav': 'sub', 'Drums/kick.wav': 'kick', 'Kit/kick.wav': 'mine', 'Kit/snare.wav': 'snare'})
     expect((await library.status()).scan).toMatchObject({edited: [], unknown: ['Kit/kick.wav']})
+})
+
+describe('lost before the folder followed a change, with no notes of an earlier one', () => {
+    test('a move is finished, and an edited file goes along as an edit', async () => {
+        const library = await lab.init(FILES)
+        await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'move', from: 'Drums', to: 'Kit'}))
+            .rejects.toThrow('stop')
+        lab.write('Drums/snare.wav', 'mine')
+        fs.rmSync(state)
+        await library.finishPending()
+        expect(lab.snapshot()).toEqual({'Bass/sub.wav': 'sub', 'Kit/kick.wav': 'kick', 'Kit/snare.wav': 'mine'})
+        expect((await library.status()).scan).toMatchObject(
+            {...CLEAN, edited: [{path: 'Kit/snare.wav', base: {hash: hashOf('snare')}}]})
+    })
+
+    test('a delete is finished, but an edited file stays', async () => {
+        const library = await lab.init(FILES)
+        await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums'}))
+            .rejects.toThrow('stop')
+        lab.write('Drums/snare.wav', 'mine')
+        fs.rmSync(state)
+        expect(await library.finishPending()).toMatchObject({kept: ['Drums/snare.wav']})
+        expect(lab.snapshot()).toEqual({'Bass/sub.wav': 'sub', 'Drums/snare.wav': 'mine'})
+        await record(library)
+        expect(await listed(library)).toEqual(hashes({'Bass/sub.wav': 'sub', 'Drums/snare.wav': 'mine'}))
+    })
+
+    test('two samples changing places are finished', async () => {
+        const library = await lab.init({'a.wav': 'one', 'b.wav': 'two'})
+        const plan = await library.plan({kind: 'move', from: 'a.wav', to: 'c.wav'})
+        const [a, b] = await library.list()
+        const swap = {...plan, deltas: [
+            {before: a, after: {...a, path: 'b.wav'}}, {before: b, after: {...b, path: 'a.wav'}}]}
+        await expect((await lab.open(stoppingAt('committed'))).apply(swap)).rejects.toThrow('stop')
+        fs.rmSync(state)
+        expect(await library.finishPending()).toMatchObject({kept: []})
+        expect(lab.snapshot()).toEqual({'a.wav': 'two', 'b.wav': 'one'})
+        expect((await library.status()).scan).toEqual(CLEAN)
+    })
 })
 
 /**

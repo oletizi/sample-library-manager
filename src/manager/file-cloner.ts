@@ -30,6 +30,7 @@ interface Batch {
 const BATCH_FILES = 1000
 const BATCH_ARGUMENT_BYTES = 200 * 1024
 const BATCHES_AT_ONCE = 4
+const FILES_AT_ONCE = 8
 
 const PROBE_BYTES = 64 * 1024 * 1024
 const PROBE_SHARED_LIMIT = 16 * 1024 * 1024
@@ -149,6 +150,24 @@ export function createCloner(runner: CommandRunner, sharesBlocks: boolean): File
     }
 
     return {sharesBlocks, clone}
+}
+
+/**
+ * For sources that may be on any disk. Blocks can be shared only within one, so files on another disk than
+ * the copies are copied in full. Which way a file goes is decided by where it is, never by a failure.
+ */
+export function createSourceCloner({within, across, deviceOf}: {
+    within: FileCloner; across: FileCloner; deviceOf: (file: string) => Promise<number>
+}): FileCloner {
+    async function clone(pairs: readonly Pair[], stagingDir: string): Promise<void> {
+        await mkdir(stagingDir, {recursive: true})
+        const here = await deviceOf(stagingDir)
+        const devices = await mapLimited(pairs, FILES_AT_ONCE, ({from}) => deviceOf(from))
+        await within.clone(pairs.filter((_, index) => devices[index] === here), stagingDir)
+        await across.clone(pairs.filter((_, index) => devices[index] !== here), stagingDir)
+    }
+
+    return {sharesBlocks: within.sharesBlocks, clone}
 }
 
 async function freeBytes(dir: string): Promise<number> {

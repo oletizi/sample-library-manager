@@ -1,11 +1,11 @@
 import {BlobStore} from "@/manager/blob-store"
 import {DiskFile, hashDiskFiles, listFolder, locate} from "@/manager/folder-scanner"
 import {FolderEntry, FolderState, markEdited} from "@/manager/folder-state"
-import {createFolderWriter} from "@/manager/folder-writer"
+import {createFolderWriter, FolderWriter} from "@/manager/folder-writer"
 import {Journal} from "@/manager/git-journal"
-import {discardAside, openAside} from "@/manager/projection-manifest"
+import {addedFile, addsIn, Aside, discardAside, openAside} from "@/manager/projection-manifest"
 import {describeFolder, recover} from "@/manager/projection-recovery"
-import {Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 type Entries = ReadonlyMap<LibraryPath, FolderEntry>
 type Records = ReadonlyMap<SampleId, SampleRecord>
@@ -36,53 +36,118 @@ function judge(record: SampleRecord, file: DiskFile, hash: string, versions: rea
     return markEdited({id, hash: base.hash, size: base.size, mtimeMs})
 }
 
-/**
- * Works out what the tool must have written to the folder, from the files' contents. `known` are entries
- * that are certain, for some of the files. Writes nothing. The state it returns applies no change, so the
- * folder counts as pending until it has been projected again.
- */
-export async function rebuildState(folder: string, journal: Journal, records: Records,
-    known: Entries = new Map()): Promise<FolderState> {
-    const {files} = await listFolder(folder)
-    const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
-    const located = locate(files, live.keys())
-    const taken = new Set(located.values())
-    const others = locate(files.filter(file => !taken.has(file)), [...known.keys()].filter(name => !located.has(name)))
-    const all = [...located, ...others]
-    const hashes = await hashDiskFiles(folder, all.map(([, file]) => file))
-
-    const entries = new Map<LibraryPath, FolderEntry>()
-    const accounted = new Set<SampleId>()
-    const differing: {name: LibraryPath; file: DiskFile; hash: string; record: SampleRecord}[] = []
-    all.forEach(([name, file], index) => {
-        const hash = hashes[index]
-        const record = live.get(name)
-        const entry = known.get(name)
-        const {size, mtimeMs} = file
-        if (record?.content.hash === hash) {
-            entries.set(name, {id: record.id, hash, size, mtimeMs})
-            accounted.add(record.id)
-        } else if (entry) {
-            entries.set(name, entry.hash === hash ? {...entry, size, mtimeMs} : markEdited(entry))
-            accounted.add(entry.id)
-        } else if (record) {
-            differing.push({name, file, hash, record})
-        }
-    })
-    // If a sample's file is known to be elsewhere, what is at its path is none of the tool's.
-    const unclear = differing.filter(({record}) => !accounted.has(record.id))
-    if (unclear.length > 0) {
-        const versions = await versionsOf(journal, new Set(unclear.map(({record}) => record.id)))
-        for (const {name, file, hash, record} of unclear) {
-            entries.set(name, judge(record, file, hash, versions.get(record.id) ?? []))
-        }
-    }
-    return {applied: null, entries}
+/** What is certain, or likely, about the folder without its state. */
+export interface Hints {
+    /** Entries of files, from a projection's notes. */
+    readonly known?: Entries
+    /** The last change, if the folder may not have followed it yet. */
+    readonly pending?: ChangeId
 }
 
-/** What a projection's own notes still say about the folder after the state was lost. */
-export interface Remains {
-    readonly known: Entries
+/** A located file and what its content is. */
+interface Found {
+    readonly name: LibraryPath
+    readonly file: DiskFile
+    readonly hash: string
+}
+
+function entryFor({file: {size, mtimeMs}, hash}: Found, base: FolderEntry): FolderEntry {
+    return base.hash === hash ? {...base, size, mtimeMs} : markEdited(base)
+}
+
+/** Gives files to samples, the surest first. A file goes to one sample at most. */
+class Attribution {
+    readonly entries = new Map<LibraryPath, FolderEntry>()
+    private readonly accounted = new Set<SampleId>()
+
+    /** Whether neither the file nor the sample is taken care of yet. */
+    isOpen(found: Found, id: SampleId): boolean {
+        return !this.entries.has(found.name) && !this.accounted.has(id)
+    }
+
+    give(found: Found, entry: FolderEntry): void {
+        this.entries.set(found.name, entry)
+        this.accounted.add(entry.id)
+    }
+}
+
+/**
+ * Works out what the tool must have written to the folder, from the files' contents. Writes nothing. The
+ * state it returns applies no change, so the folder counts as pending until it has been projected again.
+ */
+export async function rebuildState(folder: string, journal: Journal, records: Records,
+    {known = new Map(), pending}: Hints = {}): Promise<FolderState> {
+    const {files} = await listFolder(folder)
+    const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
+    const located = new Map<LibraryPath, Found>()
+
+    /** Reads the files of these paths, unless they have been read already. */
+    async function look(paths: Iterable<LibraryPath>): Promise<void> {
+        const taken = new Set([...located.values()].map(({file}) => file))
+        const more = [...locate(files.filter(file => !taken.has(file)), [...paths].filter(name => !located.has(name)))]
+        const hashes = await hashDiskFiles(folder, more.map(([, file]) => file))
+        more.forEach(([name, file], index) => located.set(name, {name, file, hash: hashes[index]}))
+    }
+
+    await look(live.keys())
+    await look(known.keys())
+    const attribution = new Attribution()
+    for (const found of located.values()) {
+        const record = live.get(found.name)
+        const entry = known.get(found.name)
+        const {size, mtimeMs} = found.file
+        if (record?.content.hash === found.hash) {
+            attribution.give(found, {id: record.id, hash: found.hash, size, mtimeMs})
+        } else if (entry) {
+            attribution.give(found, entryFor(found, entry))
+        }
+    }
+
+    // Where the samples of the last change were before it, if there are files that nothing explains yet.
+    const earlier: {found: Found; base: FolderEntry}[] = []
+    if (pending !== undefined && attribution.entries.size < files.length) {
+        const before = (await journal.deltas(pending)).flatMap(delta =>
+            delta.before && !delta.before.deleted ? [delta.before] : [])
+        await look(before.map(record => record.path))
+        for (const {id, path: name, content} of before) {
+            const found = located.get(name)
+            if (found) {
+                earlier.push({found, base: {id, hash: content.hash, size: content.size, mtimeMs: found.file.mtimeMs}})
+            }
+        }
+    }
+    for (const {found, base} of earlier.filter(({found: {hash}, base}) => hash === base.hash)) {
+        if (attribution.isOpen(found, base.id)) {
+            attribution.give(found, entryFor(found, base))
+        }
+    }
+
+    // If a sample's file is known to be elsewhere, what is at its path is none of the tool's.
+    const isUnclear = (found: Found): boolean => {
+        const record = live.get(found.name)
+        return record !== undefined && attribution.isOpen(found, record.id)
+    }
+    const unclear = [...located.values()].filter(isUnclear)
+    if (unclear.length > 0) {
+        const ids = unclear.flatMap(({name}) => live.get(name)?.id ?? [])
+        const versions = await versionsOf(journal, new Set(ids))
+        for (const found of unclear) {
+            const record = live.get(found.name)
+            if (record) {
+                attribution.give(found, judge(record, found.file, found.hash, versions.get(record.id) ?? []))
+            }
+        }
+    }
+    for (const {found, base} of earlier) {
+        if (attribution.isOpen(found, base.id)) {
+            attribution.give(found, entryFor(found, base))
+        }
+    }
+    return {applied: null, entries: attribution.entries}
+}
+
+/** What is left of the last projection after the state was lost. */
+export interface Remains extends Hints {
     /**
      * To be called when the rebuilt state is saved: until then the notes are the only ones. If that is never
      * reached, the projector goes on from the notes itself, and comes to the same result.
@@ -90,19 +155,54 @@ export interface Remains {
     discard(): Promise<void>
 }
 
-/**
- * Returns the files that an interrupted projection has in aside to the folder, before the state is rebuilt
- * from it. The notes tell which version an edited file started from, which its content cannot.
- */
-export async function recoverRemains(folder: string, aside: string, store: BlobStore): Promise<Remains> {
-    const last = await openAside(aside)
-    if (!last) {
-        return {known: new Map(), discard: async () => undefined}
-    }
+/** Returns the files that a projection has in aside to the folder. */
+async function bringBack(folder: string, store: BlobStore, last: Aside): Promise<FolderWriter> {
     const writer = createFolderWriter(folder)
     await recover(last, writer, hash => store.verify(hash), () => undefined)
     await writer.removeEmpty(last.manifest.emptied, new Set())
     await writer.flush()
+    return writer
+}
+
+/**
+ * Clears away the notes of a change that is not in the history. They must not be used: they have content as
+ * the tool's own that nothing records any more. Such content that was still to be placed is put into the
+ * folder, where it is an unknown file, since only the owner can say what to do with it.
+ */
+export async function abandonLostNotes(folder: string, aside: string, store: BlobStore,
+    records: () => Promise<Records>, history: ReadonlySet<ChangeId>): Promise<void> {
+    const last = await openAside(aside)
+    if (!last || history.has(last.manifest.head)) {
+        return
+    }
+    const writer = await bringBack(folder, store, last)
+    const recorded = new Set([...(await records()).values()].filter(record => !record.deleted)
+        .map(({content: {hash}}) => hash))
+    for (const index of await addsIn(last.dir)) {
+        const {name, line} = last.manifest.adds[index]
+        const file = addedFile(last.dir, index)
+        if (!recorded.has(line.hash) && !await writer.place(file, name)) {
+            await writer.place(file, await writer.freeNameBeside(name))
+        }
+    }
+    await writer.flush()
+    await discardAside(last.dir)
+}
+
+/**
+ * Returns the files that an interrupted projection has in aside to the folder, before the state is rebuilt
+ * from it. The notes tell which version an edited file started from, which its content cannot.
+ */
+export async function recoverRemains(
+    folder: string, aside: string, store: BlobStore, head: ChangeId): Promise<Remains> {
+    const last = await openAside(aside)
+    if (!last) {
+        return {pending: head, discard: async () => undefined}
+    }
+    await bringBack(folder, store, last)
     const {entries} = await describeFolder(last, new Map())
-    return {known: entries, discard: () => discardAside(last.dir)}
+    return {
+        known: entries, discard: () => discardAside(last.dir),
+        ...last.manifest.head === head ? {} : {pending: head},
+    }
 }

@@ -65,7 +65,7 @@ describe('a new journal', () => {
         expect((await journal.records()).size).toBe(0)
         expect(await journal.deltas(changes[0].id)).toEqual([])
         expect(await git(['cat-file', 'blob', 'main:format'])).toBe('1')
-        expect(await git(['config', 'core.fsync'])).toBe('committed')
+        expect(await git(['config', 'core.fsync'])).toBe('committed,reference')
         expect(await git(['config', 'core.fsyncMethod'])).toBe('fsync')
         expect(await journal.problems()).toEqual([])
     })

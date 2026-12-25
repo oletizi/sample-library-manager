@@ -205,7 +205,8 @@ export class GitJournal implements Journal {
     static async create(runner: CommandRunner, dir: string, machine: Machine): Promise<GitJournal> {
         await runGit(runner, null,
             ['init', '--quiet', '--bare', '--template=', '--object-format=sha1', '-b', 'main', '--', dir])
-        await runGit(runner, dir, ['config', 'core.fsync', 'committed'])
+        // 'committed' covers the objects but not the branch, without which a power cut could lose the change.
+        await runGit(runner, dir, ['config', 'core.fsync', 'committed,reference'])
         // The default on macOS leaves synced data in the disk's own cache.
         await runGit(runner, dir, ['config', 'core.fsyncMethod', 'fsync'])
         const journal = new GitJournal(runner, dir, machine)
