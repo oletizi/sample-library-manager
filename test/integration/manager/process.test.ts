@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import {pathToFileURL} from "node:url"
 import {createCommandRunner} from "@/manager/process"
 
 const runner = createCommandRunner()
@@ -63,6 +64,25 @@ describe('command runner', () => {
 
     test('a missing program is TOOL_MISSING', async () => {
         await expect(runner.run('no-such-program-here', [])).rejects.toMatchObject({code: 'TOOL_MISSING'})
+    })
+
+    test('too many arguments to start with is COMMAND_FAILED', async () => {
+        await expect(runner.run(node, Array.from({length: 40}, () => 'x'.repeat(100 * 1024))))
+            .rejects.toMatchObject({code: 'COMMAND_FAILED'})
+    })
+
+    test('with no file handles left, running and locking are COMMAND_FAILED', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-'))
+        try {
+            // In a process of its own, whose limit is low and which may not raise it.
+            const out = await runner.run('/bin/sh', ['-c', 'ulimit -n 256; exec "$0" "$@"', node,
+                '--import', pathToFileURL(require.resolve('tsx')).href,
+                path.join(__dirname, 'out-of-handles.ts'), path.join(dir, 'lock'),
+            ], {env: {TSX_TSCONFIG_PATH: path.resolve(__dirname, '../../../tsconfig.json')}})
+            expect(out.toString()).toBe('COMMAND_FAILED COMMAND_FAILED\n')
+        } finally {
+            fs.rmSync(dir, {recursive: true})
+        }
     })
 
     test('a missing working folder is not reported as a missing tool', async () => {

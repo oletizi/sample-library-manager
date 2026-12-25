@@ -1,8 +1,9 @@
-import {ChildProcessWithoutNullStreams, spawn} from "node:child_process"
+import {ChildProcessWithoutNullStreams, spawn, SpawnOptionsWithoutStdio} from "node:child_process"
 import {existsSync} from "node:fs"
 import path from "node:path"
 import {Writable} from "node:stream"
 import {ManagerError} from "@/manager/errors"
+import {errorCode} from "@/manager/files"
 
 export interface RunOptions {
     readonly cwd?: string
@@ -71,31 +72,43 @@ async function feed(stdin: Writable, input: Iterable<string | Buffer>): Promise<
     return true
 }
 
-function startFailure(command: string, cwd: string | undefined, error: Error): ManagerError {
+function startFailure(command: string, cwd: SpawnOptionsWithoutStdio['cwd'], error: unknown): ManagerError {
     // A missing working folder is reported with the same code as a missing program.
-    const missing = 'code' in error && error.code === 'ENOENT' && (cwd === undefined || existsSync(cwd))
-    return missing
-        ? new ManagerError('TOOL_MISSING', `${command} is not installed`, [command])
-        : new ManagerError('COMMAND_FAILED', `Could not run ${command}: ${error.message}`, [error.message])
+    if (errorCode(error) === 'ENOENT' && (cwd === undefined || existsSync(cwd))) {
+        return new ManagerError('TOOL_MISSING', `${command} is not installed`, [command])
+    }
+    const message = error instanceof Error ? error.message : String(error)
+    return new ManagerError('COMMAND_FAILED', `Could not run ${command}: ${message}`, [message])
+}
+
+/**
+ * Starts a program with pipes for its input and output, and returns once it runs. One that is not installed
+ * is TOOL_MISSING; any other failure to start is COMMAND_FAILED. The streams must not be touched earlier:
+ * when this process has too many files open, there are none.
+ */
+export function startProgram(
+    command: string, args: readonly string[], options: SpawnOptionsWithoutStdio): Promise<ChildProcessWithoutNullStreams> {
+    return new Promise((resolve, reject) => {
+        try {
+            const child = spawn(command, args, options)
+            child.on('error', error => reject(startFailure(command, options.cwd, error)))
+            child.on('spawn', () => resolve(child))
+        } catch (e) {
+            // Some failures, such as too long a list of arguments, are thrown instead.
+            reject(startFailure(command, options.cwd, e))
+        }
+    })
 }
 
 async function run(command: string, args: readonly string[], options: RunOptions = {}): Promise<Buffer> {
-    const child: ChildProcessWithoutNullStreams =
-        spawn(command, args, {cwd: options.cwd, env: environment(command, options.env), stdio: 'pipe'})
+    const child = await startProgram(command, args, {cwd: options.cwd, env: environment(command, options.env)})
     const out: Buffer[] = []
     const err: Buffer[] = []
-    let startError: Error | undefined
     let brokenPipe: Error | undefined
     child.stdout.on('data', (chunk: Buffer) => out.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => err.push(chunk))
     child.stdin.on('error', error => brokenPipe = error)
-    const closed = new Promise<number | null>(resolve => {
-        child.on('error', error => {
-            startError = error
-            resolve(null)
-        })
-        child.on('close', code => resolve(code))
-    })
+    const closed = new Promise<number | null>(resolve => child.on('close', code => resolve(code)))
 
     let fedAll: boolean
     try {
@@ -108,9 +121,6 @@ async function run(command: string, args: readonly string[], options: RunOptions
     }
 
     const status = await closed
-    if (startError) {
-        throw startFailure(command, options.cwd, startError)
-    }
     if (status === 0 && fedAll && !brokenPipe) {
         return Buffer.concat(out)
     }

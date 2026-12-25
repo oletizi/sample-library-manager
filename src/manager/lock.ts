@@ -1,14 +1,15 @@
-import {ChildProcessWithoutNullStreams, spawn} from "node:child_process"
+import {ChildProcessWithoutNullStreams} from "node:child_process"
 import {readFile, writeFile} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, thenCleanUp} from "@/manager/files"
+import {thenCleanUp} from "@/manager/files"
+import {startProgram} from "@/manager/process"
 
 /** The exit code of lockf and flock here when another process holds the lock. */
 const HELD = 75
 
 /** Says it has the lock, then keeps it until its input closes, which it also does if this process dies. */
-const KEEP = ['/bin/sh', '-c', 'echo ready; exec cat']
+const KEEP = ['/bin/sh', '-c', 'echo ready; exec /bin/cat']
 
 /** The system's own file lock: it is freed by the system however its holder ends. */
 function holderCommand(file: string): [string, string[]] {
@@ -64,7 +65,7 @@ async function inUse(file: string): Promise<ManagerError> {
 async function hold(file: string): Promise<() => Promise<void>> {
     const [command, args] = holderCommand(file)
     // Detached, so that Ctrl-C in the terminal does not free the lock while the work is still finishing.
-    const child = spawn(command, args, {detached: true, env: process.env})
+    const child = await startProgram(command, args, {detached: true, env: process.env})
     let stderr = ''
     child.stderr.on('data', data => stderr += data)
     // A holder that is gone is noticed by how it ended.
@@ -72,10 +73,7 @@ async function hold(file: string): Promise<() => Promise<void>> {
     let exited = false
     child.on('exit', () => exited = true)
     const closed = new Promise<Ending>(resolve => child.on('close', (code, signal) => resolve({code, signal})))
-    const ready = await new Promise<boolean>((resolve, reject) => {
-        child.on('error', e => reject(errorCode(e) === 'ENOENT'
-            ? new ManagerError('TOOL_MISSING', `Cannot lock ${file}: ${command} is not installed`, [command])
-            : e))
+    const ready = await new Promise<boolean>(resolve => {
         // The only output is "ready".
         child.stdout.on('data', () => resolve(true))
         void closed.then(() => resolve(false))
