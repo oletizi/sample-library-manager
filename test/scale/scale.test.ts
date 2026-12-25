@@ -18,8 +18,8 @@ interface Run {
     readonly stderr: string
 }
 
-/** Runs the script in a process group of its own, which `interruptAt` in the progress interrupts, as Ctrl-C does. */
-function scale(args: readonly string[], interruptAt?: string): Promise<Run> {
+/** Runs the script in a process group of its own, which is signalled once the progress says `interruptAt`. */
+function scale(args: readonly string[], interruptAt?: string, signal: NodeJS.Signals = 'SIGINT'): Promise<Run> {
     return new Promise((resolve, reject) => {
         const child = spawn('npm', ['run', '--silent', 'scale', '--', ...args, '--dir', dir],
             {cwd: root, detached: true})
@@ -31,7 +31,7 @@ function scale(args: readonly string[], interruptAt?: string): Promise<Run> {
             stderr += String(data)
             if (interruptAt && !isInterrupted && child.pid && stderr.includes(interruptAt)) {
                 isInterrupted = true
-                process.kill(-child.pid, 'SIGINT')
+                process.kill(-child.pid, signal)
             }
         })
         child.on('error', reject)
@@ -51,8 +51,9 @@ test('a small run times every step, verifies the folder and removes its files', 
     expect(fs.readdirSync(dir)).toEqual([])
 }, 120000)
 
-test('an interrupted run removes its files', async () => {
-    const {code, stdout, stderr} = await scale(['--count', '3000'], 'init...')
+// SIGINT is what Ctrl-C sends. SIGKILL gives the script no chance to do anything itself.
+test.each(['SIGINT', 'SIGKILL'] as const)('a run stopped by %s removes its files', async signal => {
+    const {code, stdout, stderr} = await scale(['--count', '3000'], 'init...', signal)
     expect(stderr).toContain('init...')
     expect(code).not.toBe(0)
     expect(stdout).not.toContain('All comparisons passed')

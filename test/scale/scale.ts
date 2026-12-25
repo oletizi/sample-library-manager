@@ -18,7 +18,7 @@ import {
 import {
     BIG_FOLDER, bytesOf, differences, differingNames, Expected, FILE_SIZE, invent, writeInvented,
 } from "./invented"
-import {runFolder, runInNewFolder} from "./workspace"
+import {cleanerParent, cleanUpAfter, runAndCleanUp, runFolder} from "./workspace"
 
 const MOVED_FOLDER = 'Beat Machines'
 const SEARCHED = 'tôm'
@@ -203,12 +203,15 @@ async function main(): Promise<void> {
     const args = process.argv.slice(2)
     const chosen = options(args)
     const folder = runFolder()
-    if (folder === undefined) {
-        await requireSpace(chosen)
-        process.exitCode = await runInNewFolder(chosen.parent, __filename, args)
-    } else {
+    const parent = cleanerParent()
+    if (folder !== undefined) {
         await measure(folder, chosen)
         report()
+    } else if (parent !== undefined) {
+        process.exitCode = await cleanUpAfter(parent, __filename, args)
+    } else {
+        await requireSpace(chosen)
+        process.exitCode = await runAndCleanUp(chosen.parent, __filename, args)
     }
 }
 
