@@ -121,8 +121,14 @@ const EDITED = 'Edited but not recorded; run: sample-library record'
 const ABSENT = 'Missing from the folder; they are still in the library, and the next change puts them back '
     + '(to delete one, use sample-library rm)'
 
+const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
+    + 'its folder read-only (unlock it), or the audio is missing (run: sample-library check). The next change '
+    + 'tries again'
+const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
+    + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
+
 export function statusLines(folder: string, status: LibraryStatus): string[] {
-    const {samples, bytes, pending, waiting, scan: {edited, unknown, missing, unsupported}} = status
+    const {samples, bytes, pending, waiting, lastCopies, scan: {edited, unknown, missing, unsupported}} = status
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
     const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
@@ -135,9 +141,8 @@ export function statusLines(folder: string, status: LibraryStatus): string[] {
         ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files or unusable names); rename or remove them',
             unsupported, true),
-        ...group('Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
-            + 'its folder read-only (unlock it), or the audio is missing (run: sample-library check). The next change '
-            + 'tries again', behind, true),
+        ...group(WAITING, behind, true),
+        ...group(LAST_COPIES, lastCopies, true),
     ]
     return [
         `Library: ${folder}`,
@@ -149,8 +154,11 @@ export function statusLines(folder: string, status: LibraryStatus): string[] {
 }
 
 export function checkLines(report: CheckReport): string[] {
-    const {ok, missing, damaged, affected, journal, edited, absent, unreadable, sharesBlocks} = report
-    const isAsRecorded = edited.length + absent.length === 0
+    const {
+        ok, missing, damaged, affected, journal, edited, absent, waiting, lastCopies, unreadable, sharesBlocks,
+    } = report
+    const isAsRecorded = edited.length + absent.length + waiting.length === 0
+    const told = new Set([...edited, ...absent])
     const headline = !ok ? 'Problems were found.'
         : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
     return [
@@ -162,6 +170,8 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Could not be read in the folder', unreadable),
         ...group(ABSENT, absent, true),
         ...group(EDITED, edited, true),
+        ...group(WAITING, waiting.filter(name => !told.has(name)), true),
+        ...group(LAST_COPIES, lastCopies, true),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]
 }

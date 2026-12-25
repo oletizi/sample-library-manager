@@ -8,6 +8,7 @@ import {listFolder, locate, OnUnreadable, scanFolder, tolerantHash, UNREADABLE_H
 import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/git-journal"
 import {Layout} from "@/manager/layout"
+import {findWaiting} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -15,7 +16,7 @@ import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/mana
 export interface CheckReport {
     /**
      * Nothing is missing, damaged or unreadable, the journal has no problems, and copies still share their blocks if they
-     * did when the library was made. Unrecorded edits do not count.
+     * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count.
      */
     readonly ok: boolean
     /** Contents of any version in the history that the store lacks. */
@@ -30,6 +31,9 @@ export interface CheckReport {
     readonly edited: readonly LibraryPath[]
     /** Live samples that have no file in the folder. Where the folder cannot be read, nothing is said of them. */
     readonly absent: readonly LibraryPath[]
+    /** As in LibraryStatus. */
+    readonly waiting: readonly LibraryPath[]
+    readonly lastCopies: readonly LibraryPath[]
     /** Files and folders of the sample folder that could not be read, so that nothing is known of them. */
     readonly unreadable: readonly string[]
     /** As measured now. */
@@ -51,9 +55,14 @@ export interface CheckDeps {
 
 const FILES_AT_ONCE = 8
 
+interface Comparison extends Pick<CheckReport, 'edited' | 'absent'> {
+    /** Finds the samples that are waiting, once it is known which contents the store lacks. */
+    readonly waitingWithout: (bad: ReadonlySet<ContentHash>) => ReturnType<typeof findWaiting>
+}
+
 /** The samples whose file differs from what the tool wrote, and the live samples that have no file. */
 async function compare({layout: {folder}, journal, readState}: CheckDeps,
-    unreadable: Set<string>): Promise<Pick<CheckReport, 'edited' | 'absent'>> {
+    unreadable: Set<string>): Promise<Comparison> {
     const onUnreadable: OnUnreadable = name => unreadable.add(name)
     const look = tolerantHash(folder, onUnreadable)
     const read = async () => {
@@ -82,7 +91,12 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps,
         const hash = await look(path.join(folder, file.name))
         return hash !== '' && hash !== UNREADABLE_HASH && hash !== entry.hash && hash !== recorded.get(name)
     })
-    return {edited: edited.filter((_, index) => differs[index]).map(edit => edit.path).sort(), absent}
+    const changed = new Set([...edited.map(edit => edit.path),
+        ...[...now.state.entries.keys()].filter(name => !files.has(name))])
+    return {
+        edited: edited.filter((_, index) => differs[index]).map(edit => edit.path).sort(), absent,
+        waitingWithout: bad => findWaiting(now.records, now.state, changed, async ({hash}) => !bad.has(hash)),
+    }
 }
 
 /**
@@ -120,7 +134,8 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const first = await conditions(contents)
     const suspects = contents.filter((_, index) => first[index] !== 'sound')
     const unreadable = new Set<string>()
-    const {edited, absent} = await unlessReported(() => compare(deps, unreadable), {edited: [], absent: []})
+    const {edited, absent, waitingWithout} = await unlessReported(() => compare(deps, unreadable),
+        {edited: [], absent: [], waitingWithout: async () => ({waiting: [], lastCopies: []})})
     // Once more: a good copy may have come in meanwhile.
     const second = await conditions(suspects)
 
@@ -132,6 +147,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     return {
         ok: bad.size === 0 && unreadable.size === 0 && problems.length === 0 && (sharesBlocks || !deps.sharesBlocks),
         missing, damaged, journal: problems, edited, absent, unreadable: [...unreadable].sort(), sharesBlocks,
+        ...await waitingWithout(bad),
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
     }
 }

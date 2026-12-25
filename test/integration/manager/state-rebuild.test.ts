@@ -134,6 +134,20 @@ describe('when the journal is behind the state, as after a power cut or a restor
         expect(await listed(again)).toEqual(hashes(before))
     })
 
+    test('it is noticed too when the state was only just rebuilt', async () => {
+        const library = await lab.init(FILES)
+        const {head} = await library.status()
+        lab.write('new.wav', 'new')
+        await record(library)
+        const before = lab.snapshot()
+        fs.rmSync(path.join(lab.data, 'folder-state'))
+        await stopped((await lab.open(stoppingAt('projected'))).finishPending())
+        setBack(head)
+        await library.finishPending()
+        expect(lab.snapshot()).toEqual(before)
+        expect(await library.status()).toMatchObject({head, pending: false, scan: {...CLEAN, unknown: ['new.wav']}})
+    })
+
     test('the notes of the lost change are not used either', async () => {
         const library = await lab.init(FILES)
         const {head} = await library.status()

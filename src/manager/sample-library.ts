@@ -145,11 +145,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     const {folder} = layout
 
     /**
-     * Whether the journal lacks the change the state applies: a power cut lost it, or an older copy of the
-     * journal was restored. Projecting from such a state would take back what was recorded since.
+     * Whether the journal lacks the change the state applies, or was rebuilt from: a power cut lost it, or an
+     * older copy of the journal was restored. Projecting from such a state would take back what was recorded since.
      */
     function isBehind(state: FolderState | null, history: ReadonlySet<ChangeId>): boolean {
-        return state !== null && state.applied !== null && !history.has(state.applied)
+        const known = state?.applied ?? state?.basedOn
+        return known !== undefined && !history.has(known)
     }
 
     /** Reads or rebuilds the note of what the tool wrote to the folder. The caller holds the lock. */
@@ -163,8 +164,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
         const {known, pending, discard} = await recoverRemains(folder, layout.aside, store, head)
         // If the folder is ahead of the journal, it has not still to follow the last change.
-        const rebuilt = await rebuildState(folder, journal, await journal.records(head),
-            {known, pending: isLate ? undefined : pending})
+        const rebuilt = {...await rebuildState(folder, journal, await journal.records(head),
+            {known, pending: isLate ? undefined : pending}), basedOn: head}
         if (state || isDamaged) {
             // Under a second name, so that until the new state replaces it, it still tells what happened.
             await link(layout.state, `${layout.state}.damaged-${randomUUID()}`)
@@ -384,7 +385,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
 
     async function status(): Promise<LibraryStatus> {
         await requireLibrary(layout)
-        return readStatus(layout, journal, peekState)
+        return readStatus(layout, journal, store, peekState)
     }
 
     async function log(filter: LogFilter = {}): Promise<readonly Change[]> {

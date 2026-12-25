@@ -237,6 +237,23 @@ test('a change that is recorded but not carried out exits 4 with its ID', async 
     expect(JSON.parse(out)).toMatchObject({error: {code: 'RECORDED_NOT_APPLIED', change: last.id, details: ['stop']}})
 })
 
+test('status and check tell of a waiting sample and of the last copy of a deleted one', async () => {
+    await lab.init(FILES)
+    const deps = depsWith({onStep: step => step === 'committed' && lab.write('Samples/new.wav', 'mine')})
+    expect((await run(['mv', 'pad.wav', 'new.wav'], lab.env, {deps})).code).toBe(4)
+    const checked = await lab.cli('check')
+    expect(checked.code).toBe(0)
+    expect(checked.out).not.toContain('Everything is in order')
+    expect(checked.out).toContain('Not up to date in the folder')
+    expect(checked.out).toContain('new.wav')
+
+    fs.rmSync(path.join(`${lab.folder}.library-data`, 'store'), {recursive: true})
+    await lab.cli('rm', 'Drums/kick.wav')
+    for (const command of ['status', 'check']) {
+        expect((await lab.cli(command)).out).toContain('Deleted from the library, but its stored audio is lost')
+    }
+})
+
 test('check that is not ok exits 1', async () => {
     await lab.init(FILES)
     fs.rmSync(path.join(`${lab.folder}.library-data`, 'store'), {recursive: true, force: true})

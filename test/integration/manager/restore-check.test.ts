@@ -356,6 +356,32 @@ describe('check', () => {
         expect(await library.check()).toMatchObject({...HEALTHY, absent: ['Drums/kick.wav']})
     })
 
+    test('lists a sample that waits because of another file, and the last copy of a deleted one', async () => {
+        const library = await lab.init({'a.wav': 'one', 'b.wav': 'two', 'c.wav': 'three'})
+        const plan = await library.plan({kind: 'move', from: 'a.wav', to: 'e.wav'})
+        lab.write('e.wav', 'mine too')
+        await library.apply(plan)
+        lose('two')
+        await carryOut(library, {kind: 'delete', path: 'b.wav'})
+        expect(lab.read('b.wav')).toBe('two')
+        expect(await library.status()).toMatchObject({waiting: ['e.wav'], lastCopies: ['b.wav']})
+        expect(await library.check()).toMatchObject({ok: false, waiting: ['e.wav'], lastCopies: ['b.wav']})
+
+        lab.write('store again.wav', 'two')
+        await carryOut(library, {kind: 'record', paths: ['store again.wav']})
+        expect(await library.status()).toMatchObject({waiting: ['e.wav'], lastCopies: []})
+        expect(lab.has('b.wav')).toBe(false)
+        expect(await library.check()).toMatchObject({ok: true, waiting: ['e.wav'], lastCopies: []})
+    })
+
+    test('a last copy that the owner took away is not missing', async () => {
+        const library = await lab.init({'a.wav': 'one', 'b.wav': 'two'})
+        lose('two')
+        await carryOut(library, {kind: 'delete', path: 'b.wav'})
+        lab.remove('b.wav')
+        expect(await library.status()).toMatchObject({waiting: [], lastCopies: [], scan: {missing: []}})
+    })
+
     test('finds edits when the note of what was written is lost, without writing it', async () => {
         const library = await lab.init(FILES)
         lab.editSecretly('Drums/kick.wav', 'kicK')

@@ -31,12 +31,15 @@ export function isEdited(entry: FolderEntry): boolean {
 /** What the tool last wrote to the sample folder. A file that differs is an unrecorded edit. */
 export interface FolderState {
     readonly applied: ChangeId | null
+    /** The head of the journal that a rebuilt state was worked out from, while it applies no change. */
+    readonly basedOn?: ChangeId
     readonly entries: ReadonlyMap<LibraryPath, FolderEntry>
 }
 
 interface Header {
     readonly version: 1
     readonly applied: ChangeId | null
+    readonly basedOn?: ChangeId
 }
 
 /** An entry as it is written down, with its path. */
@@ -51,10 +54,12 @@ const LINES_PER_WRITE = 5000
 
 function isHeader(value: unknown): value is Header {
     return typeof value === 'object' && value !== null
-        && Object.keys(value).length === 2
+        && Object.keys(value).every(key => ['version', 'applied', 'basedOn'].includes(key))
         && 'version' in value && value.version === 1
         && 'applied' in value
         && (value.applied === null || (typeof value.applied === 'string' && COMMIT.test(value.applied)))
+        && (!('basedOn' in value) || (value.applied === null && typeof value.basedOn === 'string'
+            && COMMIT.test(value.basedOn)))
 }
 
 export function isStateLine(value: unknown): value is StateLine {
@@ -136,14 +141,16 @@ export async function loadState(file: string): Promise<FolderState | null> {
         }
         entries.set(path, {id, hash, size, mtimeMs})
     }
-    return {applied: header.applied, entries}
+    const {applied, basedOn} = header
+    return {applied, entries, ...basedOn === undefined ? {} : {basedOn}}
 }
 
 /** The file's text in pieces of many lines; throws rather than write what loadState would refuse. */
 function* serialize(file: string, state: FolderState): Generator<string> {
-    const header = {version: 1, applied: state.applied}
+    const {applied, basedOn} = state
+    const header = {version: 1, applied, ...basedOn === undefined ? {} : {basedOn}}
     if (!isHeader(header)) {
-        throw badState(file, 1, `${JSON.stringify(state.applied)} is not a change id`)
+        throw badState(file, 1, `${JSON.stringify(applied ?? basedOn ?? null)} is not a change id`)
     }
     let lines = [JSON.stringify(header)]
     let number = 1
