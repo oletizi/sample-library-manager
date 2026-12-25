@@ -2,7 +2,7 @@ import {lstat} from "node:fs/promises"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {FolderScan, scanFolder} from "@/manager/folder-scanner"
-import {FolderState} from "@/manager/folder-state"
+import {FolderState, StateLine} from "@/manager/folder-state"
 import {Journal} from "@/manager/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {ChangeId, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -19,7 +19,8 @@ export interface LibraryStatus {
     readonly pending: boolean
     /**
      * Live samples whose current content the tool has not put at their path: another file or an edit of an
-     * older version is in the way, or the content is missing. A file the owner removed is in `scan` instead.
+     * older version is in the way, the content is missing, or the system does not allow it. Also files of
+     * deleted samples that could not be removed. A file the owner removed is in `scan` instead.
      */
     readonly waiting: readonly LibraryPath[]
     readonly scan: FolderScan
@@ -27,11 +28,18 @@ export interface LibraryStatus {
 
 const ATTEMPTS = 4
 
+/** Entries of files that are still as the tool wrote them although their sample is deleted. */
+function leftOver(records: ReadonlyMap<SampleId, SampleRecord>, {entries}: FolderState, scan: FolderScan): StateLine[] {
+    const explained = new Set([...scan.missing, ...scan.edited.map(edit => edit.path)])
+    return [...entries].filter(([name, {id}]) => records.get(id)?.deleted && !explained.has(name))
+        .map(([name, entry]) => ({path: name, ...entry}))
+}
+
 function waitingFor(live: readonly SampleRecord[], {entries}: FolderState): LibraryPath[] {
     return live.filter(({id, path, content}) => {
         const entry = entries.get(path)
         return entry?.id !== id || entry.hash !== content.hash
-    }).map(record => record.path).sort()
+    }).map(record => record.path)
 }
 
 /** Changes whenever the state file is replaced. */
@@ -59,7 +67,9 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
                 const live = [...records.values()].filter(record => !record.deleted)
                 return {
                     head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
-                    pending: state.applied !== head, waiting: waitingFor(live, state), scan,
+                    pending: state.applied !== head, scan,
+                    waiting: [...new Set([...waitingFor(live, state),
+                        ...leftOver(records, state, scan).map(line => line.path)])].sort(),
                 }
             }
         } catch (e) {

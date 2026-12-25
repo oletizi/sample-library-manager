@@ -3,8 +3,12 @@ import {FileHandle, link, open, rename, rm, stat, unlink} from "node:fs/promises
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 
-/** What link() reports where a disk or the system does not allow hard links. */
-const NO_HARD_LINK = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM']
+/** What link() reports where a disk has no hard links. Linux says EPERM then, as it does for much else. */
+const NO_HARD_LINK = ['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']
+/** What is reported about a file that is locked or in use, or a folder that is read-only. */
+const DENIED = ['EPERM', 'EACCES', 'EBUSY', 'EROFS']
+/** The start of the names of files that only try something out. */
+export const PROBE_PREFIX = 'probe-'
 
 export function errorCode(error: unknown): string | undefined {
     // Not instanceof: under jest, errors from Node belong to another realm.
@@ -13,15 +17,35 @@ export function errorCode(error: unknown): string | undefined {
         : undefined
 }
 
-function moveFailure(from: string, to: string, error: unknown): unknown {
+/** Whether the error says that this file or folder may not be changed now, though others may. */
+export function isDenied(error: unknown): boolean {
+    return DENIED.includes(errorCode(error) ?? '')
+}
+
+/** Tries out whether a new file in the folder can get a second name. */
+async function hasHardLinks(dir: string): Promise<boolean> {
+    const probe = path.join(dir, `${PROBE_PREFIX}${randomUUID()}`)
+    const second = `${probe}-2`
+    await (await open(probe, 'wx')).close()
+    try {
+        await link(probe, second)
+        await unlink(second)
+        return true
+    } catch (e) {
+        return errorCode(e) !== 'EPERM'
+    } finally {
+        await unlink(probe)
+    }
+}
+
+async function moveFailure(from: string, to: string, error: unknown): Promise<unknown> {
     const code = errorCode(error)
     if (code === 'EEXIST') {
         return new ManagerError('PATH_TAKEN', `${to} already exists`, [to])
     }
-    if (code !== undefined && NO_HARD_LINK.includes(code)) {
-        return new ManagerError('FOLDER_UNAVAILABLE',
-            `Cannot move ${from} to ${to}: hard links are not supported or not permitted there (${code}). `
-            + 'The library needs a disk with hard links, such as APFS or ext4; exFAT and FAT have none.',
+    if (NO_HARD_LINK.includes(code ?? '') || (code === 'EPERM' && !await hasHardLinks(path.dirname(from)))) {
+        return new ManagerError('FOLDER_UNAVAILABLE', `Cannot move ${from} to ${to}: that disk has no hard links `
+            + `(${code}). The library needs a disk that has them, such as APFS or ext4; exFAT and FAT do not.`,
             [from, to])
     }
     return error
@@ -36,7 +60,7 @@ export async function moveWithoutReplacing(from: string, to: string): Promise<vo
     try {
         await link(from, to)
     } catch (e) {
-        throw moveFailure(from, to, e)
+        throw await moveFailure(from, to, e)
     }
     await unlink(from)
 }

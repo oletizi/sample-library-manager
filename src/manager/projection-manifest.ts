@@ -2,7 +2,7 @@ import {createHash, randomUUID} from "node:crypto"
 import {mkdir, open, readdir, readFile, rm, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, flushFolder, replaceFile, thenCleanUp} from "@/manager/files"
+import {errorCode, flushFolder, PROBE_PREFIX, replaceFile, thenCleanUp} from "@/manager/files"
 import {FolderEntry, FolderState, isStateLine, StateLine} from "@/manager/folder-state"
 import {UUID} from "@/manager/record"
 import {ChangeId, LibraryPath} from "@/manager/types"
@@ -84,7 +84,7 @@ export interface Aside {
 const MANIFEST = 'manifest.json'
 const NOTES = 'notes'
 const NEW = 'new'
-const OURS = /^(manifest\.json(\.new-.*)?|notes|new)$/
+const OURS = new RegExp(`^(manifest\\.json(\\.new-.*)?|notes|new|${PROBE_PREFIX}.*)$`)
 const INDEX = /^(0|[1-9][0-9]*)$/
 
 /** Identifies a state by its content. */

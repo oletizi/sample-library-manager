@@ -111,7 +111,8 @@ export function resultLines({change, affected, skipped, kept, missing}: ApplyRes
     return [
         affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
         ...group('Left out', skipLines(skipped)),
-        ...group('Left as they were in the folder, to protect what is there (see status)', kept),
+        ...group('Left as they were in the folder: another file or an edit is there, or the file is locked or in a '
+            + 'read-only folder (see status)', kept),
         ...group('The stored audio is missing, so these were not written (see check)', missing),
     ]
 }
@@ -134,8 +135,9 @@ export function statusLines(folder: string, status: LibraryStatus): string[] {
         ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files or unusable names); rename or remove them',
             unsupported, true),
-        ...group('Not up to date in the folder, because a file is in the way or the audio is missing; record or '
-            + 'move your file, or run: sample-library check', behind, true),
+        ...group('Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
+            + 'its folder read-only (unlock it), or the audio is missing (run: sample-library check). The next change '
+            + 'tries again', behind, true),
     ]
     return [
         `Library: ${folder}`,

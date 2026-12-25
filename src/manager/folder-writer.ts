@@ -1,32 +1,55 @@
-import {lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
+import {randomUUID} from "node:crypto"
+import {link, lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, flushFolder, mapLimited, moveWithoutReplacing} from "@/manager/files"
+import {errorCode, flushFolder, isDenied, mapLimited, moveWithoutReplacing, PROBE_PREFIX} from "@/manager/files"
 import {isIgnored} from "@/manager/folder-scanner"
+import {statsIfAny} from "@/manager/layout"
 
-/** Changes the sample folder without ever replacing a file or following a link. */
+/**
+ * Changes the sample folder without ever replacing a file or following a link. What the system does not allow,
+ * as with a locked file or a read-only folder, is not done and no error: the caller has to go on without it.
+ */
 export interface FolderWriter {
     /**
-     * Moves a file into the sample folder, making parent folders. False, with nothing changed, if the name is
-     * taken or something other than a folder, such as a link, is on the way.
+     * Moves a file into the sample folder, making parent folders. False, with the file where it was, if the
+     * name is taken, something other than a folder, such as a link, is on the way, or it is not allowed.
      */
     place(from: string, name: string): Promise<boolean>
     /**
-     * Takes a file out of the sample folder. Throws if a folder above it is no longer a real one: the name
-     * may lead out of the library then.
+     * Takes a file out of the sample folder; false, with nothing changed, if that is not allowed. Throws if a
+     * folder above it is no longer a real one: the name may lead out of the library then.
      */
-    take(name: string, to: string): Promise<void>
-    /** A free name for a file whose own name is taken: `name (recovered).ext` in the nearest usable folder. */
+    take(name: string, to: string): Promise<boolean>
+    /**
+     * A free name for a file that cannot have its own: `name (recovered).ext` in the nearest usable folder.
+     * Folders where placing was not allowed are passed over; it throws when none is left.
+     */
     freeNameBeside(name: string): Promise<string>
-    /** Removes those of the folders, and of the folders holding them, that hold nothing but .DS_Store. */
-    removeEmpty(folders: Iterable<string>, except: ReadonlySet<string>): Promise<void>
+    /**
+     * Removes those of the folders, and of the folders holding them, that hold nothing but .DS_Store. Returns
+     * those that may not be removed.
+     */
+    removeEmpty(folders: Iterable<string>, except: ReadonlySet<string>): Promise<string[]>
     /** Returns once the names in all changed folders are on the disk. */
     flush(): Promise<void>
 }
 
 async function sameFile(a: string, b: string): Promise<boolean> {
-    const [one, other] = await Promise.all([lstat(a), lstat(b)])
-    return one.ino === other.ino && one.dev === other.dev
+    const [one, other] = await Promise.all([lstat(a), statsIfAny(lstat, b)])
+    return other !== null && one.ino === other.ino && one.dev === other.dev
+}
+
+/** Runs the work; false if the system does not allow it. */
+async function unlessDenied(work: () => Promise<boolean>): Promise<boolean> {
+    try {
+        return await work()
+    } catch (e) {
+        if (isDenied(e)) {
+            return false
+        }
+        throw e
+    }
 }
 
 /** The folders holding a name, the nearest first, without the top one. */
@@ -65,6 +88,8 @@ export function recoveredName(name: string, number: number): string {
 export function createFolderWriter(folder: string): FolderWriter {
     const real = new Set<string>(['.'])
     const changed = new Set<string>()
+    /** Folders where a file could not be placed because that was not allowed. */
+    const closed = new Set<string>()
 
     function forgetFolders(): void {
         real.clear()
@@ -98,20 +123,22 @@ export function createFolderWriter(folder: string): FolderWriter {
 
     async function place(from: string, name: string): Promise<boolean> {
         const dir = path.dirname(name)
-        if (!await isRealFolder(dir, true)) {
-            return false
-        }
         const target = path.join(folder, name)
-        changed.add(dir)
         try {
+            if (!await isRealFolder(dir, true)) {
+                return false
+            }
+            changed.add(dir)
             await moveWithoutReplacing(from, target)
             return true
         } catch (e) {
-            if (!(e instanceof ManagerError && e.code === 'PATH_TAKEN')) {
+            if (isDenied(e)) {
+                closed.add(dir)
+            } else if (!(e instanceof ManagerError && e.code === 'PATH_TAKEN')) {
                 throw e
             }
         }
-        if (!await sameFile(from, target)) {
+        if (!await unlessDenied(() => sameFile(from, target))) {
             return false
         }
         // An earlier move was interrupted when the file had both names.
@@ -119,16 +146,32 @@ export function createFolderWriter(folder: string): FolderWriter {
         return true
     }
 
-    async function take(name: string, to: string): Promise<void> {
-        // Asked anew each time, since a link may have taken a folder's place meanwhile.
-        for (const dir of foldersAbove(name).reverse()) {
-            if (!(await lstat(path.join(folder, dir))).isDirectory()) {
-                throw new ManagerError('FOLDER_UNAVAILABLE',
-                    `${dir} in ${folder} is no longer a folder. Nothing was lost: run the command again`, [dir])
-            }
+    /**
+     * Linux may allow renaming a file of another user but not linking it, and so it could not be placed again.
+     * That is tried before it is taken.
+     */
+    async function requireLinkable(file: string, dir: string): Promise<void> {
+        if ((await lstat(file)).uid !== process.getuid?.()) {
+            const probe = path.join(dir, `${PROBE_PREFIX}${randomUUID()}`)
+            await link(file, probe)
+            await unlink(probe)
         }
-        await rename(path.join(folder, name), to)
-        changed.add(path.dirname(name))
+    }
+
+    function take(name: string, to: string): Promise<boolean> {
+        return unlessDenied(async () => {
+            // Asked anew each time, since a link may have taken a folder's place meanwhile.
+            for (const dir of foldersAbove(name).reverse()) {
+                if (!(await lstat(path.join(folder, dir))).isDirectory()) {
+                    throw new ManagerError('FOLDER_UNAVAILABLE',
+                        `${dir} in ${folder} is no longer a folder. Nothing was lost: run the command again`, [dir])
+                }
+            }
+            await requireLinkable(path.join(folder, name), path.dirname(to))
+            await rename(path.join(folder, name), to)
+            changed.add(path.dirname(name))
+            return true
+        })
     }
 
     async function isFree(name: string): Promise<boolean> {
@@ -144,9 +187,8 @@ export function createFolderWriter(folder: string): FolderWriter {
     }
 
     async function freeNameBeside(name: string): Promise<string> {
-        // The top folder can always be entered.
         for (const dir of [...foldersAbove(name), '.']) {
-            if (!await isRealFolder(dir, true)) {
+            if (closed.has(dir) || !await unlessDenied(() => isRealFolder(dir, true))) {
                 continue
             }
             for (let number = 1; ; number++) {
@@ -156,17 +198,20 @@ export function createFolderWriter(folder: string): FolderWriter {
                 }
             }
         }
-        throw new ManagerError('FOLDER_UNAVAILABLE', `There is no sample folder at ${folder}`, [folder])
+        throw new ManagerError('FOLDER_UNAVAILABLE', `${name} cannot be put back into ${folder}, because files may `
+            + 'not be placed there now. It is safe in the library data: make the folder writable and run the '
+            + 'command again', [name])
     }
 
-    async function removeIfEmpty(name: string): Promise<void> {
+    /** False if it is empty but may not be removed. */
+    async function removeIfEmpty(name: string): Promise<boolean> {
         const dir = path.join(folder, name)
         if (!await isRealFolder(name, false)) {
-            return
+            return true
         }
         const entries = await readdir(dir, {withFileTypes: true})
         if (!entries.every(isIgnored)) {
-            return
+            return true
         }
         for (const entry of entries) {
             await unlink(path.join(dir, entry.name))
@@ -176,26 +221,31 @@ export function createFolderWriter(folder: string): FolderWriter {
         } catch (e) {
             // Something was put there just now, so the folder stays.
             if (errorCode(e) === 'ENOTEMPTY') {
-                return
+                return true
             }
             throw e
         }
         // On a disk that ignores case, the removed folder may be known under another spelling too.
         forgetFolders()
         changed.add(path.dirname(name))
+        return true
     }
 
-    async function removeEmpty(folders: Iterable<string>, except: ReadonlySet<string>): Promise<void> {
+    async function removeEmpty(folders: Iterable<string>, except: ReadonlySet<string>): Promise<string[]> {
         const all = new Set<string>()
         for (const name of folders) {
             all.add(name)
             foldersAbove(name).forEach(dir => all.add(dir))
         }
         forgetFolders()
+        const stayed: string[] = []
         // The longest first, so that a folder comes after those in it.
         for (const name of [...all].filter(name => !except.has(name)).sort((a, b) => b.length - a.length)) {
-            await removeIfEmpty(name)
+            if (!await unlessDenied(() => removeIfEmpty(name))) {
+                stayed.push(name)
+            }
         }
+        return stayed
     }
 
     async function flush(): Promise<void> {

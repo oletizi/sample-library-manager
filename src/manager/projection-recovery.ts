@@ -1,6 +1,7 @@
 import {lstat, unlink} from "node:fs/promises"
 import {hashFile} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
+import {isDenied} from "@/manager/files"
 import {FolderEntry} from "@/manager/folder-state"
 import {FolderWriter} from "@/manager/folder-writer"
 import {addedFile, addsIn, Aside, asideFile, filesIn} from "@/manager/projection-manifest"
@@ -68,9 +69,21 @@ export async function describeFolder(
     return {entries, beside, released}
 }
 
+/** The hash of a file, or null if it may not be read. */
+export async function hashIfAllowed(file: string): Promise<ContentHash | null> {
+    try {
+        return (await hashFile(file)).hash
+    } catch (e) {
+        if (isDenied(e)) {
+            return null
+        }
+        throw e
+    }
+}
+
 /**
- * Returns a file from aside to its old name. If that is taken, the file is removed if it is unedited and
- * stored, or else placed beside. What will happen is noted first.
+ * Returns a file from aside to its old name. If that is taken or closed, the file is removed if it is unedited
+ * and stored, or else placed beside. What will happen is noted first.
  */
 export async function giveBack(
     aside: Aside, index: number, writer: FolderWriter, isStored: StoredCheck): Promise<'placed' | 'removed'> {
@@ -79,8 +92,8 @@ export async function giveBack(
     if (await writer.place(from, name)) {
         return 'placed'
     }
-    const {hash} = await hashFile(from)
-    if (hash === line.hash && await isStored(hash)) {
+    const hash = await hashIfAllowed(from)
+    if (hash !== null && hash === line.hash && await isStored(hash)) {
         await aside.note({index, goes: 'nowhere'})
         await unlink(from)
         return 'removed'
@@ -121,7 +134,9 @@ export async function recover(
     for (const index of here) {
         const {name, to} = files[index]
         const verdict = verdicts.get(index)
-        const place = verdict?.goes === 'beside' || verdict?.goes === 'elsewhere' ? verdict
+        // One that was to go beside its path goes there only if that has begun: its path may be free by now.
+        const isBeside = verdict?.goes === 'beside' && await hasTwoNames(asideFile(dir, index))
+        const place = isBeside || verdict?.goes === 'elsewhere' ? verdict
             : !verdict && aside.phase === 'placing' ? to : null
         if (place && await writer.place(asideFile(dir, index), place.name)) {
             onStep('placed')

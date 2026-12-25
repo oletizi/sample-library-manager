@@ -10,6 +10,7 @@ import {findClashes, isUnder, pathKey, rebase} from "@/manager/paths"
 import {Projection} from "@/manager/projector"
 import {LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {killableCloner, OperationKind, runAndKill} from "./kill-switch"
+import {isRoot} from "./locks"
 import {createRandom} from "./random"
 import {createSampleFolder, hashOf, record, SampleFolder} from "./sample-folder"
 
@@ -259,14 +260,14 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         return name
     }
 
-    /** Killed early, then the owner is quick, and killed early again. */
-    async function killEarly(): Promise<void> {
+    /** Killed early, then the owner is quick, and killed early again. `settled` as for changeFolder. */
+    async function killEarly(settled: boolean): Promise<void> {
         const aim = changeOne()
         const before = random.below(3)
         if (before === 0) {
             copyAhead()
         } else if (before === 1 && aim !== undefined && isFile(aim)) {
-            await editFile(aim, true)
+            await editFile(aim, settled)
         }
         for (let count = 1 + random.below(3), first = true; count > 0; count--, first = false) {
             if (first && before === 0) {
@@ -377,14 +378,69 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         await check(result)
     }
 
-    async function check(result: Projection): Promise<void> {
-        checkNothingLost()
+    /**
+     * Projects while some folders are read-only: what is in them stays, and nothing else suffers. False if the
+     * result was not saved.
+     */
+    async function projectAroundClosed(): Promise<boolean> {
+        const folders = fs.readdirSync(lab.folder, {recursive: true, withFileTypes: true})
+            .filter(entry => entry.isDirectory()).map(entry => path.join(entry.parentPath, entry.name))
+            .filter(() => random.chance(0.5))
+        const inside = (): string[] => files().filter(name => folders.includes(path.dirname(path.join(lab.folder, name))))
+            .map(name => `${name}: ${lab.read(name)}`)
+        const before = inside()
+        folders.forEach(dir => fs.chmodSync(dir, 0o555))
+        try {
+            for (let count = random.below(3); count > 0; count--) {
+                await projectAndKill()
+                checkNothingLost()
+                expect(inside()).toEqual(before)
+            }
+            const result = await project()
+            checkNothingLost()
+            checkAlike()
+            expect(inside()).toEqual(before)
+            await checkEntries(result)
+            const isSaved = random.chance(0.5)
+            if (isSaved) {
+                state = result.state
+                recorded = new Map()
+            }
+            return isSaved
+        } finally {
+            folders.forEach(dir => fs.chmodSync(dir, 0o755))
+        }
+    }
+
+    /** Every entry has a file and a sample of its own, and what is not where it should be is reported. */
+    async function checkEntries({state: {entries}, kept}: Projection): Promise<Map<LibraryPath, DiskFile>> {
         expect(lab.asideFiles()).toEqual([])
-        const {entries} = result.state
         const ids = [...entries.values()].map(entry => entry.id)
         expect(new Set(ids).size).toBe(ids.length)
         const located = locate((await listFolder(lab.folder)).files, entries.keys())
         expect(located.size).toBe(entries.size)
+        for (const [name, {id}] of entries) {
+            const item = records.get(id)
+            const isRight = item !== undefined && !item.deleted && item.path === name
+            const content = lab.read(located.get(name)?.name ?? name)
+            const isOld = hashOf(content) === entries.get(name)?.hash
+            if (isOld) {
+                // The journal wanted this content at this very path, so the file is a sample's own now.
+                alike.delete(inode(located.get(name)?.name ?? name))
+            }
+            const isTold = kept.includes(name) || (item !== undefined && !item.deleted && kept.includes(item.path))
+            expect({name, content, isTold: isRight || !isOld || isTold}).toEqual({name, content, isTold: true})
+        }
+        for (const {id, path: name} of [...records.values()].filter(item => !item.deleted)) {
+            expect({name, isTold: entries.get(name)?.id === id || kept.includes(name)}).toEqual({name, isTold: true})
+        }
+        return located
+    }
+
+    async function check(result: Projection): Promise<void> {
+        checkNothingLost()
+        const {entries} = result.state
+        const located = await checkEntries(result)
         checkFolder(entries, located)
         checkAlike()
         result.kept.forEach(name => checkKept(name, entries, located))
@@ -431,8 +487,9 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
             await changeJournal(true)
         }
         head++
+        const settled = isRoot || random.chance(0.6) || await projectAroundClosed()
         if (random.chance(0.5)) {
-            await killEarly()
+            await killEarly(settled)
         }
         for (let count = random.below(4); count > 0; count--) {
             const killed = await projectAndKill()

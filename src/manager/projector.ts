@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto"
 import {chmod, lstat, mkdir, readdir, rm, stat, unlink} from "node:fs/promises"
 import path from "node:path"
-import {BlobStore, hashFile} from "@/manager/blob-store"
+import {BlobStore} from "@/manager/blob-store"
 import {cloneContents} from "@/manager/clone-contents"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
@@ -12,8 +12,8 @@ import {pathKey} from "@/manager/paths"
 import {
     addedFile, Aside, asideFile, beginAside, changesBetween, discardAside, identify, isSaved, makeAsideFolder, Note, openAside,
 } from "@/manager/projection-manifest"
-import {Add, makePlan, Move, Plan, settleBlocked, Target} from "@/manager/projection-planner"
-import {describeFolder, giveBack, recover, StepListener, StoredCheck} from "@/manager/projection-recovery"
+import {Add, makePlan, Move, Outgoing, Plan, settleBlocked, Target} from "@/manager/projection-planner"
+import {describeFolder, giveBack, hashIfAllowed, recover, StepListener, StoredCheck} from "@/manager/projection-recovery"
 import {NOTHING_RECORDED, RecordedFiles} from "@/manager/recorded-files"
 import {ChangeId, ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
 
@@ -27,7 +27,9 @@ export interface Projection {
     readonly removed: number
     /**
      * Paths that do not hold what the journal wants, because of an unrecorded edit, an unknown file, something
-     * else in the way, or a damaged stored copy; and files that had to be put beside their path.
+     * else in the way, or a damaged stored copy; files that had to be put beside their path; and files and
+     * emptied folders that the system does not allow to be moved or removed. The next projection tries those
+     * files again.
      */
     readonly kept: readonly LibraryPath[]
     /** Paths whose content the store lacks. They are left as they are, and are placed once it is back. */
@@ -127,25 +129,61 @@ export function createProjector(deps: {
         }
         let removed = 0
         let written = 0
-        for (const [index, {name}] of files.entries()) {
-            await writer.take(name, asideFile(dir, index))
-            onStep('moved')
-        }
-
-        await flushMoves()
-        await current.note({phase: 'removing'})
-        const travellers: Traveller[] = moves.map((move, index) => ({...move, index}))
+        const back = (index: number, {file: {name, line}, entry}: Outgoing): Note =>
+            ({index, goes: 'back', name, line: {...entry, path: line.path}})
         const addAt = new Map(staged.map(add => [add.line.path, add]))
         const addOf = new Map(staged.map(add => [add.line.id, add]))
         const dropAdd = ({line}: Staged): void => {
             addAt.delete(line.path)
             addOf.delete(line.id)
         }
+        /** Its sample keeps this file where it is, so new content for the sample has to wait. */
+        const keepInPlace = ({path: name, id}: StateLine): void => {
+            staying.add(pathKey(name))
+            kept.add(name)
+            const own = addOf.get(id)
+            if (own) {
+                dropAdd(own)
+                kept.add(own.to.path)
+            }
+        }
+        const outgoing: readonly Outgoing[] = [...moves, ...removals]
+        /** The indexes of files that the system does not allow to be taken. They never leave their place. */
+        const immovable = new Set<number>()
+        for (const [index, {name}] of files.entries()) {
+            if (!await writer.take(name, asideFile(dir, index))) {
+                immovable.add(index)
+            }
+            onStep('moved')
+        }
+        for (const index of immovable) {
+            keepInPlace(outgoing[index].file.line)
+            if (index < moves.length) {
+                kept.add(moves[index].to.path)
+            }
+        }
+
+        await flushMoves()
+        // Before the phase: from then on, a file that is neither here nor in a note counts as removed.
+        await current.note(...[...immovable].map(index => back(index, outgoing[index])), {phase: 'removing'})
+        const travellers: Traveller[] = moves.map((move, index) => ({...move, index}))
+            .filter(({index}) => !immovable.has(index))
         for (const [offset, {file, entry}] of removals.entries()) {
             const index = moves.length + offset
+            if (immovable.has(index)) {
+                continue
+            }
             const {name, line} = file
             const {size, mtimeMs} = await lstat(asideFile(dir, index))
-            const {hash} = await hashFile(asideFile(dir, index))
+            const hash = await hashIfAllowed(asideFile(dir, index))
+            if (hash === null) {
+                // Nobody can tell what it holds, so it stays.
+                keepInPlace(line)
+                await current.note(back(index, {file, entry}))
+                await giveBack(current, index, writer, isStored)
+                onStep('removed')
+                continue
+            }
             const own = addOf.get(line.id)
             const here = addAt.get(line.path)
             const isWanted = own?.line.hash === hash
@@ -176,12 +214,10 @@ export function createProjector(deps: {
             }
             onStep('removed')
         }
-        const back = ({index, file: {name, line}, entry}: Traveller): Note =>
-            ({index, goes: 'back', name, line: {...entry, path: line.path}})
         const free = settleBlocked(travellers, [...addAt.values()], staying)
         free.blockedPaths.forEach(name => kept.add(name))
         if (free.blockedMoves.length > 0) {
-            await current.note(...free.blockedMoves.map(back))
+            await current.note(...free.blockedMoves.map(move => back(move.index, move)))
         }
         for (const {index} of free.blockedMoves) {
             onStep(await giveBack(current, index, writer, isStored))
@@ -195,7 +231,7 @@ export function createProjector(deps: {
             const {index, to} = traveller
             if (!await writer.place(asideFile(dir, index), to.name)) {
                 kept.add(to.path)
-                await current.note(back(traveller))
+                await current.note(back(index, traveller))
                 await giveBack(current, index, writer, isStored)
             }
             onStep('placed')
@@ -208,7 +244,7 @@ export function createProjector(deps: {
             }
             onStep('placed')
         }
-        await writer.removeEmpty(emptied, new Set())
+        (await writer.removeEmpty(emptied, new Set())).forEach(name => kept.add(name.normalize('NFC')))
         await flushMoves()
         return {written, removed}
     }
@@ -253,7 +289,7 @@ export function createProjector(deps: {
         const isIdle = moves.length + removals.length + adds.length === 0
         if (isIdle && (!unfinished || others.gone.length + others.set.length + before.beside.length === 0)) {
             if (unfinished) {
-                await writer.removeEmpty(emptied, new Set())
+                (await writer.removeEmpty(emptied, new Set())).forEach(name => kept.add(name.normalize('NFC')))
                 await writer.flush()
                 await discardAside(unfinished.dir)
             }

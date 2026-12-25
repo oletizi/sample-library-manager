@@ -9,6 +9,7 @@ import {ApplyResult, ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {ChangeId, Operation, Plan} from "@/manager/types"
 import {runAndKill} from "./kill-switch"
 import {Contents, createLibraryLab, filesIn, hashes, LibraryLab, listed, stoppingAt} from "./library-lab"
+import {isRoot} from "./locks"
 import {createRandom} from "./random"
 import {hashOf} from "./sample-folder"
 
@@ -60,6 +61,9 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     let kept: ReadonlySet<string> | null = new Set()
     /** Whether the store has lost anything. */
     let hasLost = false
+    /** Folders that are read-only at the moment, and whether any ever was. */
+    let closed: readonly string[] = []
+    let hasClosed = false
 
     const randomPath = (): string => path.posix.join(random.pick(FOLDERS), random.pick(NAMES))
     const files = (): string[] => Object.keys(lab.snapshot())
@@ -108,7 +112,17 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         }
     }
 
+    function setClosed(folders: readonly string[]): void {
+        closed.forEach(dir => fs.chmodSync(dir, 0o755))
+        folders.forEach(dir => fs.chmodSync(dir, 0o555))
+        closed = folders
+        hasClosed = hasClosed || folders.length > 0
+    }
+
     function ownerChanges(): void {
+        if (closed.length > 0) {
+            return
+        }
         const present = files()
         const kind = random.below(12)
         if (kind >= 10) {
@@ -248,7 +262,7 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
                 expect({name, explained: removed.has(name) || waits.has(name)}).toEqual({name, explained: true})
             } else if (hashOf(found[name]) !== hash) {
                 const isSecret = secret.has(found[name])
-                const isOlder = hasLost && waits.has(name)
+                const isOlder = (hasLost || hasClosed) && waits.has(name)
                 expect({name, explained: edited.has(name) || unknown.has(name) || isSecret || isOlder, content: found[name],
                     isOwn: precious.has(found[name]) || isOlder}).toEqual({name, explained: true, content: found[name], isOwn: true})
             }
@@ -257,7 +271,7 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
             // The last copy of a deleted sample stays, and so may an older version whose place is taken.
             const isLastCopy = hasLost && (!kept || kept.has(name) || waits.size > 0)
             const isExplained = edited.has(name) || unknown.has(name) || secret.has(content)
-                || waiting.has(hashOf(content)) || isLastCopy
+                || waiting.has(hashOf(content)) || isLastCopy || (hasClosed && (!kept || kept.has(name)))
             expect({name, explained: isExplained}).toEqual({name, explained: true})
         }
     }
@@ -301,6 +315,21 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         const removedBefore = [...removed]
         removed.clear()
         const recordable = files().map(name => [at(name), inode(at(name))] as const)
+        if (!isRoot && random.chance(0.25)) {
+            setClosed([...new Set(files().map(name => path.dirname(at(name))))]
+                .filter(dir => dir !== lab.folder && random.chance(0.6)))
+        }
+        try {
+            await change(head, removedBefore, recordable)
+        } finally {
+            setClosed([])
+        }
+    }
+    await undoEverything(library, original)
+
+    /** One random operation and the checks after it. */
+    async function change(head: ChangeId, removedBefore: readonly string[],
+        recordable: readonly (readonly [string, number])[]): Promise<void> {
         const result = await applyOne(library, await randomOperation(library))
         if ((await library.status()).head !== head) {
             // Those removed before it are to be back; those removed since may wait for the next change.
@@ -313,7 +342,6 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         checkAlike()
         await check(library)
     }
-    await undoEverything(library, original)
 }
 
 const [first, count] = (process.env.SESSION_SEEDS ?? '1:2').split(':').map(Number)
