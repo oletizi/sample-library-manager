@@ -15,3 +15,19 @@ export {
   Sample,
   SampleMeta
 }
+
+export {ManagerError} from "@/manager/errors"
+export {createCommandRunner} from "@/manager/process"
+export {DEFAULT_SETTLE_MS, initLibrary, openLibrary} from "@/manager/sample-library"
+export type {ErrorCode} from "@/manager/errors"
+export type {FolderScan} from "@/manager/folder-scanner"
+export type {FolderEntry} from "@/manager/folder-state"
+export type {InitOptions} from "@/manager/library-init"
+export type {CommandRunner, RunOptions} from "@/manager/process"
+export type {
+  ApplyResult, ApplyStep, LibraryDeps, LibraryStatus, LogFilter, SampleLibrary
+} from "@/manager/sample-library"
+export type {
+  Change, ChangeId, ChangeKind, ChangeMeta, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,
+  SampleId, SampleRecord, Seen, Skip
+} from "@/manager/types"

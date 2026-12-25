@@ -2,7 +2,7 @@ import {randomBytes} from "node:crypto"
 import {mkdir, mkdtemp, readdir, rm, statfs, writeFile} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {flushFile, mapLimited, moveWithoutReplacing, thenCleanUp} from "@/manager/files"
+import {errorCode, flushFile, mapLimited, moveWithoutReplacing, thenCleanUp} from "@/manager/files"
 import {CommandRunner} from "@/manager/process"
 
 export interface FileCloner {
@@ -87,6 +87,20 @@ function toBatches(pairs: readonly Pair[]): readonly Batch[] {
  */
 async function unlock(runner: CommandRunner, folder: string): Promise<void> {
     await runner.run('/usr/bin/chflags', ['-R', 'nouchg,nouappnd', folder])
+}
+
+/** Removes a folder that holds only copies made here, which an interruption may have left locked. */
+export async function removeCopies(runner: CommandRunner, folder: string): Promise<void> {
+    const remove = (): Promise<void> => rm(folder, {recursive: true, force: true})
+    try {
+        await remove()
+    } catch (e) {
+        if (process.platform !== 'darwin' || errorCode(e) !== 'EPERM') {
+            throw e
+        }
+        await unlock(runner, folder)
+        await remove()
+    }
 }
 
 export function createCloner(runner: CommandRunner, sharesBlocks: boolean): FileCloner {

@@ -25,7 +25,12 @@ export type Operation =
   | { kind: 'redo'; change: ChangeId; path?: LibraryPath }
 
 export interface Skip { readonly path: LibraryPath; readonly reason: 'changed-since' | 'path-taken' | 'still-changing' }
-export interface Ingest { readonly source: string; readonly record: Omit<SampleRecord, 'content'> }
+/** How a file looked when it was planned; if it looks different when the plan is applied, it is refused. */
+export interface Seen { readonly size: number; readonly mtimeMs: number }
+export interface Ingest {
+  readonly source: string; readonly record: Omit<SampleRecord, 'content'>
+  readonly seen?: Seen                         // plan() always fills it; apply() refuses an ingest without
+}
 export interface Plan {
   readonly operation: Operation; readonly expectedHead: ChangeId; readonly meta: ChangeMeta
   readonly deltas: readonly RecordDelta[]      // changes whose content is already stored

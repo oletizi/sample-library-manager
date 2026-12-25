@@ -1,4 +1,5 @@
-import {mkdir, readFile} from "node:fs/promises"
+import {Stats} from "node:fs"
+import {lstat, mkdir, readFile, realpath, stat} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, replaceFile} from "@/manager/files"
@@ -17,16 +18,9 @@ export interface Layout {
     readonly machine: string
 }
 
-/** Where everything for a sample folder lives. */
-export function layoutFor(folder: string): Layout {
-    if (!path.isAbsolute(folder) || path.resolve(folder) === path.parse(folder).root) {
-        throw new ManagerError('BAD_PATH',
-            `The sample folder must be an absolute path below the root, not ${JSON.stringify(folder)}`, [folder])
-    }
-    const resolved = path.resolve(folder)
-    const data = `${resolved}.library-data`
+/** Where everything is within a data folder, also one that is still being made. */
+export function dataLayout(data: string): Omit<Layout, 'folder'> {
     return {
-        folder: resolved,
         data,
         journal: path.join(data, 'journal'),
         store: path.join(data, 'store'),
@@ -35,6 +29,62 @@ export function layoutFor(folder: string): Layout {
         state: path.join(data, 'folder-state'),
         lock: path.join(data, 'lock'),
         machine: path.join(data, 'machine.json'),
+    }
+}
+
+/** Where everything for a sample folder lives. */
+export function layoutFor(folder: string): Layout {
+    if (!path.isAbsolute(folder) || path.resolve(folder) === path.parse(folder).root) {
+        throw new ManagerError('BAD_PATH',
+            `The sample folder must be an absolute path below the root, not ${JSON.stringify(folder)}`, [folder])
+    }
+    const resolved = path.resolve(folder)
+    return {folder: resolved, ...dataLayout(`${resolved}.library-data`)}
+}
+
+function noFolder(folder: string): ManagerError {
+    return new ManagerError('FOLDER_UNAVAILABLE',
+        `There is no sample folder at ${folder}. If it is on another disk, connect that first`, [folder])
+}
+
+export function onOtherDisk(folder: string, data: string): ManagerError {
+    return new ManagerError('FOLDER_UNAVAILABLE', `${folder} and ${data} are on different disks. Files are moved `
+        + 'between them by renaming, so both must be on one', [folder, data])
+}
+
+/** Null if there is nothing, or only a link that leads nowhere. */
+export async function statsIfAny(look: (file: string) => Promise<Stats>, file: string): Promise<Stats | null> {
+    try {
+        return await look(file)
+    } catch (e) {
+        if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(errorCode(e) ?? '')) {
+            return null
+        }
+        throw e
+    }
+}
+
+/** The layout for an existing folder, by its real path even if it was given as a link. */
+export async function findFolder(folder: string): Promise<Layout> {
+    if (!(await statsIfAny(stat, folder))?.isDirectory()) {
+        throw noFolder(folder)
+    }
+    return layoutFor(await realpath(folder))
+}
+
+/** Refuses if the sample folder or its data cannot be used now. Writes nothing. */
+export async function requireLibrary({folder, data}: Layout): Promise<void> {
+    // Not through a link: the data belongs to the folder that was here.
+    const found = await statsIfAny(lstat, folder)
+    if (!found?.isDirectory()) {
+        throw noFolder(folder)
+    }
+    const beside = await statsIfAny(stat, data)
+    if (!beside?.isDirectory()) {
+        throw new ManagerError('NO_LIBRARY', `${folder} is not a library yet: there is no ${data}`, [folder])
+    }
+    if (beside.dev !== found.dev) {
+        throw onOtherDisk(folder, data)
     }
 }
 

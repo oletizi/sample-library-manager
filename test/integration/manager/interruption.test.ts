@@ -1,0 +1,124 @@
+/** Every kind of operation, stopped at each step and then finished by a library opened anew. */
+import fs from "node:fs"
+import path from "node:path"
+import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
+import {Operation} from "@/manager/types"
+import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, stoppingAt} from "./library-lab"
+
+let lab: LibraryLab
+beforeEach(() => lab = createLibraryLab())
+afterEach(() => lab.cleanUp())
+
+const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
+const MOVED = {'Kit/kick.wav': 'kick', 'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
+
+interface Case {
+    /** Brings the library to where the operation starts, and gives the operation. */
+    readonly prepare: (library: SampleLibrary) => Promise<Operation>
+    readonly after: Contents
+}
+
+const move: Operation = {kind: 'move', from: 'Drums', to: 'Kit'}
+
+const CASES: Record<string, Case> = {
+    add: {
+        prepare: async () => {
+            lab.writeOutside('Hats/closed.wav', 'closed')
+            lab.writeOutside('Hats/Open/open.wav', 'open')
+            return {kind: 'add', sources: [path.join(lab.root, 'outside/Hats')], into: 'Drums'}
+        },
+        after: {...FILES, 'Drums/Hats/closed.wav': 'closed', 'Drums/Hats/Open/open.wav': 'open'},
+    },
+    move: {prepare: async () => move, after: MOVED},
+    delete: {prepare: async () => ({kind: 'delete', path: 'Drums'}), after: {'Bass/sub.wav': 'sub'}},
+    record: {
+        prepare: async () => {
+            lab.write('Drums/kick.wav', 'kick 2')
+            lab.write('Loops/new.wav', 'new')
+            return {kind: 'record'}
+        },
+        after: {...FILES, 'Drums/kick.wav': 'kick 2', 'Loops/new.wav': 'new'},
+    },
+    'record an edited copy': {
+        prepare: async library => {
+            lab.write('Drums/kick.wav', 'kick 2')
+            const {change} = await carryOut(library, {kind: 'record'})
+            lab.write('Drums/kick.wav', 'mine')
+            await carryOut(library, {kind: 'undo', change})
+            return {kind: 'record'}
+        },
+        after: {...FILES, 'Drums/kick (edited copy).wav': 'mine'},
+    },
+    undo: {
+        prepare: async library => ({kind: 'undo', change: (await carryOut(library, move)).change}),
+        after: FILES,
+    },
+    redo: {
+        prepare: async library => {
+            const {change} = await carryOut(library, move)
+            await carryOut(library, {kind: 'undo', change})
+            return {kind: 'redo', change}
+        },
+        after: MOVED,
+    },
+}
+
+const STEPS: readonly ApplyStep[] = ['stored', 'committed', 'projected', 'state-saved']
+
+describe.each(Object.keys(CASES))('%s', name => {
+    test.each(STEPS)('stopped at %s, reopening finishes or forgets the change', async step => {
+        const {prepare, after} = CASES[name]
+        const library = await lab.init(FILES)
+        const operation = await prepare(library)
+        const before = lab.snapshot()
+        const {head} = await library.status()
+        const samples = await listed(library)
+
+        const stopping = await lab.open(stoppingAt(step))
+        await expect(carryOut(stopping, operation)).rejects.toThrow('stop')
+
+        const again = await lab.open()
+        const {head: headAfter, pending} = await again.status()
+        expect(headAfter === head).toBe(step === 'stored')
+        expect(pending).toBe(step === 'committed' || step === 'projected')
+        const finished = await again.finishPending()
+        expect(finished?.change).toBe(pending ? headAfter : undefined)
+
+        expect(lab.snapshot()).toEqual(step === 'stored' ? before : after)
+        expect(await listed(again)).toEqual(step === 'stored' ? samples : hashes(after))
+        const status = await again.status()
+        expect(status.pending).toBe(false)
+        if (step !== 'stored') {
+            expect(status.scan).toEqual({missing: [], edited: [], unknown: [], unsupported: []})
+            expect(finished?.kept ?? []).toEqual([])
+        }
+        expect(await again.finishPending()).toBeNull()
+
+        // Forgotten or finished, the library goes on working.
+        if (step === 'stored') {
+            await carryOut(again, operation)
+            expect(lab.snapshot()).toEqual(after)
+        }
+    })
+})
+
+test('the next plan finishes a pending change first', async () => {
+    await lab.init(FILES)
+    await expect(carryOut(await lab.open(stoppingAt('committed')), move)).rejects.toThrow('stop')
+    expect(lab.snapshot()).toEqual(FILES)
+    const library = await lab.open()
+    const plan = await library.plan({kind: 'delete', path: 'Kit/kick.wav'})
+    expect(lab.snapshot()).toEqual(MOVED)
+    await library.apply(plan)
+    expect(lab.snapshot()).toEqual({'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub'})
+})
+
+test('an edit made while a change is pending stays', async () => {
+    await lab.init(FILES)
+    await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums'})).rejects.toThrow('stop')
+    lab.write('Drums/kick.wav', 'mine')
+    const finished = await (await lab.open()).finishPending()
+    expect(finished).toMatchObject({affected: 2, kept: ['Drums/kick.wav']})
+    expect(lab.snapshot()).toEqual({'Drums/kick.wav': 'mine', 'Bass/sub.wav': 'sub'})
+    expect(fs.existsSync(path.join(lab.data, 'folder-state'))).toBe(true)
+})

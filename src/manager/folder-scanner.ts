@@ -193,7 +193,12 @@ export function hashDiskFiles(folder: string, files: readonly DiskFile[]): Promi
 /** Compares the folder with the state. Only files whose size or time changed are read, unless `rehashAll`. */
 export async function scanFolder(
     folder: string, state: FolderState, options: {rehashAll?: boolean} = {}): Promise<FolderScan> {
-    const listing = await listFolder(folder)
+    return scanListing(folder, await listFolder(folder), state, options)
+}
+
+/** scanFolder for a folder that has been listed already. */
+export async function scanListing(folder: string, listing: FolderListing, state: FolderState,
+    options: {rehashAll?: boolean} = {}): Promise<FolderScan> {
     const located = locate(listing.files, state.entries.keys())
     const missing: LibraryPath[] = []
     const doubtful: {path: LibraryPath; base: FolderEntry; file: DiskFile}[] = []

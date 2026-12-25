@@ -1,0 +1,157 @@
+import {Stats} from "node:fs"
+import {lstat, realpath} from "node:fs/promises"
+import path from "node:path"
+import {ManagerError} from "@/manager/errors"
+import {mapLimited} from "@/manager/files"
+import {DiskFile, FolderListing, FolderScan, listFolder, locate, scanListing} from "@/manager/folder-scanner"
+import {FolderState} from "@/manager/folder-state"
+import {Layout, statsIfAny} from "@/manager/layout"
+import {isRecordablePath} from "@/manager/record"
+import {Ingest, LibraryPath, Plan, Seen} from "@/manager/types"
+
+const FILES_AT_ONCE = 8
+
+/** A file outside the library that is to be added. */
+export interface NewFile {
+    /** Its absolute path. */
+    readonly source: string
+    /** Its path below the folder it is added to. */
+    readonly relative: string
+    readonly seen: Seen
+}
+
+function quoted(names: readonly string[]): string {
+    return names.map(name => JSON.stringify(name)).join(', ')
+}
+
+/** Each folder a real path lies in, and the path itself, by its identity on disk: names can be spelled in several ways. */
+async function lineage(file: string): Promise<Set<string>> {
+    const found = new Set<string>()
+    for (let name = file; ; name = path.dirname(name)) {
+        const {dev, ino} = await lstat(name)
+        found.add(`${dev}:${ino}`)
+        if (path.dirname(name) === name) {
+            return found
+        }
+    }
+}
+
+/** Refuses sources that lie in the library or its data, or that hold them. */
+async function requireOutside(sources: readonly string[], {folder, data}: Layout): Promise<void> {
+    const identity = ({dev, ino}: Stats): string => `${dev}:${ino}`
+    const own = [folder, await realpath(data)]
+    const ours = new Set(await Promise.all(own.map(async name => identity(await lstat(name)))))
+    const around = new Set((await Promise.all(own.map(lineage))).flatMap(names => [...names]))
+    const overlapping: string[] = []
+    for (const source of sources) {
+        const above = await lineage(source)
+        if (around.has(identity(await lstat(source))) || [...above].some(name => ours.has(name))) {
+            overlapping.push(source)
+        }
+    }
+    if (overlapping.length > 0) {
+        throw new ManagerError('BAD_PATH', 'Only files outside the library can be added; use record for those in its '
+            + `folder: ${quoted(overlapping)}`, overlapping)
+    }
+}
+
+/** Finds the files of an `add`. A folder is added under its own name. Links are never followed. */
+export async function findNewFiles(sources: readonly string[], layout: Layout): Promise<readonly NewFile[]> {
+    const given = sources.map(source => path.resolve(source))
+    const stats = await mapLimited(given, FILES_AT_ONCE, source => statsIfAny(lstat, source))
+    const missing = sources.filter((_, index) => stats[index] === null)
+    if (missing.length > 0) {
+        throw new ManagerError('NOT_FOUND', `There is nothing at ${quoted(missing)}`, missing)
+    }
+
+    const unsupported = given.filter((source, index) => !stats[index]?.isFile() && !stats[index]?.isDirectory())
+    const usable = given.filter(source => !unsupported.includes(source))
+    // A link above a source is fine. The real name also has the letter case that is on the disk.
+    const real = await mapLimited(usable, FILES_AT_ONCE, source => realpath(source))
+    await requireOutside(real, layout)
+
+    const files: NewFile[] = []
+    for (const source of real) {
+        const name = path.basename(source)
+        const found = await lstat(source)
+        if (found.isFile() && name === '.DS_Store') {
+            continue
+        }
+        if (!isRecordablePath(name.normalize('NFC'))) {
+            unsupported.push(source)
+        } else if (found.isFile()) {
+            files.push({source, relative: name, seen: {size: found.size, mtimeMs: found.mtimeMs}})
+        } else {
+            const listing = await listFolder(source)
+            listing.unsupported.forEach(child => unsupported.push(path.join(source, child)))
+            listing.files.forEach(({name: child, path: relative, size, mtimeMs}) =>
+                files.push({source: path.join(source, child), relative: `${name}/${relative}`, seen: {size, mtimeMs}}))
+        }
+    }
+    if (unsupported.length > 0) {
+        throw new ManagerError('UNSUPPORTED_FILE',
+            `Links, special files and names that cannot be stored cannot be added: ${quoted(unsupported)}`, unsupported)
+    }
+    return files
+}
+
+/** The sample folder as a `record` needs to know it. */
+export interface FolderView {
+    readonly scan: FolderScan
+    /** The file on disk for a path of the scan's edited and unknown files. */
+    readonly fileAt: (path: LibraryPath) => DiskFile
+    /** Paths of files changed so recently that something may still be writing them. */
+    readonly settling: ReadonlySet<LibraryPath>
+}
+
+/** Paths that name the same file in a scan and in the listing it was made from. */
+function filesByPath(listing: FolderListing, state: FolderState): Map<LibraryPath, DiskFile> {
+    return new Map([...listing.files.map(file => [file.path, file] as const), ...locate(listing.files, state.entries.keys())])
+}
+
+export async function viewFolder(folder: string, state: FolderState, now: Date, settleMs: number): Promise<FolderView> {
+    const listing = await listFolder(folder)
+    const scan = await scanListing(folder, listing, state)
+    const files = filesByPath(listing, state)
+    const fileAt = (name: LibraryPath): DiskFile => {
+        const file = files.get(name)
+        if (!file) {
+            throw new ManagerError('NOT_FOUND', `There is no file at ${JSON.stringify(name)}`, [name])
+        }
+        return file
+    }
+    const isSettling = (name: LibraryPath): boolean => {
+        const age = now.getTime() - fileAt(name).mtimeMs
+        // A little ahead can be a clock that differs; further ahead is only an odd date.
+        return age < settleMs && age >= -settleMs
+    }
+    const settling = new Set([...scan.edited.map(edit => edit.path), ...scan.unknown].filter(isSettling))
+    return {scan, fileAt, settling}
+}
+
+/** Notes in the plan how each source looked, for apply to compare. */
+export function withSeen(plan: Plan, seenAt: ReadonlyMap<string, Seen>): Plan {
+    return {
+        ...plan, ingests: plan.ingests.map((ingest): Ingest => {
+            const seen = seenAt.get(ingest.source)
+            if (!seen) {
+                throw new ManagerError('NOT_FOUND', `Nothing is known about the source ${ingest.source}`, [ingest.source])
+            }
+            return {...ingest, seen: {size: seen.size, mtimeMs: seen.mtimeMs}}
+        }),
+    }
+}
+
+/** Refuses if a source is not as it was planned. */
+export async function requireUnchanged(ingests: readonly Ingest[]): Promise<void> {
+    const same = await mapLimited(ingests, FILES_AT_ONCE, async ({source, seen}) => {
+        const found = await statsIfAny(lstat, source)
+        return seen !== undefined && found !== null && found.isFile()
+            && found.size === seen.size && found.mtimeMs === seen.mtimeMs
+    })
+    const changed = ingests.filter((_, index) => !same[index]).map(({source}) => source)
+    if (changed.length > 0) {
+        throw new ManagerError('STALE_PLAN',
+            `These files have changed since the plan was made; plan again: ${quoted(changed)}`, changed)
+    }
+}
