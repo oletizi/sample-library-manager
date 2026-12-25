@@ -48,7 +48,7 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     const precious = new Set<string>()
     /** Contents the owner wrote without changing size or time: only reading the file shows it, wherever it moves. */
     const secret = new Set<string>()
-    /** Files the owner removed since the folder last followed the journal. */
+    /** Files the owner removed that have not been put back. */
     const removed = new Set<string>()
     /** What the last change reported as kept; null if it was stopped too late to report it. */
     let kept: ReadonlySet<string> | null = new Set()
@@ -277,7 +277,8 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         }
         await check(library)
         if (hasFollowed) {
-            removed.clear()
+            // Those removed after the folder had followed are put back by the next change.
+            [...removed].filter(name => lab.has(name)).forEach(name => removed.delete(name))
         }
     }
     await undoEverything(library, original)
