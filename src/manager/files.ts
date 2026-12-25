@@ -58,6 +58,18 @@ export function flushFolder(folder: string): Promise<void> {
     return flush(folder)
 }
 
+/** Runs the work and then, however it ended, the cleanup. The first error is the one thrown. */
+export async function thenCleanUp(work: () => Promise<void>, cleanUp: () => Promise<void>): Promise<void> {
+    try {
+        await work()
+    } catch (e) {
+        // Only the first error is reported: a failing cleanup must not hide what went wrong.
+        await cleanUp().catch(() => undefined)
+        throw e
+    }
+    await cleanUp()
+}
+
 /**
  * Works through the items, at most `limit` at a time, and returns the results in order. After a failure no
  * further item is started, and the first error is thrown only when the started ones have ended, so that

@@ -2,7 +2,7 @@ import {randomBytes} from "node:crypto"
 import {mkdir, mkdtemp, readdir, rm, statfs, writeFile} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {flushFile, mapLimited, moveWithoutReplacing} from "@/manager/files"
+import {flushFile, mapLimited, moveWithoutReplacing, thenCleanUp} from "@/manager/files"
 import {CommandRunner} from "@/manager/process"
 
 export interface FileCloner {
@@ -123,17 +123,15 @@ export function createCloner(runner: CommandRunner, sharesBlocks: boolean): File
         await mkdir(stagingDir, {recursive: true})
         const work = await mkdtemp(path.join(path.resolve(stagingDir), 'clone-'))
         const madeFolders = new Set<string>()
-        try {
-            const numbered = toBatches(pairs).map((batch, number) => ({batch, folder: path.join(work, `${number}`)}))
-            await mapLimited(numbered, BATCHES_AT_ONCE,
-                ({batch, folder}) => copyBatch(batch, folder, madeFolders))
-        } finally {
-            if (copiesLocks) {
-                // A cp that failed part of the way may have left locked copies.
-                await unlock(runner, work)
-            }
-            await rm(work, {recursive: true, force: true})
-        }
+        const numbered = toBatches(pairs).map((batch, number) => ({batch, folder: path.join(work, `${number}`)}))
+        const remove = () => rm(work, {recursive: true, force: true})
+        await thenCleanUp(
+            async () => {
+                await mapLimited(numbered, BATCHES_AT_ONCE,
+                    ({batch, folder}) => copyBatch(batch, folder, madeFolders))
+            },
+            // A cp that failed part of the way may have left locked copies.
+            copiesLocks ? () => thenCleanUp(() => unlock(runner, work), remove) : remove)
     }
 
     return {sharesBlocks, clone}

@@ -5,7 +5,7 @@ import path from "node:path"
 import {BlobStore, createBlobStore, hashFile} from "@/manager/blob-store"
 import {createCloner, FileCloner, probeBlockSharing} from "@/manager/file-cloner"
 import {moveWithoutReplacing} from "@/manager/files"
-import {createCommandRunner} from "@/manager/process"
+import {CommandRunner, createCommandRunner} from "@/manager/process"
 
 const runner = createCommandRunner()
 const macOnly = process.platform === 'darwin' ? test : test.skip
@@ -140,6 +140,21 @@ describe.each(cloners)('with %s', (_, sharesBlocks) => {
         expect(await store.verify(hash)).toBe(false)
     })
 
+    test.each([['truncated', 'ab'], ['altered without changing size', 'abd']])(
+        'ingest refuses a stored copy that was %s, and leaves it and the source', async (_, damaged) => {
+            const source = write('a', 'abc')
+            const [{hash}] = await store.ingest([source])
+            fs.chmodSync(store.pathOf(hash), 0o644)
+            fs.writeFileSync(store.pathOf(hash), damaged)
+
+            await expect(store.ingest([source, write('again', 'abc')])).rejects.toMatchObject({
+                code: 'MISSING_CONTENT', message: expect.stringMatching(`${hash}.*damaged`), details: [hash],
+            })
+            expect(fs.readFileSync(store.pathOf(hash), 'utf8')).toBe(damaged)
+            expect(fs.readFileSync(source, 'utf8')).toBe('abc')
+            expect(fs.readdirSync(staging)).toEqual([])
+        })
+
     test('content that was never stored is neither there nor verified', async () => {
         expect(await store.has(sha256('nothing'))).toBe(false)
         expect(await store.verify(sha256('nothing'))).toBe(false)
@@ -228,6 +243,19 @@ describe.each(cloners)('with %s', (_, sharesBlocks) => {
             await runner.run('/usr/bin/chflags', ['nouchg', source])
         }
     })
+})
+
+macOnly('a failing unlock keeps the error of the copy and still empties staging', async () => {
+    const unlockFails: CommandRunner = {
+        run: (command, args, options) => command.endsWith('chflags')
+            ? Promise.reject(new Error('unlock failed'))
+            : runner.run(command, args, options),
+    }
+    const pairs = [write('a', 'abc'), path.join(root, 'not-here')]
+        .map((from, i) => ({from, to: path.join(root, 'out', `${i}`)}))
+    await expect(createCloner(unlockFails, true).clone(pairs, staging))
+        .rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('not-here')})
+    expect(fs.readdirSync(staging)).toEqual([])
 })
 
 async function usedBytes(folder: string): Promise<number> {

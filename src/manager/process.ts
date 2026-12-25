@@ -22,6 +22,14 @@ export interface CommandRunner {
 /** How much of a failed program's output is kept in the error. */
 const FAILED_OUTPUT_LIMIT = 64 * 1024
 
+/** How much of a failed program's arguments is quoted in the message: they can be thousands of paths. */
+const QUOTED_ARGUMENTS_LIMIT = 200
+
+function quoted(args: readonly string[]): string {
+    const all = args.join(' ')
+    return all.length <= QUOTED_ARGUMENTS_LIMIT ? all : `${all.slice(0, QUOTED_ARGUMENTS_LIMIT)}...`
+}
+
 function environment(command: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {...process.env, LC_ALL: 'C'}
     if (path.basename(command) === 'git') {
@@ -109,7 +117,7 @@ async function run(command: string, args: readonly string[], options: RunOptions
     const stderr = Buffer.concat(err).toString()
     const stdout = Buffer.concat(out).subarray(-FAILED_OUTPUT_LIMIT).toString()
     const reason = status === 0 ? 'stopped before taking all its input' : `failed (${status ?? child.signalCode})`
-    throw new ManagerError('COMMAND_FAILED', `${command} ${args.join(' ')} ${reason}: ${stderr}`,
+    throw new ManagerError('COMMAND_FAILED', `${command} ${quoted(args)} ${reason}: ${stderr}`,
         stdout === '' ? [stderr] : [stderr, stdout])
 }
 

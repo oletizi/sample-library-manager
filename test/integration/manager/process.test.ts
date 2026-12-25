@@ -28,6 +28,17 @@ describe('command runner', () => {
             .rejects.toMatchObject({code: 'COMMAND_FAILED', details: ['broken']})
     })
 
+    test('a failure quotes only the start of long arguments, and keeps all of standard error', async () => {
+        const args = Array.from({length: 100}, (_, i) => `argument-${i}-${'x'.repeat(1000)}`)
+        const code = 'process.stderr.write("e".repeat(5000)); process.exit(3)'
+        const failure = runner.run(node, [...script(code), ...args])
+        await expect(failure).rejects.toMatchObject({code: 'COMMAND_FAILED', details: ['e'.repeat(5000)]})
+        const message = await failure.catch((e: unknown) => e instanceof Error ? e.message : String(e))
+        expect(message).toContain(`${node} -e`)
+        expect(message).not.toContain('argument-1-')
+        expect(String(message).length).toBeLessThan(node.length + 5000 + 300)
+    })
+
     test.each([0, 1])('a child that exits %i without reading its input is COMMAND_FAILED', async status => {
         await expect(runner.run(node, script(`process.stderr.write("gone"); process.exit(${status})`),
             {input: megabytes(32)}))

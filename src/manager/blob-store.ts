@@ -65,10 +65,21 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return await has(hash) && (await hashFile(pathOf(hash))).hash === hash
     }
 
-    /** Gives a staged copy its final name, unless that content is there already. */
+    /** Throws if what is stored under this hash is not that content. */
+    async function checkStored(hash: ContentHash): Promise<void> {
+        if ((await hashFile(pathOf(hash))).hash !== hash) {
+            throw new ManagerError('MISSING_CONTENT',
+                `The stored copy of ${hash} is damaged: ${pathOf(hash)} no longer matches its name`, [hash])
+        }
+    }
+
+    /**
+     * Gives a staged copy its final name. If that name is taken, the file there is checked and the staged
+     * copy is left to be dropped; a damaged one is neither replaced nor repaired.
+     */
     async function place(staged: string, hash: ContentHash): Promise<void> {
         if (await has(hash)) {
-            return
+            return checkStored(hash)
         }
         const final = pathOf(hash)
         await chmod(staged, 0o444)
@@ -78,10 +89,11 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         try {
             await moveWithoutReplacing(staged, final)
         } catch (e) {
-            // The same content was placed meanwhile.
             if (!(e instanceof ManagerError && e.code === 'PATH_TAKEN')) {
                 throw e
             }
+            // Another call placed this name meanwhile.
+            await checkStored(hash)
         }
     }
 
@@ -104,10 +116,14 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         try {
             const pairs = sources.map((from, index) => ({from, to: path.join(work, 'copies', `${index}`)}))
             await cloner.clone(pairs, path.join(work, 'cloning'))
+            // So that each content is placed or checked once, however many sources hold it.
+            const placed = new Map<ContentHash, Promise<void>>()
             // The copy is hashed, not the source, which may change at any time.
             const contents = await mapLimited(pairs, FILES_AT_ONCE, async ({to}) => {
                 const content = await hashFile(to)
-                await place(to, content.hash)
+                const placing = placed.get(content.hash) ?? place(to, content.hash)
+                placed.set(content.hash, placing)
+                await placing
                 return content
             })
             await flushNames(contents)
