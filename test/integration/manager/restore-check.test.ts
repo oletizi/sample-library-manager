@@ -161,11 +161,14 @@ describe('restore', () => {
 
 const HEALTHY = {ok: true, missing: [], damaged: [], affected: [], journal: [], edited: []}
 
-/** Makes copies take their own space, as on a disk that cannot share. */
+/** As on a disk that cannot share blocks: macOS then copies in full without saying so, Linux refuses. */
 const fullCopies: CommandRunner = {
-    run: (command, args, options) => runner.run(command, command.endsWith('cp')
-        ? args.filter(arg => arg !== '-c').map(arg => arg === '--reflink=always' ? '--reflink=never' : arg)
-        : args, options),
+    run: (command, args, options) => {
+        if (args.includes('--reflink=always')) {
+            return runner.run('/bin/sh', ['-c', 'echo "cp: failed to clone" >&2; exit 1'])
+        }
+        return runner.run(command, command.endsWith('cp') ? args.filter(arg => arg !== '-c') : args, options)
+    },
 }
 
 function setRecordedSharing(sharesBlocks: boolean): void {
