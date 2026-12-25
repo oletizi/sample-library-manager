@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-24-distributed-sample-sync-design.md`, sections "The journal", "Conflicts" and "Tests that must pass".
 
-**Reference model:** `docs/superpowers/plans/2026-12-25-merge-model.mjs`, a throwaway simulation of the rules below. Run it with `node <file> <first seed> <count>`.
+**Reference model:** `docs/superpowers/plans/2026-12-25-merge-model.mjs`, a throwaway simulation of the rules below. Run it with `node <file> <first seed> <count>`. `2026-12-25-merge-model-git.mjs` beside it puts the same histories into real git repositories and works out each merge again from what Task 5 reads.
 
 ## Phase 2 is four plans
 
@@ -61,11 +61,18 @@ No real library is converted until all the parts that the owner's machines need 
 3. Every other content is a copy beside it: ID derived from the sample's ID and the hash, name `kick (conflict 1a2b3c4d).wav` with the first 8 digits of the hash. If a real sample already has that ID and is live with that content, it is that copy. If a real sample has the ID but not so, derive again from the derived ID.
 4. If several want one path (compared by `pathKey`), real samples come before copies, then the lowest ID keeps the name. One with the same content as the keeper is shown as deleted, with a pointer to the keeper. Any other is renamed with the first 8 digits of its own ID.
 5. A file whose path others need as a folder is renamed the same way.
-6. If such a name is wanted or used already, the full ID is used, then the full ID with `-1`, `-2` and so on.
+6. If such a name is wanted or used already, or needed as a folder (all compared by `pathKey`), the full ID is used, then the full ID with `-1`, `-2` and so on.
 
 **Merging a field.** If one side has not written it since the histories parted, take the other side's set. Otherwise keep each write that both have, or that the other side's history does not contain.
 
-**An ordinary change** is given as the records the owner is to see. Write what differs. Then work out what is shown; wherever that differs from what the owner was shown before, write the value they were shown; repeat until nothing differs. A field that ends as it began counts as not written.
+**Which change made a write.** Merges write nothing, so every write was made by an ordinary change, which has one parent. A field with several writes has their change IDs in the entry. A lone write has none, and needs none:
+
+- If its side has not written the field since the histories parted, the other side's set is taken whole.
+- If it has, the lone write is the newest change on that side that wrote the field. A lone write has replaced every other write of the field in its history, so all of those are its ancestors, and `--topo-order` lists it before them.
+
+Where a field has several writes there is no single newest one, and `newest` is not used for it, except to tell that the side has written the field.
+
+**An ordinary change** is given as the records the owner is to see. Write what differs. Then work out what is shown; wherever that differs from what the owner was shown before, write the value they were shown; repeat until nothing differs. Every round writes a field that no earlier round wrote, so this ends. A field that ends as it began counts as not written.
 
 ## File Structure
 
@@ -110,6 +117,8 @@ export interface Shown {
 export interface ShownDelta {
   readonly records: readonly SampleRecord[]
   readonly conflicts: ReadonlyMap<SampleId, ConflictEntry | null>
+  /** Copies that a merge no longer shows, because a later edit replaced their content. Their records are removed. */
+  readonly dropped?: readonly SampleId[]
 }
 ```
 
@@ -129,7 +138,8 @@ export interface ShownDelta {
   - `serializeConflict(entry: ConflictEntry): string`, `parseConflict(id: SampleId, text: string): ConflictEntry`, `conflictFile(id: SampleId): string` (`conflicts/aa/bb/<id>`)
   - `ChangeKind` gains `'merge' | 'resolve'`; `Change` gains `readonly parents: readonly ChangeId[]`
   - `Journal.conflicts(at?: ChangeId): Promise<ReadonlyMap<SampleId, ConflictEntry>>`
-  - `Journal.commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta, mergedWith?: ChangeId): Promise<ChangeId>`; with `mergedWith` the commit has two parents, `expectedHead` first
+  - `Journal.commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta, mergedWith?: ChangeId): Promise<ChangeId>`; with `mergedWith` the commit has two parents, `expectedHead` first. `dropped` is allowed only in a merge
+  - `Journal.deltas(change)` compares with the first parent. `RecordDelta.after` becomes `SampleRecord | null`; null, which only a merge can give, is a dropped copy
 
 - [ ] **Step 1: Move `git-journal.ts` into `src/manager/journal/` as the four files above, with no change in behaviour.** Run `npm test`. Expected: all pass. Commit `refactor: split the journal by concern`.
 
@@ -174,7 +184,9 @@ it('records a merge with both parents, ours first', async () => {
   expect(newest).toMatchObject({id: merge, kind: 'merge', parents: [ours, theirs]})
   expect((await journal.deltas(merge)).map(d => d.after)).toEqual([B])   // against ours
 })
-it('refuses a journal of format 1 and says why', async () => {
+it('removes the record of a copy that a merge drops, and gives it as a delta with no after')
+it('refuses to drop a record in an ordinary change')               // BAD_RECORD, nothing committed
+it('refuses a journal of format 1, says why, and alters no file in it or in the sample folder', async () => {
   await expect(openJournal(runner, formatOneJournal, MACHINE, now)).rejects.toMatchObject({
     code: 'BAD_RECORD', message: expect.stringContaining('made by an earlier version')})
 })
@@ -197,7 +209,7 @@ it('refuses a journal of format 1 and says why', async () => {
   - `readWrites(shown: Shown): Map<SampleId, SampleWrites>`; copies that exist only in the conflict are left out
   - `show(samples: ReadonlyMap<SampleId, SampleWrites>): Shown`
   - `copyId(source: SampleId, hash: ContentHash): SampleId`: the first 32 hex digits of SHA-256 over `<source>\n<hash>`, laid out as a UUID
-  - `conflictName(path: LibraryPath, tag: string): LibraryPath`: before the last extension; the stem is shortened by whole characters until the name is at most 255 bytes in NFD UTF-8
+  - `conflictName(path: LibraryPath, tag: string): LibraryPath`: before the last extension; the stem is shortened by whole characters until the name is at most 255 bytes in NFD UTF-8; the tag is never shortened. An extension of more than 16 bytes counts as part of the stem, so there is always room
 
 An entry is written for a sample exactly when a field has more than one write, or its only write is not what the record shows, or it is a copy, or it has `sameAs`. Only those fields are listed.
 
@@ -218,7 +230,9 @@ it('renames a file where others need a folder, never the folder')
 it('uses the full ID when the short name is taken')
 it('does not make a copy that is already a real, live sample')
 it('derives another ID when the real sample of that ID was deleted or edited')
-it('shortens a 255-byte name, by whole characters, to one that fits')
+it('shortens a 255-byte name, by whole characters, to one that fits')  // also with no extension, and with one of 250 bytes
+it('takes a name that differs from a wanted one only in case or accents as taken') // short, full-ID and numbered names
+it('drops a copy when a later edit has replaced its content')
 it('gives equal results for any order of the map and of the writes')
 it('reads back exactly the writes it was given: readWrites(show(x)) equals x', () => { /* 2,000 random libraries */ })
 ```
@@ -253,15 +267,16 @@ it('makes the copy a sample of its own when the copy is moved, edited or deleted
 it('leaves a renamed sample its name when the holder of the contested name is deleted')
 it('leaves an identical sample deleted when the one shown for it is edited, moved or deleted')
 it('does not touch conflicts elsewhere in the library')          // the delta holds no other ID
+it('settles 200 samples that wanted one name when its holder is deleted')
 it('returns the wanted records unchanged, and no entries, when there are no conflicts')
 it('settleAsShown changes no shown record and leaves none of these conflicts')
 it('reads back what was written: writtenFields equals the fields the change meant to write') // random, 2,000 runs
 ```
 
-Every test also asserts the main property with a shared helper: after the change, the shown records equal the earlier ones with `wanted` put in.
+Every test also asserts the main property with a shared helper: after the change, the shown records equal the earlier ones with `wanted` put in, and every field that `writtenFields` does not name keeps exactly its earlier writes.
 
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement** after `change` and `detect` in the reference model, including the rule that a field that ends as it began was not written. With no conflicts before the change, return at once without working out the whole library. If settling has not ended after 50 rounds, throw `BAD_RECORD` naming a sample that still differs.
+- [ ] **Step 3: Implement** after `change` and `detect` in the reference model, including the rule that a field that ends as it began was not written. With no conflicts before the change, return at once without working out the whole library. Do not limit the number of rounds: many samples can want one name, and each round frees one. If a round writes no field that an earlier one had not, throw `BAD_RECORD` naming a sample that still differs.
 - [ ] **Step 4: Run them.** Expected: PASS. Commit `feat: settle the conflicts that a change touches`.
 
 ---
@@ -298,6 +313,8 @@ it('deletes a folder but keeps the one sample that was edited elsewhere')
 it('does not bring back a settled conflict when a machine that never saw it settled merges')
 it('makes one copy, not two, when two machines settle the same conflict')
 it('gives the same result when merged again')
+it('keeps a settled conflict settled when another machine writes the content it was settled to')
+it('does not bring back the version not chosen (rm and mv) when machines from before the choice merge')
 ```
 
 - [ ] **Step 2: Run them.** Expected: FAIL.
@@ -331,11 +348,14 @@ it('merges two that have both changed; each then reaches the same records and en
 it('merges histories that have crossed: A into B while B into A, then again')
 it('refuses histories that do not begin with the same change')    // BAD_RECORD: not the same library
 it('refuses to move when our head has moved meanwhile')           // STALE_PLAN, nothing changed
+it('refuses a journal whose head does not contain the one received before')  // BAD_RECORD, the ref stays
+it('refuses received records, entries or messages that cannot be read')      // BAD_RECORD, our head stays
+it('reads a conflict that was settled as shown, where the entry changes and the record does not')
 it('reads the writes of samples that came in through an earlier merge')
 ```
 
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Read the changes only one side has with one `git log --raw --no-renames --no-merges --topo-order -z <other>..<head>` and one `cat-file --batch`. Give `git log` no path limit: it would leave out sides of merges. Disable hooks and the owner's settings as for every git call. Received objects are checked with `fetch.fsckObjects=true`.
+- [ ] **Step 3: Implement.** Read the changes only one side has with one `git log --raw --no-renames --no-merges --topo-order -z <other>..<head>` and one `cat-file --batch`. `--no-merges` leaves out only the merges themselves, not what they brought, and they write nothing. When a change altered only one of a sample's two files, record and entry, read the other from that change's tree: without it, some settled conflicts are missed and the merge comes out wrong. Give `git log` no path limit: it would leave out sides of merges. Disable hooks and the owner's settings as for every git call. Received objects are checked with `fetch.fsckObjects=true`.
 - [ ] **Step 4: Run them.** Expected: PASS. Commit `feat: merge the journals of two machines`.
 
 ---
@@ -360,11 +380,13 @@ it('keeps both versions when an edit begun before the merge is recorded after it
 it('undoes a change of the other machine, and refuses to undo a merge with NOTHING_TO_DO')
 it('log by path lists the changes themselves, not the merges that brought them')
 it('finishes a merge that was killed before the folder followed, keeping an unrecorded edit')
+it('does the same when the note of the folder\'s state is lost too')
+it('keeps an unrecorded edit of a copy that the merge drops, as a file that is not in the library')
 it('ignores a note of recorded files unless the one change after it is this machine\'s own')
 ```
 
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.** `applyLocked` passes its records through `settleChange` before it commits. History is no longer one line: work out what is pending from the changes in the head that the applied change does not contain, not from positions in a list.
+- [ ] **Step 3: Implement.** `applyLocked` passes its records through `settleChange` before it commits. History is no longer one line: work out what is pending from the changes in the head that the applied change does not contain, not from positions in a list. Go through every reader of `changes` and `deltas` for this and for deltas with no `after`: `changesSince`, `currentState`, `log` and `show` in `sample-library.ts`, `versionsOf` and `rebuildState`, `undo-planner.ts`, `redo-target.ts`, and the CLI's output.
 - [ ] **Step 4: Add `mergeFrom` to the operations that `interruption.test.ts` stops at every step, and to the random session test,** with two libraries that merge at random. Run 200 further session seeds in parallel parts.
 - [ ] **Step 5: Run the whole suite; commit** `feat: bring the folder up to date after a merge`.
 
@@ -416,8 +438,8 @@ it('undo of a resolve is refused with a reason')
 - Modify: `docs/scale-results.md`, `package.json` (`scale:merge`)
 - Test: `test/scale/scale.test.ts` (300 samples)
 
-- [ ] **Step 1: Write the script.** Two journals from one start with 260,000 records and no audio. One moves a folder of 70%; the other edits 1,000 samples in it, deletes another folder, and moves 1,000 samples elsewhere. Time `receive`, `mergeHistory` and, after it, one ordinary change; print peak memory. Then merge the other way and compare every record and entry.
-- [ ] **Step 2: Run it at 20,000, then 260,000, detached with `nohup`.** Put the measured numbers in `docs/scale-results.md`, with what was not measured. If a merge takes more than 60 seconds, or an ordinary change with conflicts present more than 15, report where the time goes and stop.
+- [ ] **Step 1: Write the script.** Two journals from one start with 260,000 records and no audio. One moves a folder of 70%; the other edits 1,000 samples in it, deletes another folder, and moves 1,000 samples elsewhere. Time `receive`, `mergeHistory` and, after it, one ordinary change; print peak memory, of the program and of git. Then merge the other way and compare every record and entry.
+- [ ] **Step 2: Run it at 20,000, then 260,000, detached with `nohup`.** Put the measured numbers in `docs/scale-results.md`, with what was not measured. If a merge takes more than 60 seconds, an ordinary change with conflicts present more than 15, or the program needs more than 4 GiB (phase 1 needed about 2.4), report where it goes and stop.
 - [ ] **Step 3: Commit** `test: measure merging at 260,000 samples`.
 
 After the last task: the whole suite here and in CI on both systems, and a trial with two scratch copies of a real library, changed differently and merged both ways, with every file compared by content.

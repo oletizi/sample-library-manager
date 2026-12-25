@@ -1,6 +1,7 @@
 // A model of the merge rules in the phase 2 merging plan, checked on random histories. Not product code.
 // Usage: node 2026-12-25-merge-model.mjs <first seed> <count>. BREAK=seen or BREAK=dead shows that it can fail.
 import {createHash} from 'node:crypto'
+import {pathToFileURL} from 'node:url'
 const FIELDS = ['path', 'content', 'state']
 const sha = s => createHash('sha256').update(s).digest('hex')
 const derive = (id, content) => 'c' + sha(id + '|' + content).slice(0, 11)
@@ -64,8 +65,8 @@ export function change(raw, patch, w) {
     for (const f of FIELDS) if (old[f] !== r[f]) write(id, f, r[f])
     if (old.content !== r.content && r.state === 'live') write(id, 'state', 'live')
   }
-  for (let round = 0; ; round++) {
-    if (round > 50) throw new Error('settling does not end')
+  const written = () => [...writes.values()].reduce((n, fields) => n + fields.size, 0)
+  for (let last = -1; ;) {
     const now = view(next); let changed = false
     for (const id of new Set([...now.keys(), ...expected.keys()])) {
       const n = now.get(id), e = expected.get(id)
@@ -76,6 +77,9 @@ export function change(raw, patch, w) {
       for (const f of FIELDS) if (n[f] !== e[f]) write(id, f, e[f])
       if (n.content !== e.content && e.state === 'live') write(id, 'state', 'live')
     }
+    // Every round writes a field that no earlier one did, so this ends.
+    if (changed && written() <= last) throw new Error('settling does not end')
+    last = written()
     if (!changed) {
       // A field that ends as it began was not written.
       const real = detect(stored(raw), stored(next))
@@ -86,7 +90,7 @@ export function change(raw, patch, w) {
 }
 
 // What the journal would hold beside the records, and what can be read back from two versions of it.
-function stored(raw) {
+export function stored(raw) {
   const shown = view(raw), out = new Map()
   for (const [id, s] of shown) {
     const r = raw.get(id), lines = {}
@@ -138,7 +142,9 @@ const CONTENT = ['1111', '2222', '3333', '4444', '5555']
 let LOG = []
 const stats = {runs: 0, changes: 0, merges: 0, contentConflicts: 0, renamed: 0, same: 0, refused: 0, detectMiss: 0}
 
-function run(seed) {
+/** Told of every change and merge: (kind, machine, other machine, result, seen, number of the change). */
+export const watcher = {on: () => undefined}
+export function run(seed) {
   const r = rng(seed), pick = l => l[Math.floor(r() * l.length)], n = 3 + Math.floor(r() * 3)
   let w = 0
   const log = LOG = [], M = Array.from({length: n}, () => ({raw: new Map(), seen: new Set()}))
@@ -146,7 +152,7 @@ function run(seed) {
   const steps = 10 + Math.floor(r() * 40)
   for (let s = 0; s < steps; s++) {
     const i = Math.floor(r() * n), m = M[i]
-    if (r() < 0.35) { const j = Math.floor(r() * n); if (j !== i) { M[i] = merge(m, M[j]); stats.merges++; check(M[i], log, seed) } continue }
+    if (r() < 0.35) { const j = Math.floor(r() * n); if (j !== i) { M[i] = merge(m, M[j]); watcher.on('merge', i, j, M[i]); stats.merges++; check(M[i], log, seed) } continue }
     const v = view(m.raw), live = [...v].filter(([, e]) => e.state === 'live'), patch = new Map(), op = r()
     if (op < 0.35 || !live.length) { const p = pick(PATHS); if (!free(v, p, new Set())) { stats.refused++; continue } patch.set('s' + seed + '-' + (w + 1), {path: p, content: pick(CONTENT), state: 'live'}) }
     else if (op < 0.6) { const [id, e] = pick(live); const c = pick(CONTENT); if (c === e.content) continue; patch.set(id, {path: e.path, content: c, state: 'live'}) }
@@ -162,7 +168,7 @@ function run(seed) {
     const got = detect(old, stored(done.raw))
     const flat = q => JSON.stringify([...q].map(([a, b]) => [a, [...b].sort()]).sort())
     if (flat(got) !== flat(done.writes)) { stats.detectMiss++; throw new Error(`seed ${seed}: writes cannot be read back`) }
-    M[i] = {raw: done.raw, seen: new Set([...m.seen, id])}; stats.changes++
+    M[i] = {raw: done.raw, seen: new Set([...m.seen, id])}; watcher.on('change', i, null, M[i], id); stats.changes++
     check(M[i], log, seed)
   }
   const orders = []
@@ -189,7 +195,9 @@ function check(m, log, seed) {
   for (const k of keys) if (keys.some(o => o.startsWith(k + '/'))) throw new Error(`seed ${seed}: file and folder clash`)
   for (const e of v.values()) { if (e.same) stats.same++; if (e.path.includes('conflict')) stats.renamed++ }
 }
-const [first, count] = process.argv.slice(2).map(Number)
-let bad = 0
-for (let s = first; s < first + count; s++) try { run(s) } catch (e) { if (++bad <= 5) console.log(e.message) }
-console.log(JSON.stringify({bad, ...stats}))
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [first, count] = process.argv.slice(2).map(Number)
+  let bad = 0
+  for (let s = first; s < first + count; s++) try { run(s) } catch (e) { if (++bad <= 5) console.log(e.message) }
+  console.log(JSON.stringify({bad, ...stats}))
+}
