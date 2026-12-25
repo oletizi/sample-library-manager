@@ -11,6 +11,23 @@ export interface FolderEntry {
     readonly mtimeMs: number
 }
 
+/** A modification time no file can have. */
+const NEVER = Number.MIN_SAFE_INTEGER
+
+/**
+ * The entry for a file that is known to hold an unrecorded edit of what the entry describes. The hash and
+ * size stay those of the version the edit started from. The time matches no file, so that every scan reads
+ * the file, even an edit that kept the size and time.
+ */
+export function markEdited(base: FolderEntry): FolderEntry {
+    return {id: base.id, hash: base.hash, size: base.size, mtimeMs: NEVER}
+}
+
+/** Whether the entry comes from markEdited. */
+export function isEdited(entry: FolderEntry): boolean {
+    return entry.mtimeMs === NEVER
+}
+
 /** What the tool last wrote to the sample folder. A file that differs is an unrecorded edit. */
 export interface FolderState {
     readonly applied: ChangeId | null
@@ -22,7 +39,8 @@ interface Header {
     readonly applied: ChangeId | null
 }
 
-interface Line extends FolderEntry {
+/** An entry as it is written down, with its path. */
+export interface StateLine extends FolderEntry {
     readonly path: LibraryPath
 }
 
@@ -39,7 +57,7 @@ function isHeader(value: unknown): value is Header {
         && (value.applied === null || (typeof value.applied === 'string' && COMMIT.test(value.applied)))
 }
 
-function isLine(value: unknown): value is Line {
+export function isStateLine(value: unknown): value is StateLine {
     return typeof value === 'object' && value !== null
         && Object.keys(value).length === 5
         && 'path' in value && typeof value.path === 'string' && isRecordablePath(value.path)
@@ -109,7 +127,7 @@ export async function loadState(file: string): Promise<FolderState | null> {
     }
     for (let index = 1; index < end; index++) {
         const value = parse(file, index + 1, lines[index])
-        if (!isLine(value)) {
+        if (!isStateLine(value)) {
             throw badState(file, index + 1, 'not an entry')
         }
         const {path, id, hash, size, mtimeMs} = value
@@ -132,7 +150,7 @@ function* serialize(file: string, state: FolderState): Generator<string> {
     for (const [path, {id, hash, size, mtimeMs}] of state.entries) {
         const line = {path, id, hash, size, mtimeMs}
         number++
-        if (!isLine(line)) {
+        if (!isStateLine(line)) {
             throw badState(file, number, `the entry for ${JSON.stringify(path)} cannot be recorded`)
         }
         lines.push(JSON.stringify(line))
