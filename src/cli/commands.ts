@@ -1,0 +1,322 @@
+/** The commands of `sample-library`. What they do to a library is all the manager's doing. */
+import {lstat, readFile, stat} from "node:fs/promises"
+import {hostname} from "node:os"
+import path from "node:path"
+import {
+    Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, requireChangeForm,
+    UsageError, wantsJson,
+} from "@/cli/args"
+import {
+    changeLine, checkLines, count, paths, plain, planLines, previewLines, resultLines, showLines, statusLines, toJson,
+} from "@/cli/output"
+import {ManagerError} from "@/manager/errors"
+import {configFile, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
+import {isUnder, pathKey} from "@/manager/paths"
+import {createCommandRunner} from "@/manager/process"
+import {DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
+import {ChangeId, LibraryPath, Operation} from "@/manager/types"
+
+export interface CliIo {
+    readonly out: (line: string) => void
+    readonly err: (line: string) => void
+    /** Null when there is nobody to ask. */
+    readonly confirm: ((question: string) => Promise<boolean>) | null
+    readonly env: NodeJS.ProcessEnv
+    readonly cwd: string
+}
+
+/** What a command ends with: `lines` for people, `value` for --json. */
+interface Outcome {
+    readonly code: number
+    readonly value: unknown
+    readonly lines: readonly string[]
+}
+
+interface Context {
+    readonly args: Arguments
+    readonly io: CliIo
+    readonly deps: LibraryDeps
+    readonly json: boolean
+    /** Prints before the command has ended; nothing with --json. */
+    readonly say: (line: string) => void
+}
+
+function done(value: unknown, lines: readonly string[], code = 0): Outcome {
+    return {code, value, lines}
+}
+
+function defaultDeps(): LibraryDeps {
+    return {runner: createCommandRunner(), now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep: () => undefined}
+}
+
+function configPath({env, cwd}: CliIo): string {
+    return path.resolve(cwd, configFile(env))
+}
+
+async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
+    const file = configPath(io)
+    const config = await loadConfig(file)
+    if (!config) {
+        throw new ManagerError('NO_LIBRARY',
+            `No library is set up (there is no ${file}). Start one with: sample-library init <folder>`)
+    }
+    return openLibrary(config.folder, deps)
+}
+
+async function init(context: Context): Promise<Outcome> {
+    const {args, io, deps} = context
+    const file = configPath(io)
+    const current = await loadConfig(file)
+    if (current && await statsIfAny(lstat, layoutFor(current.folder).data)) {
+        throw new ManagerError('ALREADY_EXISTS', `${current.folder} is the library already, as ${file} says. To make `
+            + 'another one, set SAMPLE_LIBRARY_CONFIG to a different config file', [current.folder])
+    }
+    const folder = path.resolve(io.cwd, args.positionals[0])
+    const options = {machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace}
+    let library: SampleLibrary
+    try {
+        library = await initLibrary(folder, options, deps)
+    } catch (e) {
+        if (e instanceof ManagerError && e.code === 'NO_BLOCK_SHARING') {
+            throw new ManagerError(e.code, `${e.message}: every sample would be stored twice, once in ${folder} and `
+                + 'once in the library data beside it. To go on anyway, add --accept-double-space', e.details)
+        }
+        throw e
+    }
+    // Last, so that the config never names a library that was not made.
+    await saveConfig(file, {version: 1, folder: library.folder})
+    const samples = (await library.list()).length
+    return done({folder: library.folder, config: file, samples},
+        [`The library is ready: ${library.folder}`, `Samples: ${samples}`])
+}
+
+/** Plans, shows the effect, asks if it is a large one, and applies. */
+async function change(context: Context, library: SampleLibrary, operation: Operation): Promise<Outcome> {
+    const {args, io, json, say} = context
+    const plan = await library.plan(operation)
+    const known = new Set((await library.list()).map(record => record.id))
+    const lines = planLines(plan, known, library.folder)
+    const asks = plan.needsConfirmation && !args.yes
+    if (args.dryRun) {
+        return done(plan, [...previewLines(lines, plan.skipped),
+            `Dry run: nothing was changed. Samples that would be affected: ${lines.length}`])
+    }
+    previewLines(lines, asks ? plan.skipped : []).forEach(say)
+    if (asks) {
+        if (json || !io.confirm) {
+            throw new ManagerError('NEEDS_CONFIRMATION', `This affects ${lines.length} samples. Nothing was changed. `
+                + 'Run it again with --yes to go ahead', lines)
+        }
+        if (!await io.confirm(`This affects ${lines.length} samples. Continue?`)) {
+            throw new ManagerError('NEEDS_CONFIRMATION', 'Nothing was changed', lines)
+        }
+    }
+    const result = await library.apply(plan)
+    const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
+    return done(result, resultLines(result), isPartial ? 4 : 0)
+}
+
+function quoted(word: string): string {
+    return /^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
+}
+
+/** `mv` takes the whole new path; a folder as the target is taken for a slip. */
+async function requireNewPath({args}: Context, library: SampleLibrary, from: LibraryPath, to: LibraryPath):
+    Promise<void> {
+    // Only the letter case changes.
+    if (to !== '' && pathKey(from) === pathKey(to)) {
+        return
+    }
+    const isFolder = to === '' || (await statsIfAny(stat, path.join(library.folder, to)))?.isDirectory()
+        || (await library.list(to)).some(record => isUnder(record.path, to) && pathKey(record.path) !== pathKey(to))
+    if (isFolder) {
+        const [typedFrom, typedTo] = args.positionals
+        const meant = path.join(typedTo, path.basename(from))
+        const marker = typedFrom.startsWith('-') || meant.startsWith('-') ? ['--'] : []
+        throw new ManagerError('PATH_TAKEN', `${JSON.stringify(typedTo)} is a folder, and mv takes the whole new path. `
+            + `Did you mean: ${['sample-library mv', ...marker, quoted(typedFrom), quoted(meant)].join(' ')}`, [to])
+    }
+}
+
+async function fullId(library: SampleLibrary, start: string): Promise<ChangeId> {
+    requireChangeForm(start)
+    return matchChange(start, await library.log())
+}
+
+/** A path that has to name something inside the library, not the whole of it. */
+async function inside({io}: Context, library: SampleLibrary, word: string): Promise<LibraryPath> {
+    const found = await libraryPath(word, library.folder, io.cwd)
+    if (found === '') {
+        throw new UsageError(`${JSON.stringify(word)} is the library folder itself; name something inside it`)
+    }
+    return found
+}
+
+/** Undefined when no path was given, or the whole library was named. */
+async function part({io}: Context, library: SampleLibrary, word: string | undefined):
+    Promise<LibraryPath | undefined> {
+    return word === undefined ? undefined : await libraryPath(word, library.folder, io.cwd) || undefined
+}
+
+async function operationFor(context: Context, library: SampleLibrary, name: string): Promise<Operation | null> {
+    const {args: {positionals, into}, io} = context
+    const [first, second] = positionals
+    switch (name) {
+        case 'add':
+            return {
+                kind: 'add', sources: positionals.map(source => path.resolve(io.cwd, source)),
+                into: await part(context, library, into) ?? '',
+            }
+        case 'mv': {
+            const from = await inside(context, library, first)
+            const to = await libraryPath(second, library.folder, io.cwd)
+            await requireNewPath(context, library, from, to)
+            return {kind: 'move', from, to}
+        }
+        case 'rm':
+            return {kind: 'delete', path: await inside(context, library, first)}
+        case 'record': {
+            const named: LibraryPath[] = []
+            for (const word of positionals) {
+                named.push(await libraryPath(word, library.folder, io.cwd))
+            }
+            return {kind: 'record', paths: named.length === 0 || named.includes('') ? undefined : named}
+        }
+        case 'undo':
+        case 'redo':
+            return {kind: name, change: await fullId(library, first), path: await part(context, library, second)}
+        default:
+            return null
+    }
+}
+
+async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
+    const {args: {since, until, limit, positionals}} = context
+    // Before the library is read, so that a mistake is told at once.
+    const filter = {
+        since: since === undefined ? undefined : parseDay('since', since),
+        until: until === undefined ? undefined : parseDay('until', until),
+        limit: limit === undefined ? undefined : parseLimit(limit),
+    }
+    const changes = await library.log({...filter, path: await part(context, library, positionals[0])})
+    return done(changes, changes.map(changeLine))
+}
+
+async function read(context: Context, library: SampleLibrary, name: string): Promise<Outcome> {
+    const {args, io} = context
+    const [first] = args.positionals
+    switch (name) {
+        case 'status': {
+            const status = await library.status()
+            return done(status, statusLines(library.folder, status))
+        }
+        case 'ls': {
+            const wanted = await part(context, library, first)
+            const samples = await library.list(wanted)
+            if (wanted !== undefined && samples.length === 0) {
+                throw new ManagerError('NOT_FOUND', `No sample at ${JSON.stringify(wanted)}`, [wanted])
+            }
+            return done(samples, paths(samples))
+        }
+        case 'find': {
+            const samples = await library.find(first)
+            return done(samples, paths(samples))
+        }
+        case 'log':
+            return log(context, library)
+        case 'show': {
+            const shown = await library.show(await fullId(library, first))
+            return done(shown, showLines(shown.change, shown.deltas))
+        }
+        case 'restore': {
+            if (args.at === undefined || args.to === undefined) {
+                throw new UsageError('restore needs both --at <change> and --to <folder>')
+            }
+            const to = path.resolve(io.cwd, args.to)
+            const {written} = await library.restore(await fullId(library, args.at), to)
+            return done({written, to}, [`Wrote ${count(written)} to ${to}`])
+        }
+        case 'check': {
+            const report = await library.check()
+            return done(report, checkLines(report), report.ok ? 0 : 1)
+        }
+        default:
+            throw new UsageError(`Unknown command: ${name}`)
+    }
+}
+
+async function version(): Promise<string> {
+    const file = path.join(__dirname, '../../package.json')
+    const value: unknown = JSON.parse(await readFile(file, 'utf8'))
+    if (typeof value === 'object' && value !== null && 'version' in value && typeof value.version === 'string') {
+        return value.version
+    }
+    throw new Error(`There is no version in ${file}`)
+}
+
+async function dispatch(context: Context): Promise<Outcome> {
+    const {args} = context
+    const {command} = args
+    if (args.help) {
+        const help = helpText(command)
+        return done({help}, help.split('\n'))
+    }
+    if (args.version) {
+        const found = await version()
+        return done({version: found}, [found])
+    }
+    if (!command) {
+        throw new UsageError('Name a command')
+    }
+    if (args.dryRun && (command.name === 'init' || command.name === 'restore')) {
+        throw new UsageError(`${command.name} cannot be previewed, so --dry-run is not possible`)
+    }
+    if (command.name === 'init') {
+        return init(context)
+    }
+    const library = await openConfigured(context)
+    const operation = await operationFor(context, library, command.name)
+    return operation ? change(context, library, operation) : read(context, library, command.name)
+}
+
+/** Prints an error and returns the exit code it stands for. */
+function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number {
+    const message = error instanceof Error ? error.message : String(error)
+    const [code, details, exit] = error instanceof UsageError ? ['BAD_USAGE', [], 2] as const
+        : error instanceof ManagerError ? [error.code, error.details, error.code === 'NEEDS_CONFIRMATION' ? 3 : 1] as const
+            : ['UNEXPECTED', [], 1] as const
+    if (json) {
+        io.out(toJson({error: {code, message, details}}))
+    } else {
+        io.err(plain(message))
+        // What would be affected has been shown already.
+        if (code !== 'NEEDS_CONFIRMATION') {
+            details.forEach(detail => io.err(plain(detail)))
+        }
+        if (code === 'BAD_USAGE') {
+            io.err('See: sample-library --help')
+        }
+    }
+    if (code === 'UNEXPECTED' && io.env.DEBUG && error instanceof Error) {
+        (error.stack ?? '').split('\n').forEach(line => io.err(plain(line)))
+    }
+    return exit
+}
+
+/** Runs one command line and returns the exit code. Touches no part of the process but what `io` gives. */
+export async function runCli(argv: readonly string[], io: CliIo, deps: LibraryDeps = defaultDeps()): Promise<number> {
+    const json = wantsJson(argv)
+    try {
+        const args = parseArguments(argv)
+        const say = json ? () => undefined : (line: string) => io.out(plain(line))
+        const outcome = await dispatch({args, io, deps, json, say})
+        if (json) {
+            io.out(toJson(outcome.value))
+        } else {
+            outcome.lines.forEach(say)
+        }
+        return outcome.code
+    } catch (e) {
+        return report(e, {io, json})
+    }
+}
