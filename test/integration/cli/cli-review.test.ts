@@ -42,7 +42,8 @@ test('a name beginning with a dash is named as typed, with the way to give it', 
 
 test('check lists samples that are absent from the folder and does not call everything in order', async () => {
     await lab.init(FILES)
-    expect(await lab.ok('check')).toBe('Everything is in order.')
+    // Only the first line: on a disk that cannot share space, check says that too.
+    expect((await lab.ok('check')).split('\n')[0]).toBe('Everything is in order.')
     fs.rmSync(at('pad.wav'))
     fs.writeFileSync(at('Drums/kick.wav'), 'louder kick')
     const printed = await lab.ok('check')
