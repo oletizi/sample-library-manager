@@ -6,8 +6,11 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {FileChange, importStream, Machine, signature} from "@/manager/import-stream"
 import {commitMessage} from "@/manager/journal/change-meta"
-import {batchObjects, createGit, Git, runGit} from "@/manager/journal/git"
+import {FORMAT, readFormat, requireFormat} from "@/manager/journal/format"
+import {createGit, Git, NO_COMMIT, runGit} from "@/manager/journal/git"
 import {BRANCH, entriesOf, JournalReader} from "@/manager/journal/journal-reader"
+import {receiveHistory} from "@/manager/journal/receiver"
+import {Side} from "@/manager/merge/merge"
 import {ConflictEntry, ShownDelta} from "@/manager/merge/types"
 import {CommandRunner} from "@/manager/process"
 import {journalFile, parseRecord, serializeRecord, UUID} from "@/manager/record"
@@ -23,7 +26,7 @@ export interface Journal {
     /**
      * Records everything given as one change, or nothing. With `mergedWith` the change has that as its second
      * parent, and `changed` is what differs from `expectedHead`. A change of kind merge must have it, and no
-     * other may. Only a merge may drop records.
+     * other may. Only a merge may drop records. What is dropped or removed must be there.
      */
     commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta, mergedWith?: ChangeId): Promise<ChangeId>
 
@@ -33,6 +36,22 @@ export interface Journal {
     /** Compared with the first parent. Only a merge can give a delta without `after`. */
     deltas(change: ChangeId): Promise<readonly RecordDelta[]>
 
+    /** Whether one change has another in its history, or is the same. Each must be in the journal's own or received. */
+    contains(head: ChangeId, other: ChangeId): Promise<boolean>
+
+    /**
+     * Fetches the head of the journal in folder `from` to `refs/machines/<machine>`, and returns it. Our own history
+     * stays as it is. The ref does not move, and the error is BAD_RECORD, if anything that came cannot be read, if the
+     * history does not begin as ours does, or if it lacks the change that the ref was at.
+     */
+    receive(from: string, machine: string): Promise<ChangeId>
+
+    /** One side of the merge of two changes: what `head` has and `other` lacks. */
+    side(head: ChangeId, other: ChangeId): Promise<Side>
+
+    /** Moves our own history to a change that was received and that contains our head. */
+    moveTo(expectedHead: ChangeId, head: ChangeId): Promise<void>
+
     /** Every content in any version, with its size. */
     contents(): Promise<ReadonlyMap<ContentHash, number>>
 
@@ -40,9 +59,12 @@ export interface Journal {
     problems(): Promise<readonly string[]>
 }
 
-const FORMAT = '2\n'
-const EARLIER_FORMAT = '1\n'
-const NO_COMMIT = '0'.repeat(40)
+/** An ID becomes part of a file name. */
+function requireId(id: SampleId): void {
+    if (!UUID.test(id)) {
+        throw new ManagerError('BAD_RECORD', `Not the ID of a sample: ${JSON.stringify(id)}`, [id])
+    }
+}
 
 function* changedFiles({records, conflicts, dropped = []}: ShownDelta): Generator<FileChange> {
     const seen = new Set<SampleId>()
@@ -51,12 +73,6 @@ function* changedFiles({records, conflicts, dropped = []}: ShownDelta): Generato
             throw new ManagerError('BAD_RECORD', `Two records have the id ${id}`, [id])
         }
         seen.add(id)
-    }
-    // An ID becomes part of a file name.
-    const requireId = (id: SampleId) => {
-        if (!UUID.test(id)) {
-            throw new ManagerError('BAD_RECORD', `Not the ID of a sample: ${JSON.stringify(id)}`, [id])
-        }
     }
     for (const record of records) {
         const text = serializeRecord(record)
@@ -129,15 +145,38 @@ export class GitJournal implements Journal {
         if (mergedWith === undefined && dropped.length > 0) {
             throw new ManagerError('BAD_RECORD', 'Only a merge can remove records', dropped)
         }
-        if (await this.head() !== expectedHead) {
-            await this.reader.resolve(expectedHead)
-            throw this.stale(expectedHead)
-        }
+        await this.requireHead(expectedHead)
+        await this.requireThere(expectedHead, changed)
         if (mergedWith === undefined) {
             return this.write([expectedHead], message, changedFiles(changed))
         }
-        await this.reader.requireChange(mergedWith)
+        await this.reader.requireChanges(mergedWith)
         return this.write([expectedHead, mergedWith], message, changedFiles(changed))
+    }
+
+    contains(head: ChangeId, other: ChangeId): Promise<boolean> {
+        return this.reader.contains(head, other)
+    }
+
+    receive(from: string, machine: string): Promise<ChangeId> {
+        return receiveHistory(this.git, from, machine)
+    }
+
+    side(head: ChangeId, other: ChangeId): Promise<Side> {
+        return this.reader.side(head, other)
+    }
+
+    async moveTo(expectedHead: ChangeId, head: ChangeId): Promise<void> {
+        await this.requireHead(expectedHead)
+        if (!await this.reader.contains(head, expectedHead)) {
+            throw new ManagerError('BAD_RECORD', `The change ${head} does not contain ${expectedHead}, so moving to it `
+                + 'would lose changes', [head, expectedHead])
+        }
+        try {
+            await this.git.run(['update-ref', '--stdin'], [`update ${BRANCH} ${head} ${expectedHead}\n`])
+        } catch (e) {
+            await this.settle(e, expectedHead, head)
+        }
     }
 
     static async create(runner: CommandRunner, dir: string, machine: Machine, now: () => Date): Promise<GitJournal> {
@@ -152,6 +191,29 @@ export class GitJournal implements Journal {
             {version: 1, kind: 'init', machine: machine.id, summary: 'Create the journal'})
         await journal.write([], message, [['format', FORMAT]])
         return journal
+    }
+
+    private async requireHead(expected: ChangeId): Promise<void> {
+        if (await this.head() !== expected) {
+            await this.reader.resolve(expected)
+            throw this.stale(expected)
+        }
+    }
+
+    /** Refuses to drop a record or remove an entry that is not there, which git would pass over in silence. */
+    private async requireThere(head: ChangeId, {conflicts, dropped = []}: ShownDelta): Promise<void> {
+        const removed = [...conflicts].filter(([, entry]) => entry === null).map(([id]) => id)
+        const gone = [...dropped, ...removed]
+        if (gone.length === 0) {
+            return
+        }
+        gone.forEach(requireId)
+        const files = [...dropped.map(journalFile), ...removed.map(conflictFile)]
+        const found = await this.git.run(['cat-file', '--batch-check'], files.map(file => `${head}:${file}\n`))
+        const missing = found.toString().split('\n').findIndex(line => line.endsWith(' missing'))
+        if (missing !== -1) {
+            throw new ManagerError('BAD_RECORD', `There is no ${files[missing]} to remove`, [gone[missing]])
+        }
     }
 
     /** Commits files on a temporary ref, then moves the branch only if it is still at the first parent. */
@@ -252,13 +314,6 @@ export async function openJournal(
         throw new ManagerError('BAD_RECORD', `The journal at ${dir} is damaged: its branch does not lead to `
             + 'a change. Its history may be recoverable, so do not delete it.', [dir, ...e.details])
     }
-    const [format] = batchObjects(await runGit(runner, dir, ['cat-file', '--batch'], [`${BRANCH}:format\n`]))
-    if (format?.toString() === EARLIER_FORMAT) {
-        throw new ManagerError('BAD_RECORD', `The journal at ${dir} was made by an earlier version of this program, `
-            + 'in format 1, which this version does not read. Nothing was changed.', ['format'])
-    }
-    if (format?.toString() !== FORMAT) {
-        throw new ManagerError('BAD_RECORD', `The journal at ${dir} is not in format 2`, ['format'])
-    }
+    requireFormat(await readFormat(createGit(runner, dir), BRANCH), dir)
     return new GitJournal(runner, dir, machine, now)
 }

@@ -1,25 +1,23 @@
 import {readdir} from "node:fs/promises"
 import path from "node:path"
-import {TextDecoder} from "node:util"
-import {conflictFile, parseConflict} from "@/manager/conflict-record"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {CHANGE_ID, parseMeta} from "@/manager/journal/change-meta"
-import {batchObjects, Git} from "@/manager/journal/git"
+import {historyOf} from "@/manager/journal/altered-files"
+import {CONFLICTS, Entry, listFolders, readEntry, readFolder, readObjects, RECORDS} from "@/manager/journal/entries"
+import {Git} from "@/manager/journal/git"
+import {readSide} from "@/manager/journal/side-reader"
+import {Side} from "@/manager/merge/merge"
 import {ConflictEntry} from "@/manager/merge/types"
-import {journalFile, parseRecord} from "@/manager/record"
 import {Change, ChangeId, ContentHash, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
 
 export const BRANCH = 'refs/heads/main'
+/** The heads received from other machines. Whatever they lead to has been checked. */
+export const RECEIVED = 'refs/machines'
+/** Whatever these lead to was made here, or was checked when it came. */
+export const CHECKED: readonly string[] = [BRANCH, `--glob=${RECEIVED}/*`]
 /** Run through a shell because fsck writes its warnings to stderr, which is only returned on failure. */
 const FSCK = '!git fsck --full --no-progress --no-dangling 2>&1'
-
-/** A file in the journal that should hold a record or a conflict entry. */
-interface Entry {
-    readonly file: string
-    readonly mode: string
-    readonly oid: string
-}
 
 /** A commit as git tells of it. */
 interface LogEntry {
@@ -28,38 +26,6 @@ interface LogEntry {
     readonly seconds: number
     readonly machineName: string
     readonly message: string
-}
-
-const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true})
-
-/** One kind of text that the journal keeps for samples, in a folder of its own. */
-interface Kind<T> {
-    readonly folder: string
-    readonly title: string
-    fileOf(id: SampleId): string
-    parse(id: SampleId, text: string): T
-}
-
-const RECORDS: Kind<SampleRecord> = {folder: 'records', title: 'record', fileOf: journalFile, parse: parseRecord}
-const CONFLICTS: Kind<ConflictEntry> =
-    {folder: 'conflicts', title: 'conflict entry', fileOf: conflictFile, parse: parseConflict}
-
-function readEntry<T>({title, fileOf, parse}: Kind<T>, entry: Entry, bytes: Buffer | null): T {
-    const id = path.posix.basename(entry.file)
-    const bad = (reason: string) => new ManagerError('BAD_RECORD', `Bad ${title} ${JSON.stringify(id)}: ${reason}`, [id])
-    if (entry.mode !== '100644' || entry.file !== fileOf(id)) {
-        throw bad(`${JSON.stringify(entry.file)} with mode ${entry.mode} is not where a ${title} is kept`)
-    }
-    if (!bytes) {
-        throw bad(`the object ${entry.oid} is missing`)
-    }
-    let text: string
-    try {
-        text = utf8.decode(bytes)
-    } catch {
-        throw bad('the text is not UTF-8')
-    }
-    return parse(id, text)
 }
 
 function noChange(change: ChangeId): ManagerError {
@@ -87,12 +53,12 @@ export class JournalReader {
         return (await this.git.text(['rev-parse', '--verify', BRANCH])).trim()
     }
 
-    records(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>> {
-        return this.all(RECORDS, at)
+    async records(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>> {
+        return readFolder(this.git, RECORDS, await this.commitAt(at))
     }
 
-    conflicts(at?: ChangeId): Promise<ReadonlyMap<SampleId, ConflictEntry>> {
-        return this.all(CONFLICTS, at)
+    async conflicts(at?: ChangeId): Promise<ReadonlyMap<SampleId, ConflictEntry>> {
+        return readFolder(this.git, CONFLICTS, await this.commitAt(at))
     }
 
     async changes(): Promise<readonly Change[]> {
@@ -122,7 +88,7 @@ export class JournalReader {
             }
         }
         const wanted = [...altered.flatMap(({before, after}) => before ? [before, after] : [after]), ...dropped]
-        const records = Array.from(await this.read(wanted), ([entry, bytes]) => readEntry(RECORDS, entry, bytes))
+        const records = Array.from(await readObjects(this.git, wanted), ([entry, bytes]) => readEntry(RECORDS, entry, bytes))
         let next = 0
         return [
             ...altered.map(({before}) => ({before: before ? records[next++] : null, after: records[next++]})),
@@ -132,7 +98,7 @@ export class JournalReader {
 
     async contents(): Promise<ReadonlyMap<ContentHash, number>> {
         const found = new Map<ContentHash, number>()
-        for (const [entry, bytes] of await this.read(await this.versions(RECORDS.folder))) {
+        for (const [entry, bytes] of await readObjects(this.git, await this.versions(RECORDS.folder))) {
             const {content} = readEntry(RECORDS, entry, bytes)
             found.set(content.hash, content.size)
         }
@@ -175,9 +141,9 @@ export class JournalReader {
             }
         })
         for (const kind of [RECORDS, CONFLICTS]) {
-            for (const list of [async () => this.tree(kind.folder, await this.head()), () => this.versions(kind.folder)]) {
+            for (const list of [async () => listFolders(this.git, await this.head(), kind.folder), () => this.versions(kind.folder)]) {
                 await attempt(async () => {
-                    for (const [entry, bytes] of await this.read(await list())) {
+                    for (const [entry, bytes] of await readObjects(this.git, await list())) {
                         await attempt(() => void readEntry<unknown>(kind, entry, bytes))
                     }
                 })
@@ -199,23 +165,33 @@ export class JournalReader {
         throw noChange(change)
     }
 
-    /** Refuses what is not the full ID of a change that the journal has, in its own history or received. */
-    async requireChange(change: ChangeId): Promise<void> {
-        if (!CHANGE_ID.test(change)
-            || !(await this.git.run(['cat-file', '--batch-check'], [`${change}\n`])).toString().startsWith(`${change} commit `)) {
-            throw noChange(change)
+    /**
+     * Refuses what is not the full ID of a change that the journal has, in its own history or received. One that git
+     * has but neither leads to was refused when it came, or was never checked.
+     */
+    async requireChanges(...changes: readonly ChangeId[]): Promise<void> {
+        const known = await historyOf(this.git, ...CHECKED)
+        const unknown = changes.find(change => !known.has(change))
+        if (unknown !== undefined) {
+            throw noChange(unknown)
         }
     }
 
-    /** Everything of one kind, as it was after a change. */
-    private async all<T extends {readonly id: SampleId}>(kind: Kind<T>, at?: ChangeId): Promise<Map<SampleId, T>> {
-        const commit = at === undefined ? await this.head() : (await this.resolve(at)).id
-        const found = new Map<SampleId, T>()
-        for (const [entry, bytes] of await this.read(await this.tree(kind.folder, commit))) {
-            const value = readEntry(kind, entry, bytes)
-            found.set(value.id, value)
-        }
-        return found
+    /** Whether one change has another in its history, or is the same. */
+    async contains(head: ChangeId, other: ChangeId): Promise<boolean> {
+        await this.requireChanges(head, other)
+        return (await historyOf(this.git, head)).has(other)
+    }
+
+    /** What only `head` has, of what the two histories hold. */
+    async side(head: ChangeId, other: ChangeId): Promise<Side> {
+        await this.requireChanges(head, other)
+        return readSide(this.git, head, other)
+    }
+
+    /** The change itself, or the head if none is given. */
+    private async commitAt(at?: ChangeId): Promise<ChangeId> {
+        return at === undefined ? this.head() : (await this.resolve(at)).id
     }
 
     private async log(): Promise<LogEntry[]> {
@@ -228,16 +204,6 @@ export class JournalReader {
             found.push({id, parents: parents === '' ? [] : parents.split(' '), seconds: Number(seconds), machineName, message})
         }
         return found
-    }
-
-    /** The files that one change has in a folder. */
-    private async tree(folder: string, commit: ChangeId): Promise<Entry[]> {
-        const out = await this.git.text(['ls-tree', '-r', '-z', '--full-tree', commit, '--', folder])
-        return out.split('\0').filter(line => line !== '').map(line => {
-            const tab = line.indexOf('\t')
-            const [mode, , oid] = line.slice(0, tab).split(' ')
-            return {file: line.slice(tab + 1), mode, oid}
-        })
     }
 
     /** Every distinct text that a folder has had in the history, each listed once. */
@@ -255,16 +221,5 @@ export class JournalReader {
             }
         }
         return found
-    }
-
-    /** Pairs each entry with its bytes, using one git process for all of them. */
-    private async read(entries: readonly Entry[]): Promise<Iterable<readonly [Entry, Buffer | null]>> {
-        const out = await this.git.run(['cat-file', '--batch'], entries.map(entry => `${entry.oid}\n`))
-        return (function* () {
-            let i = 0
-            for (const bytes of batchObjects(out)) {
-                yield [entries[i++], bytes] as const
-            }
-        })()
     }
 }

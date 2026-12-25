@@ -1,0 +1,214 @@
+/**
+ * Random histories on real journals. What is read from git for a merge is compared with the known history, change by
+ * change, and each merged journal with what the whole history says, worked out without any merge.
+ */
+import {mergeHistory} from "@/manager/merge/history-merger"
+import {Side} from "@/manager/merge/merge"
+import {settleAsShown, settleChange} from "@/manager/merge/settle"
+import {ShownDelta} from "@/manager/merge/types"
+import {ChangeId} from "@/manager/types"
+import {EMPTY, showPlainly, startHistory, State} from "../../unit/manager/merge/merge-fixtures"
+import {CONTENTS, randomChange, startGraph} from "../../unit/manager/merge/random-change"
+import {generator, pick} from "../../unit/manager/merge/random-library"
+import {seedsFrom} from "../../unit/manager/merge/seeds"
+import {expectSame} from "../../unit/manager/merge/settle-fixtures"
+import {createJournalLab, JournalLab, Station} from "./journal-lab"
+
+const USUAL = '1:14'
+/** JOURNAL_SEEDS=first:count runs others. */
+const [FIRST, RUNS] = seedsFrom('JOURNAL_SEEDS', USUAL)
+const AT_ONCE = 6
+
+/** What the runs have to reach, and how often. */
+const GOALS = {
+    'merged': 40, 'forwarded': 20, 'nothing new': 20, 'criss-cross merge': 5, 'side that holds a merge': 20,
+    'two writes of one field on one side': 30, 'change dated before the one it was made after': 30,
+    'conflict that both sides wrote': 15, 'settled as shown': 3, 'copy dropped by a merge': 2,
+    'only one of the two files altered': 5, 'several latest writes on one side': 10,
+}
+type Goal = keyof typeof GOALS
+const reached = new Map<string, number>()
+const reach = (goal: Goal) => void reached.set(goal, (reached.get(goal) ?? 0) + 1)
+
+/** A machine, what it has by the known history, and where its journal is. */
+interface Player {
+    readonly station: Station
+    state: State
+    head: ChangeId
+}
+
+let lab: JournalLab
+
+beforeAll(async () => {
+    lab = await createJournalLab()
+})
+
+afterAll(() => lab.cleanUp())
+
+function fail(what: string, ...details: readonly unknown[]): never {
+    throw new Error(`${what}: ${details.map(detail => JSON.stringify(detail)).join(', ')}`)
+}
+
+async function run(seed: number): Promise<void> {
+    const random = generator(seed)
+    const history = startHistory()
+    const graph = startGraph()
+    const dates = new Map<ChangeId, number>()
+
+    /** Compares one side read from git with the known history: every change ID, not only which fields are there. */
+    function checkSide(side: Side, state: State, other: State): void {
+        expectSame(side.shown, state.shown)
+        expectSame(side.own, new Set([...state.seen].filter(id => !other.seen.has(id))))
+        const latest = history.latestOf(state, other)
+        expectSame([...side.newest.keys()].sort(), [...latest.keys()].sort())
+        for (const [id, fields] of latest) {
+            const read = side.newest.get(id)
+            expectSame([...read?.keys() ?? []].sort(), [...fields.keys()].sort())
+            for (const [field, changes] of fields) {
+                const change = read?.get(field) ?? ''
+                if (!changes.has(change)) {
+                    fail('Wrong newest change', id, field, change, [...changes])
+                }
+                // Where the changes are several, no single one is the newest, and the entry has to name them.
+                if (changes.size > 1) {
+                    reach('several latest writes on one side')
+                }
+            }
+        }
+        if (history.mostWrites(state, other) > 1) reach('two writes of one field on one side')
+    }
+
+    /** Clocks that are off by years, now and then the same for two changes. */
+    const tick = ({station}: Player) => void (station.clock.now = new Date(random(5) * 1e11 + random(3) * 1000))
+
+    async function record(player: Player, delta: ShownDelta): Promise<void> {
+        tick(player)
+        const {station, state, head} = player
+        for (const {id} of delta.records) {
+            if (state.shown.conflicts.has(id) && !delta.conflicts.has(id)) reach('only one of the two files altered')
+        }
+        const isRecordKept = [...delta.conflicts.keys()].some(id => !delta.records.some(record => record.id === id))
+        if (isRecordKept) reach('only one of the two files altered')
+        player.head = await station.journal.commit(head, station.meta('edit'), delta)
+        dates.set(player.head, station.clock.now.getTime())
+        if ((dates.get(head) ?? 0) > station.clock.now.getTime()) reach('change dated before the one it was made after')
+        player.state = history.record(state, delta, player.head)
+        graph.add(player.state, state)
+    }
+
+    async function merge(ours: Player, theirs: Player): Promise<void> {
+        const [mine, other] = [ours.state, theirs.state]
+        const {journal} = ours.station
+        tick(ours)
+        expectSame(await ours.station.receive(theirs.station), theirs.head)
+        checkSide(await journal.side(ours.head, theirs.head), mine, other)
+        checkSide(await journal.side(theirs.head, ours.head), other, mine)
+        const {head, result} = await mergeHistory(journal, theirs.head, ours.station.meta('merge'))
+        expectSame(await journal.head(), head)
+        if (graph.has(mine, other)) {
+            expectSame([head, result], [ours.head, 'nothing-new'])
+            return reach('nothing new')
+        }
+        if (graph.has(other, mine)) {
+            expectSame([head, result], [theirs.head, 'forwarded'])
+            ours.state = other
+            reach('forwarded')
+        } else {
+            expectSame(result, 'merged')
+            reach('merged')
+            if (graph.isCrissCross(mine, other)) reach('criss-cross merge')
+            if (merges.some(state => graph.has(mine, state) !== graph.has(other, state))) reach('side that holds a merge')
+            // This compares the merge rule itself with the whole history, both ways round.
+            const merged = history.merge(mine, other)
+            const latest = [history.latestOf(mine, other), history.latestOf(other, mine)]
+            if ([...latest[0]].some(([id, fields]) => [...fields.keys()].some(field => latest[1].get(id)?.has(field)))) {
+                reach('conflict that both sides wrote')
+            }
+            if ([...mine.shown.records.keys()].some(id => !merged.shown.records.has(id))) reach('copy dropped by a merge')
+            graph.add(merged, mine, other)
+            merges.push(merged)
+            dates.set(head, ours.station.clock.now.getTime())
+            ours.state = merged
+        }
+        ours.head = head
+        expectSame(await ours.station.shown(), showPlainly(history.writesOf(ours.state)))
+    }
+
+    /** Now and then edits a sample again that is in conflict elsewhere: its copy there has then had its day. */
+    async function editUnaware(player: Player, elsewhere: Player): Promise<void> {
+        const id = [...elsewhere.state.shown.conflicts.values()].find(({content}) => content !== undefined)?.id
+        const own = player.state.shown.records.get(id ?? '')
+        if (own !== undefined && !own.deleted && !player.state.shown.conflicts.has(own.id) && random(4) > 0) {
+            await record(player, settleChange(player.state.shown, [{...own, content: pick(random, CONTENTS)}]))
+            await merge(elsewhere, player)
+        }
+    }
+
+    const merges: State[] = []
+    const base: Player = {station: await lab.station(`${seed}-base`), state: EMPTY, head: ''}
+    base.head = await base.station.journal.head()
+    if (random(4) > 0) {
+        await record(base, settleChange(EMPTY.shown, ['a.wav', 'D/b.wav'].map((path, n) => (
+            {id: `${n}9999999-0000-4000-8000-000000000000`, path, content: pick(random, CONTENTS), deleted: false}))))
+    }
+    const players: Player[] = []
+    for (let n = 3 + random(2); n > 0; n--) {
+        players.push({...base, station: await lab.station(`${seed}-${n}`, base.station)})
+    }
+    for (let step = 18 + random(14); step > 0; step--) {
+        const player = pick(random, players)
+        const conflicted = [...player.state.shown.conflicts.keys()]
+        if (random(100) < 35) {
+            const other = pick(random, players)
+            if (other !== player) {
+                // Now and then the two merge each other's changes at the same time, so that their histories cross.
+                const before = random(3) > 0 ? null
+                    : {...player, station: await lab.station(`${seed}-before`, player.station)}
+                await merge(player, other)
+                if (before !== null) {
+                    await merge(other, before)
+                }
+                await editUnaware(other, player)
+            }
+        } else if (conflicted.length > 0 && random(4) === 0) {
+            await record(player, settleAsShown(player.state.shown, new Set([pick(random, conflicted)])))
+            reach('settled as shown')
+        } else {
+            const change = randomChange(random, player.state, step)
+            if (change !== null) {
+                await record(player, settleChange(player.state.shown, change.wanted))
+            }
+        }
+    }
+    // In the end one gets everything, and the last to give its changes then has the same library.
+    const [first, ...others] = players
+    for (const other of others) {
+        await merge(first, other)
+    }
+    const last = others[others.length - 1]
+    await merge(last, first)
+    expectSame(await last.station.shown(), await first.station.shown())
+    expectSame(await first.station.journal.problems(), [])
+}
+
+it('reads from git exactly the writes that were made, and merges to what the whole history says', async () => {
+    const seeds = Array.from({length: RUNS}, (_, n) => FIRST + n)
+    await Promise.all(Array.from({length: AT_ONCE}, async () => {
+        for (let seed = seeds.shift(); seed !== undefined; seed = seeds.shift()) {
+            try {
+                await run(seed)
+            } catch (error) {
+                seeds.length = 0
+                throw new Error(`Seed ${seed}: ${error instanceof Error ? error.message : error}`)
+            }
+        }
+    }))
+    if (process.env.JOURNAL_SEEDS !== undefined) {
+        console.log(Object.fromEntries(reached))
+    }
+    // The test is worth something only if it reaches these.
+    if (RUNS >= Number(USUAL.split(':')[1])) {
+        expect(Object.entries(GOALS).filter(([goal, count]) => (reached.get(goal) ?? 0) < count)
+            .map(([goal]) => [goal, reached.get(goal)])).toEqual([])
+    }
+}, 120_000 + RUNS * 20_000)
