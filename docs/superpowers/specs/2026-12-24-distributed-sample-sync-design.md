@@ -85,6 +85,8 @@ Not tested: rsync, SSH, Linux, applying large changes to real folders, and anyth
 
 The journal and store sit outside the sample folder. The store must be on the same disk as the folder so files can share disk blocks. `init` and `join` test for this directly. Where it is missing (ext4 and HFS+, for example), the parts a machine holds take twice their size, and the owner is asked first.
 
+**Identical audio is stored once.** The store keeps one file per distinct content, however many samples use it. Each sample is still separate, with its own path and history. Where the disk supports block sharing, the files in the sample folder share the store's data too, so ten copies of a kick take the space of one. Editing one of them changes only that file, and only the changed parts take new space. Where block sharing is missing, the store still holds one copy, but each file in the sample folder takes its own space.
+
 ### The journal
 
 One text record per sample, named by a permanent ID, holding its library path, content hash, size and whether it is deleted. "Sample" here means any file in the library: presets, instruments and `meta.json` files are included.
@@ -213,7 +215,6 @@ The first library is created with `init` on the machine with the most complete c
 - **Same content, different path:** the owner chooses, folder by folder, between "this was moved" and "this is another copy". Nothing is collapsed silently.
 - **New content:** offered as additions.
 
-Audio is stored once however many samples use it, but each stays a separate sample.
 
 `join` shows this as a preview and changes nothing until confirmed. The new folder is built separately, so an interrupted join can simply be run again. The existing folder is kept, untouched. Before the owner retires it, `check` confirms that every file in it is in the library.
 
