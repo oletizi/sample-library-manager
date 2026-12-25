@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {createJournal, GitJournal, openJournal} from "@/manager/git-journal"
+import {ManagerError} from "@/manager/errors"
 import {CommandRunner, createCommandRunner} from "@/manager/process"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {ChangeMeta, SampleRecord} from "@/manager/types"
@@ -65,6 +66,7 @@ describe('a new journal', () => {
         expect(await journal.deltas(changes[0].id)).toEqual([])
         expect(await git(['cat-file', 'blob', 'main:format'])).toBe('1')
         expect(await git(['config', 'core.fsync'])).toBe('committed')
+        expect(await git(['config', 'core.fsyncMethod'])).toBe('fsync')
         expect(await journal.problems()).toEqual([])
     })
 
@@ -73,9 +75,20 @@ describe('a new journal', () => {
         await expect(createJournal(runner, dir, machine)).rejects.toMatchObject({code: 'ALREADY_EXISTS'})
     })
 
+    test('uses SHA-1 where git defaults to another object format', async () => {
+        const sha256: CommandRunner = {
+            run: (command, args, options) =>
+                runner.run(command, args, {...options, env: {GIT_DEFAULT_HASH: 'sha256'}}),
+        }
+        const made = await createJournal(sha256, path.join(root, 'sha'), machine)
+        expect(await made.head()).toMatch(/^[0-9a-f]{40}$/)
+        await made.commit(await made.head(), meta, [a])
+        expect((await made.records()).size).toBe(1)
+    })
+
     test('is refused with git older than 2.38', async () => {
         const old: CommandRunner = {
-            run: (command, args, options) => args[0] === 'version'
+            run: (command, args, options) => args.includes('version')
                 ? Promise.resolve(Buffer.from('git version 2.37.9\n'))
                 : runner.run(command, args, options),
         }
@@ -94,6 +107,23 @@ describe('openJournal', () => {
     test('throws NO_LIBRARY where there is no journal', async () => {
         await expect(openJournal(runner, path.join(root, 'none'), machine)).rejects.toMatchObject({code: 'NO_LIBRARY'})
         await expect(openJournal(runner, root, machine)).rejects.toMatchObject({code: 'NO_LIBRARY'})
+    })
+
+    test.each([
+        ['empty', ''],
+        ['zero-filled', '\0'.repeat(41)],
+        ['naming a missing commit', `${'1'.repeat(40)}\n`],
+        ['absent', null],
+    ])('throws BAD_RECORD, not NO_LIBRARY, when the branch is %s', async (_, content) => {
+        const ref = path.join(dir, 'refs', 'heads', 'main')
+        if (content === null) {
+            fs.rmSync(ref)
+        } else {
+            fs.writeFileSync(ref, content)
+        }
+        await expect(openJournal(runner, dir, machine)).rejects.toMatchObject({
+            code: 'BAD_RECORD', message: expect.stringMatching(/damaged.*history may be recoverable/),
+        })
     })
 
     test.each(['2\n', '1', '1\n\n'])('throws BAD_RECORD for the format %j', async format => {
@@ -184,6 +214,65 @@ describe('commit', () => {
         const h = await journal.head()
         fs.writeFileSync(path.join(dir, 'refs', 'heads', 'main.lock'), '')
         await expect(journal.commit(h, meta, [a])).rejects.toMatchObject({code: 'COMMAND_FAILED'})
+        expect(await journal.head()).toBe(h)
+        expect(await tmpRefs()).toBe('')
+    })
+
+    /** Moves the branch as asked, runs `then`, and reports the update as failed. */
+    function failingAfterUpdate(then: () => Promise<unknown>): CommandRunner {
+        return {
+            async run(command, args, options) {
+                const out = await runner.run(command, args, options)
+                if (args.includes('--stdin') && args.includes('update-ref')) {
+                    await then()
+                    throw new ManagerError('COMMAND_FAILED', 'git failed late')
+                }
+                return out
+            },
+        }
+    }
+
+    test.each([
+        ['and is still the head', false],
+        ['and another change follows it', true],
+    ])('returns the change when the branch moved although git failed, %s', async (_, followed) => {
+        const h = await journal.head()
+        const late = failingAfterUpdate(async () => {
+            if (followed) {
+                await journal.commit(await journal.head(), meta, [b])
+            }
+        })
+        const id = await (await openJournal(late, dir, machine)).commit(h, meta, [a])
+        expect(await journal.records(id)).toEqual(new Map([[a.id, a]]))
+        expect(await journal.head() === id).toBe(!followed)
+        expect(await tmpRefs()).toBe('')
+    })
+
+    test('keeps the first error when the head cannot be read afterwards', async () => {
+        const first = new ManagerError('COMMAND_FAILED', 'update failed')
+        let failed = false
+        const broken: CommandRunner = {
+            async run(command, args, options) {
+                if (args.includes('--stdin') && args.includes('update-ref')) {
+                    failed = true
+                    throw first
+                }
+                if (failed && args.includes('rev-parse')) {
+                    throw new ManagerError('COMMAND_FAILED', 'head unreadable')
+                }
+                return runner.run(command, args, options)
+            },
+        }
+        const h = await journal.head()
+        const opened = await openJournal(broken, dir, machine)
+        await expect(opened.commit(h, meta, [a])).rejects.toBe(first)
+        expect(await tmpRefs()).toBe('')
+    })
+
+    test('writes nothing when two records have the same ID', async () => {
+        const h = await journal.head()
+        await expect(journal.commit(h, meta, [a, {...a, path: 'other.wav'}]))
+            .rejects.toMatchObject({code: 'BAD_RECORD', details: [a.id]})
         expect(await journal.head()).toBe(h)
         expect(await tmpRefs()).toBe('')
     })
@@ -283,6 +372,24 @@ describe('git settings and hooks', () => {
         }
         expect(fs.existsSync(marker)).toBe(false)
         expect(fs.existsSync(path.join(dir, 'hooks'))).toBe(false)
+    })
+
+    test('runs no hook named by the journal\'s own config, and problems() reports the setting', async () => {
+        const hooks = path.join(root, 'own-hooks')
+        const marker = path.join(root, 'marker')
+        fs.mkdirSync(hooks)
+        fs.writeFileSync(path.join(hooks, 'reference-transaction'), `#!/bin/sh\ntouch '${marker}'\n`, {mode: 0o755})
+        fs.appendFileSync(path.join(dir, 'config'), `[core]\n\thooksPath = ${hooks}\n`)
+        const opened = await openJournal(runner, dir, machine)
+        await opened.commit(await opened.head(), meta, [a])
+        expect(await opened.problems()).toEqual([expect.stringContaining(hooks)])
+        expect(fs.existsSync(marker)).toBe(false)
+    })
+
+    test('problems() reports a warning from a successful fsck', async () => {
+        const blob = await git(['hash-object', '-w', '--stdin'], 'x')
+        const tree = await git(['mktree'], `100644 blob ${blob}\t.\n`)
+        expect(await journal.problems()).toEqual([expect.stringContaining(tree)])
     })
 
     test('problems() reports a hook file', async () => {

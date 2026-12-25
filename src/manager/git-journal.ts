@@ -40,6 +40,8 @@ const NO_COMMIT = '0'.repeat(40)
 const CHANGE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const KINDS: readonly ChangeKind[] = ['init', 'add', 'edit', 'move', 'delete', 'undo', 'redo']
 const CHUNK = 64 * 1024
+/** Run through a shell because fsck writes its warnings to stderr, which is only returned on failure. */
+const FSCK = '!git fsck --full --no-progress --no-dangling 2>&1'
 
 /** A file in the journal that should hold a record. */
 interface Entry {
@@ -114,9 +116,14 @@ function* importStream(ref: string, from: ChangeId | null, who: string, message:
 }
 
 function* recordFiles(records: Iterable<SampleRecord>): Generator<readonly [string, string]> {
+    const seen = new Set<SampleId>()
     for (const record of records) {
         const text = serializeRecord(record)
         parseRecord(record.id, text)
+        if (seen.has(record.id)) {
+            throw new ManagerError('BAD_RECORD', `Two records have the id ${record.id}`, [record.id])
+        }
+        seen.add(record.id)
         yield [journalFile(record.id), text]
     }
 }
@@ -158,6 +165,14 @@ function readRecord(entry: Entry, bytes: Buffer | null): SampleRecord {
     return parseRecord(id, text)
 }
 
+/** Every git call goes through here, so that none can run a hook, whatever the journal's config says. */
+function runGit(runner: CommandRunner, dir: string | null, args: readonly string[],
+                input?: Iterable<string>): Promise<Buffer> {
+    const where = dir === null ? [] : [`--git-dir=${dir}`]
+    return runner.run('git', [...where, '-c', 'core.hooksPath=/dev/null', ...args],
+        input === undefined ? {} : {input})
+}
+
 /** A journal kept in a bare git repository: one file per record and one commit per change. */
 export class GitJournal implements Journal {
     constructor(private readonly runner: CommandRunner, private readonly dir: string,
@@ -188,8 +203,11 @@ export class GitJournal implements Journal {
     }
 
     static async create(runner: CommandRunner, dir: string, machine: Machine): Promise<GitJournal> {
-        await runner.run('git', ['init', '--quiet', '--bare', '--template=', '-b', 'main', '--', dir])
-        await runner.run('git', [`--git-dir=${dir}`, 'config', 'core.fsync', 'committed'])
+        await runGit(runner, null,
+            ['init', '--quiet', '--bare', '--template=', '--object-format=sha1', '-b', 'main', '--', dir])
+        await runGit(runner, dir, ['config', 'core.fsync', 'committed'])
+        // The default on macOS leaves synced data in the disk's own cache.
+        await runGit(runner, dir, ['config', 'core.fsyncMethod', 'fsync'])
         const journal = new GitJournal(runner, dir, machine)
         const message = commitMessage(
             {version: 1, kind: 'init', machine: machine.id, summary: 'Create the journal'})
@@ -201,22 +219,41 @@ export class GitJournal implements Journal {
     private async write(from: ChangeId | null, message: string,
                 files: Iterable<readonly [string, string]>): Promise<ChangeId> {
         const ref = `refs/tmp/${randomUUID()}`
+        let id: ChangeId | undefined
         try {
             const input = importStream(ref, from, signature(this.machine), message, files)
             await this.git(['fast-import', '--quiet', '--done'], input)
-            const id = (await this.text(['rev-parse', '--verify', ref])).trim()
-            // One transaction, so nothing can fail after the branch has moved.
+            id = (await this.text(['rev-parse', '--verify', ref])).trim()
             await this.git(['update-ref', '--stdin'],
                 [`update ${BRANCH} ${id} ${from ?? NO_COMMIT}\ndelete ${ref} ${id}\n`])
             return id
         } catch (e) {
             // The first failure is the one to report, even if tidying up fails too.
             await this.git(['update-ref', '-d', ref]).catch(() => undefined)
-            if (from && e instanceof ManagerError && e.code === 'COMMAND_FAILED' && await this.head() !== from) {
-                throw this.stale(from)
-            }
-            throw e
+            return this.settle(e, from, id)
         }
+    }
+
+    /**
+     * Decides what a failed write did. Git can move the branch and still exit with an error,
+     * so the history is what says whether the change was recorded.
+     */
+    private async settle(failure: unknown, from: ChangeId | null, id: ChangeId | undefined): Promise<ChangeId> {
+        let head: ChangeId
+        let history: readonly string[]
+        try {
+            head = await this.head()
+            history = (await this.text(['rev-list', head])).split('\n')
+        } catch {
+            throw failure
+        }
+        if (id !== undefined && history.includes(id)) {
+            return id
+        }
+        if (from && head !== from && failure instanceof ManagerError && failure.code === 'COMMAND_FAILED') {
+            throw this.stale(from)
+        }
+        throw failure
     }
 
     async changes(): Promise<readonly Change[]> {
@@ -270,14 +307,24 @@ export class GitJournal implements Journal {
                 if (!(e instanceof ManagerError)) {
                     throw e
                 }
-                found.add([e.message, ...e.details].join('\n'))
+                found.add([e.message, ...e.details.filter(detail => detail !== '')].join('\n'))
             }
         }
         for (const hook of await entriesOf(path.join(this.dir, 'hooks'))) {
             found.add(`hook file: hooks/${hook}`)
         }
         await attempt(async () => {
-            const report = await this.text(['fsck', '--full', '--no-progress', '--no-dangling'])
+            // Listed from the file, so the override that runGit passes does not show up.
+            const settings = await this.text(['config', '--local', '--includes', '--list', '-z'])
+            for (const setting of settings.split('\0')) {
+                const [key, ...value] = setting.split('\n')
+                if (key === 'core.hookspath') {
+                    found.add(`hook setting in the journal's config: core.hooksPath = ${value.join('\n')}`)
+                }
+            }
+        })
+        await attempt(async () => {
+            const report = await this.text(['-c', `alias.fsck-merged=${FSCK}`, 'fsck-merged'])
             report.split('\n').filter(line => line !== '').forEach(line => found.add(line))
         })
         await attempt(async () => {
@@ -296,7 +343,7 @@ export class GitJournal implements Journal {
     }
 
     private git(args: readonly string[], input?: Iterable<string>): Promise<Buffer> {
-        return this.runner.run('git', [`--git-dir=${this.dir}`, ...args], input === undefined ? {} : {input})
+        return runGit(this.runner, this.dir, args, input)
     }
 
     private async text(args: readonly string[]): Promise<string> {
@@ -386,7 +433,7 @@ function isSystemError(e: unknown, code: string): boolean {
 }
 
 async function requireGit(runner: CommandRunner): Promise<void> {
-    const version = (await runner.run('git', ['version'])).toString().trim()
+    const version = (await runGit(runner, null, ['version'])).toString().trim()
     const match = /^git version (\d+)\.(\d+)/.exec(version)
     if (!match || Number(match[1]) < 2 || (Number(match[1]) === 2 && Number(match[2]) < 38)) {
         throw new ManagerError('TOOL_MISSING', `Git 2.38 or later is needed; found: ${version}`, [version])
@@ -425,12 +472,16 @@ export async function openJournal(runner: CommandRunner, dir: string, machine: M
         }
         throw e
     }
-    const git = (args: string[], input?: string[]) =>
-        runner.run('git', [`--git-dir=${dir}`, ...args], input === undefined ? {} : {input})
-    if ((await git(['for-each-ref', BRANCH])).length === 0) {
-        throw noLibrary()
+    try {
+        await runGit(runner, dir, ['rev-parse', '--verify', '--quiet', `${BRANCH}^{commit}`])
+    } catch (e) {
+        if (!(e instanceof ManagerError) || e.code !== 'COMMAND_FAILED') {
+            throw e
+        }
+        throw new ManagerError('BAD_RECORD', `The journal at ${dir} is damaged: its branch does not lead to `
+            + 'a change. Its history may be recoverable, so do not delete it.', [dir, ...e.details])
     }
-    const [format] = batchObjects(await git(['cat-file', '--batch'], [`${BRANCH}:format\n`]))
+    const [format] = batchObjects(await runGit(runner, dir, ['cat-file', '--batch'], [`${BRANCH}:format\n`]))
     if (format?.toString() !== FORMAT) {
         throw new ManagerError('BAD_RECORD', `The journal at ${dir} is not in format 1`, ['format'])
     }
