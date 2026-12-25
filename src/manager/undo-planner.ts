@@ -1,0 +1,175 @@
+import {ManagerError} from "@/manager/errors"
+import {Occupancy} from "@/manager/occupancy"
+import {isUnder, toLibraryPath} from "@/manager/paths"
+import {assemblePlan, OperationOf, PlanInput, samples} from "@/manager/planner"
+import {Change, ChangeId, Plan, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
+
+/** A sample with one change reversed, as far as it can be. */
+interface Reversal {
+    readonly current: SampleRecord
+    readonly wanted: SampleRecord
+    readonly changedSince: boolean
+}
+
+function sameContent(a: SampleRecord, b: SampleRecord): boolean {
+    return a.content.hash === b.content.hash && a.content.size === b.content.size
+}
+
+function isSame(a: SampleRecord, b: SampleRecord): boolean {
+    return a.path === b.path && a.deleted === b.deleted && sameContent(a, b)
+}
+
+/** Takes back each field the change set, unless the field has changed again since. An addition is deleted. */
+function reverse(current: SampleRecord, {before, after}: RecordDelta): Reversal {
+    if (before === null) {
+        const untouched = isSame(current, after)
+        return {current, wanted: untouched ? {...current, deleted: true} : current, changedSince: !untouched}
+    }
+    let wanted = current
+    let changedSince = false
+    if (before.path !== after.path) {
+        if (current.path === after.path) {
+            wanted = {...wanted, path: before.path}
+        } else {
+            changedSince = true
+        }
+    }
+    if (!sameContent(before, after)) {
+        if (sameContent(current, after)) {
+            wanted = {...wanted, content: before.content}
+        } else {
+            changedSince = true
+        }
+    }
+    if (before.deleted !== after.deleted) {
+        if (current.deleted === after.deleted) {
+            wanted = {...wanted, deleted: before.deleted}
+        } else {
+            changedSince = true
+        }
+    }
+    return {current, wanted, changedSince}
+}
+
+/**
+ * The samples that cannot be given their new place. First those that would clash with a file that stays where
+ * it is, which can make others stay too; then those that would clash only with each other.
+ */
+function blocked(records: ReadonlyMap<SampleId, SampleRecord>,
+    reversals: ReadonlyMap<SampleId, Reversal>): ReadonlySet<SampleId> {
+    /** Samples that would take up a place they do not have now. */
+    const movers = new Map<string, Reversal>()
+    for (const [id, reversal] of reversals) {
+        const {current, wanted} = reversal
+        if (!wanted.deleted && (current.deleted || current.path !== wanted.path)) {
+            movers.set(id, reversal)
+        }
+    }
+    const result = new Occupancy()
+    for (const record of records.values()) {
+        const final = reversals.get(record.id)?.wanted ?? record
+        if (!final.deleted) {
+            result.add(final.id, final.path)
+        }
+    }
+
+    const stopped = new Set<SampleId>()
+    const queue: string[] = []
+    const stop = (id: string) => {
+        const mover = movers.get(id)
+        if (!mover) {
+            return
+        }
+        movers.delete(id)
+        stopped.add(id)
+        result.remove(id, mover.wanted.path)
+        if (!mover.current.deleted) {
+            result.add(id, mover.current.path)
+            for (const other of result.others(mover.current.path, id)) {
+                queue.push(other)
+            }
+        }
+    }
+    const drain = () => {
+        for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
+            stop(id)
+        }
+    }
+
+    for (const [id, {wanted}] of movers) {
+        for (const other of result.others(wanted.path, id)) {
+            if (!movers.has(other)) {
+                queue.push(id)
+                break
+            }
+        }
+    }
+    drain()
+    const together = [...movers].filter(([id, {wanted}]) => !result.isFree(wanted.path, id))
+    together.forEach(([id]) => stop(id))
+    drain()
+    return stopped
+}
+
+interface Reversing {
+    readonly kind: 'undo' | 'redo'
+    /** The change being reversed, and its deltas. */
+    readonly target: ChangeId
+    readonly deltas: readonly RecordDelta[]
+}
+
+function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: PlanInput, reversing: Reversing): Plan {
+    const {kind, target, deltas} = reversing
+    const folder = op.path === undefined ? undefined : toLibraryPath(op.path)
+    const selected = folder === undefined ? deltas : deltas.filter(({before, after}) =>
+        isUnder(after.path, folder) || (before !== null && isUnder(before.path, folder)))
+    if (folder !== undefined && selected.length === 0) {
+        throw new ManagerError('NOT_FOUND',
+            `Change ${target} has no sample at ${JSON.stringify(folder)}`, [folder])
+    }
+
+    const reversals = new Map<SampleId, Reversal>()
+    for (const delta of selected) {
+        const current = input.records.get(delta.after.id)
+        if (!current) {
+            throw new ManagerError('BAD_RECORD',
+                `Change ${target} names a sample that has no record: ${delta.after.id}`, [delta.after.id])
+        }
+        reversals.set(current.id, reverse(current, delta))
+    }
+
+    const stopped = blocked(input.records, reversals)
+    const changes: RecordDelta[] = []
+    const skipped: Skip[] = []
+    for (const [id, {current, wanted, changedSince}] of reversals) {
+        if (stopped.has(id)) {
+            skipped.push({path: current.path, reason: 'path-taken'})
+            continue
+        }
+        if (changedSince) {
+            skipped.push({path: current.path, reason: 'changed-since'})
+        }
+        if (!isSame(current, wanted)) {
+            changes.push({before: current, after: wanted})
+        }
+    }
+    if (changes.length + skipped.length === 0) {
+        throw new ManagerError('NOTHING_TO_DO', `There is nothing left to ${kind} in change ${target}`, [target])
+    }
+
+    const verb = kind === 'undo' ? 'Undo' : 'Redo'
+    const under = folder === undefined ? '' : ` under ${folder}`
+    const summary = `${verb} ${target.slice(0, 7)}${under} (${samples(changes.length)})`
+    return assemblePlan(op, input, {kind, summary, deltas: changes, skipped, target, path: folder})
+}
+
+/** Reverses a change, given what it did. Later changes to other fields and samples stay. */
+export function planUndo(op: OperationOf<'undo'>, input: PlanInput, deltas: readonly RecordDelta[]): Plan {
+    return planReversal(op, input, {kind: 'undo', target: op.change, deltas})
+}
+
+/** Reapplies an undone change, by undoing the undo. */
+export function planRedo(op: OperationOf<'redo'>, input: PlanInput,
+    undo: {change: Change; deltas: readonly RecordDelta[]}): Plan {
+    return planReversal(op, input, {kind: 'redo', target: undo.change.id, deltas: undo.deltas})
+}
