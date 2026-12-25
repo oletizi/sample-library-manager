@@ -64,6 +64,9 @@ export function parseConflict(id: SampleId, text: string): ConflictEntry {
         if (found.length > 1 || found.some(other => !UUID.test(other))) {
             throw badConflict(id, `${word} does not name one sample`)
         }
+        if (found[0] === id) {
+            throw badConflict(id, `${word} names the sample itself`)
+        }
         return found[0]
     }
 

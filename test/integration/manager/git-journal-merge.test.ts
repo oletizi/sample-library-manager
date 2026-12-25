@@ -141,6 +141,16 @@ describe('merges', () => {
         await expectUntouched(ours)
     })
 
+    it('writes nothing when the kind and the parents do not agree on whether it is a merge', async () => {
+        const changed = {records: [B], conflicts: NONE}
+        await expect(journal.commit(ours, MERGE, changed)).rejects.toMatchObject({code: 'BAD_RECORD'})
+        for (const kind of ['add', 'resolve'] as const) {
+            await expect(journal.commit(ours, {...META, kind}, changed, theirs))
+                .rejects.toMatchObject({code: 'BAD_RECORD', details: [kind]})
+        }
+        await expectUntouched(ours)
+    })
+
     it('refuses to read a change that removes a record without being a merge', async () => {
         await commitRaw({[journalFile(COPY.id)]: null})
         await expect(journal.deltas(await journal.head())).rejects.toMatchObject({code: 'BAD_RECORD', details: [COPY.id]})

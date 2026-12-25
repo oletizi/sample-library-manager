@@ -3,6 +3,7 @@ import {ConflictEntry} from "@/manager/merge/types"
 
 const ID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const OTHER = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+const THIRD = '9b2d1c04-3f57-4c1e-8a66-5d0e7f3b2a18'
 const C1 = '1'.repeat(40)
 const C2 = '2'.repeat(40)
 const C3 = '3'.repeat(40)
@@ -19,12 +20,12 @@ const TEXT_WITH_C1_TWICE = `${HEAD}path ${C1} Drums/kick.wav\npath ${C1} Kicks/k
 const TEXT_WITH_DASH_AMONG_TWO = `${HEAD}path - Drums/kick.wav\npath ${C1} Kicks/kick.wav\n`
 
 const FULL: ConflictEntry = {
-    id: ID, copyOf: OTHER, sameAs: ID,
+    id: ID, copyOf: OTHER, sameAs: THIRD,
     path: [{value: 'Drums/a b.wav', change: C1}, {value: 'Drums/a b.wav', change: C2}],
     content: [{value: {hash: H1, size: 0}, change: null}],
     state: [{value: 'live', change: C1}, {value: 'deleted', change: 'c'.repeat(64)}],
 }
-const FULL_TEXT = `${HEAD}copy-of ${OTHER}\nsame-as ${ID}\npath ${C1} Drums/a b.wav\npath ${C2} Drums/a b.wav\n`
+const FULL_TEXT = `${HEAD}copy-of ${OTHER}\nsame-as ${THIRD}\npath ${C1} Drums/a b.wav\npath ${C2} Drums/a b.wav\n`
     + `content - ${H1} 0\nstate ${C1} live\nstate ${'c'.repeat(64)} deleted\n`
 
 it('has one exact text form', () => {
@@ -61,8 +62,10 @@ it.each([
     ['an unknown line', `${HEAD}note - x\n`],
     ['fields out of order', `${HEAD}state - live\npath - a.wav\n`],
     ['one field in two places', `${HEAD}path ${C1} a.wav\nstate - live\npath ${C2} b.wav\n`],
-    ['same-as before copy-of', `${HEAD}same-as ${ID}\ncopy-of ${OTHER}\n`],
-    ['copy-of twice', `${HEAD}copy-of ${OTHER}\ncopy-of ${ID}\n`],
+    ['same-as before copy-of', `${HEAD}same-as ${THIRD}\ncopy-of ${OTHER}\n`],
+    ['copy-of twice', `${HEAD}copy-of ${OTHER}\ncopy-of ${THIRD}\n`],
+    ['a copy of itself', `${HEAD}copy-of ${ID}\n`],
+    ['a sample that is the same as itself', `${HEAD}same-as ${ID}\n`],
     ['an ID in capitals', `${HEAD}copy-of ${OTHER.toUpperCase()}\n`],
     ['a shortened change ID', `${HEAD}path ${C1.slice(1)} a.wav\npath ${C2} b.wav\n`],
     ['a path that is not NFC', `${HEAD}path - Cafe\u0301.wav\n`],
@@ -91,7 +94,9 @@ it.each<[string, Omit<ConflictEntry, 'id'>]>([
     ['a lone write that names its change', {path: [{value: 'a.wav', change: C1}]}],
     ['a path that holds another line', {path: lone('a.wav\nstate - live')}],
     ['a path that is not NFC', {path: lone('Cafe\u0301.wav')}],
-    ['an ID that holds another line', {copyOf: `${OTHER}\nsame-as ${ID}`}],
+    ['an ID that holds another line', {copyOf: `${OTHER}\nsame-as ${THIRD}`}],
+    ['its own ID as copy-of', {copyOf: ID}],
+    ['its own ID as same-as', {copyOf: OTHER, sameAs: ID}],
     ['a hash that holds the size', {content: [{value: {hash: `${H1} 1\ncontent - ${H1}`, size: 1}, change: null}]}],
     ['a size that is no whole number', {content: [{value: {hash: H1, size: 1.5}, change: null}]}],
     ['a negative zero as size', {content: [{value: {hash: H1, size: -0}, change: null}]}],
