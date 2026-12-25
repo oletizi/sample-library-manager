@@ -7,7 +7,7 @@ import {createCloner, FreeBytes, probeBlockSharing, removeCopies} from "@/manage
 import {flushPath, mapLimited} from "@/manager/files"
 import {DiskFile, listFolder} from "@/manager/folder-scanner"
 import {FolderEntry, saveState} from "@/manager/folder-state"
-import {createJournal} from "@/manager/git-journal"
+import {createJournal} from "@/manager/journal/git-journal"
 import {dataLayout, findFolder, Layout, onOtherDisk, statsIfAny} from "@/manager/layout"
 import {withLock} from "@/manager/lock"
 import {saveMachine} from "@/manager/machine-file"
