@@ -9,6 +9,8 @@ import {CommandRunner, createCommandRunner} from "@/manager/process"
 
 const runner = createCommandRunner()
 const macOnly = process.platform === 'darwin' ? test : test.skip
+/** Root can read a file whatever its mode. */
+const notRoot = process.getuid?.() === 0 ? test.skip : test
 
 let root: string
 let dir: string
@@ -141,19 +143,35 @@ describe.each(cloners)('with %s', (_, sharesBlocks) => {
     })
 
     test.each([['truncated', 'ab'], ['altered without changing size', 'abd']])(
-        'ingest refuses a stored copy that was %s, and leaves it and the source', async (_, damaged) => {
+        'ingest heals a stored copy that was %s, and keeps the damaged file', async (_, damaged) => {
             const source = write('a', 'abc')
             const [{hash}] = await store.ingest([source])
             fs.chmodSync(store.pathOf(hash), 0o644)
             fs.writeFileSync(store.pathOf(hash), damaged)
 
-            await expect(store.ingest([source, write('again', 'abc')])).rejects.toMatchObject({
-                code: 'MISSING_CONTENT', message: expect.stringMatching(`${hash}.*damaged`), details: [hash],
-            })
-            expect(fs.readFileSync(store.pathOf(hash), 'utf8')).toBe(damaged)
+            expect(await store.ingest([source, write('again', 'abc')]))
+                .toEqual([{hash, size: 3}, {hash, size: 3}])
+
+            expect(await store.verify(hash)).toBe(true)
+            expect(fs.statSync(store.pathOf(hash)).mode & 0o777).toBe(0o444)
+            const kept = files(dir).filter(file => file !== store.pathOf(hash))
+            expect(kept).toEqual([expect.stringMatching(new RegExp(`${hash}[.]damaged-[0-9a-f-]{36}$`))])
+            expect(fs.readFileSync(kept[0], 'utf8')).toBe(damaged)
             expect(fs.readFileSync(source, 'utf8')).toBe('abc')
             expect(fs.readdirSync(staging)).toEqual([])
         })
+
+    notRoot('a stored copy that cannot be read is damaged, and ingest heals it', async () => {
+        const source = write('a', 'abc')
+        const [{hash}] = await store.ingest([source])
+        fs.chmodSync(store.pathOf(hash), 0o000)
+        expect(await store.verify(hash)).toBe(false)
+
+        await store.ingest([source])
+
+        expect(await store.verify(hash)).toBe(true)
+        expect(files(dir)).toHaveLength(2)
+    })
 
     test('content that was never stored is neither there nor verified', async () => {
         expect(await store.has(sha256('nothing'))).toBe(false)

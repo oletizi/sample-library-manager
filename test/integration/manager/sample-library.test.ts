@@ -230,6 +230,11 @@ describe('redo by the change that was undone in parts', () => {
 describe('when the store has lost a content', () => {
     const lose = (content: string): void =>
         fs.rmSync(path.join(lab.data, 'store', hashOf(content).slice(0, 2), hashOf(content)))
+    const damage = (content: string, damaged: string): void => {
+        const stored = path.join(lab.data, 'store', hashOf(content).slice(0, 2), hashOf(content))
+        fs.chmodSync(stored, 0o644)
+        fs.writeFileSync(stored, damaged)
+    }
 
     test('changes to other samples go on, and a good copy brings it back', async () => {
         const library = await lab.init(FILES)
@@ -246,14 +251,27 @@ describe('when the store has lost a content', () => {
         expect((await library.status()).waiting).toEqual([])
     })
 
-    test('a change that itself needs it is refused', async () => {
+    test.each([['cut short', 'kic'], ['changed without changing size', 'kicK']])(
+        'a change that needs a stored file that was %s is refused', async (_, damaged) => {
+            const library = await lab.init(FILES)
+            const {change} = await carryOut(library, {kind: 'delete', path: 'Drums'})
+            damage('kick', damaged)
+            expect(await refusal(carryOut(library, {kind: 'undo', change})))
+                .toMatchObject({code: 'MISSING_CONTENT', details: ['Drums/kick.wav']})
+            expect(await library.status()).toMatchObject({head: change, pending: false, waiting: []})
+        })
+
+    test('a good copy of the same audio under another name heals a damaged stored file', async () => {
         const library = await lab.init(FILES)
         const {change} = await carryOut(library, {kind: 'delete', path: 'Drums'})
-        fs.chmodSync(path.join(lab.data, 'store', hashOf('kick').slice(0, 2), hashOf('kick')), 0o644)
-        fs.writeFileSync(path.join(lab.data, 'store', hashOf('kick').slice(0, 2), hashOf('kick')), 'kic')
-        expect(await refusal(carryOut(library, {kind: 'undo', change})))
-            .toMatchObject({code: 'MISSING_CONTENT', details: ['Drums/kick.wav']})
-        expect(await library.status()).toMatchObject({head: change, pending: false, waiting: []})
+        damage('kick', 'kicK')
+        expect(lab.isStored('kick')).toBe(false)
+
+        await carryOut(library, {kind: 'add', sources: [lab.writeOutside('good.wav', 'kick')], into: ''})
+
+        expect(lab.isStored('kick')).toBe(true)
+        await carryOut(library, {kind: 'undo', change})
+        expect(lab.read('Drums/kick.wav')).toBe('kick')
     })
 })
 

@@ -1,6 +1,6 @@
-import {createHash} from "node:crypto"
+import {createHash, randomUUID} from "node:crypto"
 import {createReadStream} from "node:fs"
-import {chmod, mkdir, mkdtemp, rm, stat} from "node:fs/promises"
+import {chmod, link, mkdir, mkdtemp, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
@@ -18,16 +18,29 @@ export interface BlobStore {
 
     /**
      * Stores the content of each file and returns it in the order of the sources. When it returns, all of
-     * it is flushed and in place. The sources are left as they are.
+     * it is flushed and in place. The sources are left as they are. A damaged stored copy of one of the
+     * contents is replaced by a good one and kept beside it as `<hash>.damaged-<uuid>`.
      */
     ingest(sources: readonly string[]): Promise<readonly Content[]>
 
-    /** False if the content is missing or no longer matches its name. */
+    /** False if the content is missing or damaged. */
     verify(hash: ContentHash): Promise<boolean>
+
+    /** Reads the stored copy. It is damaged if it does not match its name or cannot be read. */
+    condition(hash: ContentHash): Promise<ContentCondition>
 }
+
+export type ContentCondition = 'sound' | 'missing' | 'damaged'
+
 
 const HASH = /^[0-9a-f]{64}$/
 const FILES_AT_ONCE = 8
+/** The errors that say this file cannot be read, rather than that something is wrong with the process. */
+const UNREADABLE = ['EIO', 'EACCES', 'EPERM', 'ENXIO', 'EBADMSG', 'EUCLEAN']
+
+export function isUnreadable(error: unknown): boolean {
+    return UNREADABLE.includes(errorCode(error) ?? '')
+}
 
 export async function hashFile(file: string): Promise<Content> {
     const digest = createHash('sha256')
@@ -73,39 +86,54 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return await sizeOf(hash) === size
     }
 
-    async function verify(hash: ContentHash): Promise<boolean> {
-        return await has(hash) && (await hashFile(pathOf(hash))).hash === hash
-    }
-
-    /** Throws if what is stored under this hash is not that content. */
-    async function checkStored(hash: ContentHash): Promise<void> {
-        if ((await hashFile(pathOf(hash))).hash !== hash) {
-            throw new ManagerError('MISSING_CONTENT',
-                `The stored copy of ${hash} is damaged: ${pathOf(hash)} no longer matches its name`, [hash])
+    async function condition(hash: ContentHash): Promise<ContentCondition> {
+        try {
+            if (!await has(hash)) {
+                return 'missing'
+            }
+            return (await hashFile(pathOf(hash))).hash === hash ? 'sound' : 'damaged'
+        } catch (e) {
+            if (errorCode(e) === 'ENOENT') {
+                return 'missing'
+            }
+            if (isUnreadable(e)) {
+                return 'damaged'
+            }
+            throw e
         }
     }
 
+    async function verify(hash: ContentHash): Promise<boolean> {
+        return await condition(hash) === 'sound'
+    }
+
     /**
-     * Gives a staged copy its final name. If that name is taken, the file there is checked and the staged
-     * copy is left to be dropped; a damaged one is neither replaced nor repaired.
+     * Gives a staged copy its final name. A sound file that has the name already is left, and the staged copy
+     * dropped. A damaged one gets a second name, so that it is kept, and the staged copy takes its place.
      */
     async function place(staged: string, hash: ContentHash): Promise<void> {
-        if (await has(hash)) {
-            return checkStored(hash)
+        const found = await condition(hash)
+        if (found === 'sound') {
+            return
         }
         const final = pathOf(hash)
         await chmod(staged, 0o444)
         // Before it gets the name: a file under a final name is always whole.
         await flushFile(staged)
         await mkdir(path.dirname(final), {recursive: true})
+        if (found === 'damaged') {
+            await link(final, `${final}.damaged-${randomUUID()}`)
+            // At once, so that the name is never without a file.
+            await rename(staged, final)
+            return
+        }
         try {
             await moveWithoutReplacing(staged, final)
         } catch (e) {
-            if (!(e instanceof ManagerError && e.code === 'PATH_TAKEN')) {
+            // Another call may have placed this name meanwhile.
+            if (!(e instanceof ManagerError && e.code === 'PATH_TAKEN' && await verify(hash))) {
                 throw e
             }
-            // Another call placed this name meanwhile.
-            await checkStored(hash)
         }
     }
 
@@ -145,5 +173,5 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         }
     }
 
-    return {has, holds, pathOf, ingest, verify}
+    return {has, holds, pathOf, ingest, verify, condition}
 }

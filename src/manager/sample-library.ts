@@ -273,13 +273,14 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
     }
 
-    /** Refuses a record without audio. */
+    /** Refuses a record without sound audio, which is read for that. */
     async function requireContent(records: ReadonlyMap<SampleId, SampleRecord>, deltas: readonly RecordDelta[]): Promise<void> {
         const needed = deltas.map(({after}) => after).filter(({id, content, deleted}) => {
             const current = records.get(id)
             return !current || current.content.hash !== content.hash || (current.deleted && !deleted)
         })
-        const stored = await mapLimited(needed, FILES_AT_ONCE, ({content}) => store.holds(content))
+        const stored = await mapLimited(needed, FILES_AT_ONCE,
+            async ({content}) => await store.holds(content) && store.verify(content.hash))
         const lacking = needed.filter((_, index) => !stored[index]).map(record => record.path)
         if (lacking.length > 0) {
             throw new ManagerError('MISSING_CONTENT', `The store lacks the audio of ${lacking.length} samples, such as `
