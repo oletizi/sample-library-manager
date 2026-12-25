@@ -13,7 +13,7 @@ The replacement gives every machine the same library and the same complete histo
 ## Principles set by the owner
 
 - **The journal determines every change.** A machine's sample folder is built from the journal. The state of a disk never decides what was added, edited, moved or deleted.
-- **No machine's loss may lose the history.** Every machine has all of it.
+- **No machine's loss may lose the shared history.** Every machine has all of it. Work not yet synced exists only where it was made.
 - **Each machine chooses which parts of the library it holds.** One machine with a large disk, backed up daily to a remote location, holds everything.
 - **Files are managed with our own tools**, not the Finder.
 - **Reuse existing technology** rather than inventing it. No database.
@@ -59,6 +59,12 @@ Run on one Mac using a real library's list of 260,145 file names, with no audio 
 | Undo a bad delete, keeping later work | Correct |
 | History size | 54 MB |
 
+Smaller tests settled some rules below:
+
+- A conflict copy whose record had been removed came back, with no warning, after merging with a machine that had made the same copy. Marking the record deleted instead made git flag it.
+- Of twelve machines pushing at once to one shared branch, one succeeded. With a separate ref for each, all twelve did.
+- In a real library of about 19,000 files, 1,137 distinct contents appear at more than one path (2,296 files). Identical audio at two paths is normal.
+
 Not tested: rsync, SSH, Linux, applying large changes to real folders, and anything with real audio at this scale.
 
 ## Design
@@ -77,13 +83,17 @@ Not tested: rsync, SSH, Linux, applying large changes to real folders, and anyth
 - **Audio store:** files named by SHA-256 of their content, never modified once written.
 - **Sample folder:** ordinary files at their library paths, for the parts this machine holds.
 
-The journal and store sit outside the sample folder. The store must be on the same disk as the folder so files can share disk blocks. That works on APFS, Btrfs and XFS. Elsewhere (ext4, HFS+), the parts a machine holds take twice their size, and `init` and `join` say so and ask first.
+The journal and store sit outside the sample folder. The store must be on the same disk as the folder so files can share disk blocks. `init` and `join` test for this directly. Where it is missing (ext4 and HFS+, for example), the parts a machine holds take twice their size, and the owner is asked first.
 
 ### The journal
 
-One text record per sample, named by a permanent ID, holding its library path, content hash and size. Fields are spaced apart so that git can merge a rename on one machine with an edit on another.
+One text record per sample, named by a permanent ID, holding its library path, content hash, size and whether it is deleted. "Sample" here means any file in the library: presets, instruments and `meta.json` files are included.
 
-Each change is one git commit made by the API. Its message states the action (add, edit, move, delete, undo, redo), the machine, and what it was applied to. The commit hash is the change's ID. A folder move is one change, though it rewrites many records.
+- **Deleting marks the record; it does not remove it.** Otherwise a merge can bring it back.
+- **Records are strict.** The format has a version and one exact way to write each record. Malformed records and unknown versions are refused.
+- **Paths are safe.** They are relative, stored in one Unicode form (NFC), and cannot contain `..`, line breaks, or lead outside the folder through a link. A file and a folder cannot share a path.
+
+Each change is one git commit made by the API. Its message states the action (add, edit, move, delete, undo, redo), the machine, and what it was applied to. The commit hash is the change's ID. These details are structured, so undo and `log` never have to parse prose. A folder move is one change, though it rewrites many records.
 
 History is never rewritten. The repository has no hooks, and nothing works on a checked-out copy of the records.
 
@@ -100,14 +110,16 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 | `status` | Unrecorded files, conflicts, missing audio, unreachable machines |
 | `ls`, `find` | Browse and search the whole library, held here or not |
 | `log`, `show` | History, by path, machine or date |
-| `undo`, `redo` | Reverse or reapply a change, or part of one by path |
-| `restore --at <change or time> --to <folder>` | Rebuild an earlier state elsewhere |
+| `undo`, `redo` | Reverse a change or reapply an undone one, whole or by path |
+| `restore --at <change> --to <folder>` | Rebuild an earlier state elsewhere |
 | `resolve` | Settle a conflict |
 | `check` | Verify stored audio against its hashes, and this machine's setup |
 
 `rm`, `mv`, `undo` and `redo` show what they will affect. Anything touching more than 100 samples asks first **(proposed)**.
 
-If a sample has changed again since, `undo` leaves it alone, reports it and handles the rest. A time given to `restore` means the library as this machine had it then, since offline machines share no single timeline.
+`undo` works field by field: undoing a rename does not disturb a later edit to the same sample. A field that has changed again since is left alone and reported, and the rest is handled. Paths given to `undo` refer to where samples were in that change. Every undo and redo names the change it acts on. Merges cannot be undone; resolving a conflict is an ordinary change and can be.
+
+`restore` takes a change, not a time, because offline machines share no single timeline. `log` finds the change by date. If any audio is unavailable, `restore` lists it and reports failure.
 
 ### The sample folder
 
@@ -120,7 +132,13 @@ The API updates the folder from the journal, and compares the two only to protec
 | A new file | Shown as unrecorded until `record` or `add` |
 | A new file at a path the library already uses, held here or not | Refused, and the owner picks another name |
 
-A small local file notes which change the folder reflects and the size and date of each file written, so edits can be spotted without rehashing everything. It can be rebuilt at any time and is not a source of truth.
+Each machine keeps a local note of what it wrote: the sample, the content hash, and the file's size and date. The hash matters most, because it says **which version an edit started from**:
+
+- If the library still has that version, `record` makes a normal edit.
+- If the sample has changed since, `record` creates a conflict and both versions are kept.
+- If the note is lost, files are rehashed. Content matching a known version of that sample is trusted; anything else is treated as a possible edit and protected.
+
+Size and date only speed up `status`. Before any file is replaced or removed it is moved aside and rehashed, and if it is not what was expected it is kept and reported. A program holding a file open can still write to it during that step, so the owner should not sync over files an application is saving.
 
 Files still being written are not recorded. `.DS_Store` is ignored. Modification dates and Mac-only attributes are not kept. Links and file names containing line breaks are refused.
 
@@ -128,18 +146,38 @@ Files still being written are not recorded. `.DS_Store` is ignored. Modification
 
 Each machine's choice of folders is itself recorded in the journal. All machines can list, search, move, delete and undo any sample, whether or not they hold it.
 
-`release` removes files from this machine only after confirming that the machine holding everything has verified copies. It is not a delete and does not affect the library.
+The choice is a list of paths, and the most specific one wins:
+
+- New samples under a held path are held.
+- A sample moved out of a held path leaves this machine; one moved in arrives.
+- `mv` on a folder updates every machine's list to match, so a held folder stays held under its new name.
+- Folders exist only through the samples in them, so empty folders are not kept.
+
+`release` removes files from this machine, never from the library. It refuses if there are unrecorded edits, or if the machine holding everything has not verified a copy of every version being removed. Audio is kept while any other held sample uses it. The remote backup is daily, so audio released on the day it was archived is briefly protected only by that machine **(proposed: accepted)**.
 
 ### Syncing
 
-Machines talk over SSH, and any two can sync. A connection in one direction is enough, because the connecting side both fetches and sends.
+Machines talk over SSH, and any two can sync. A connection in one direction is enough, because the connecting side both fetches and sends. History travels by git, and audio by rsync.
 
-1. Send new audio, verified by hash on arrival under a temporary name.
-2. Then send the history that refers to it, so a record never arrives anywhere before its audio has reached the machine that holds everything.
-3. Fetch the others' history and merge it.
-4. Fetch audio for the folders held here, then update the folder.
+Each machine moves only its own head of the journal. Each machine has a permanent ID, and a wiped machine that rejoins gets a new one. Others deliver history to a separate ref under their own ID, and nothing is ever force-pushed. The head moves only if it is still where the operation found it; otherwise the operation starts again from the new head. Delivering history therefore cannot disturb work in progress.
 
-If the machine that holds everything is unreachable, others still exchange history. Audio that has not reached it is listed by `status` as not yet safe.
+`sync` does this:
+
+1. Send the full machine any audio it lacks and this machine has, including old versions and audio that came from others. Audio is verified by hash on arrival, under a temporary name.
+2. Exchange history and merge it.
+3. Fetch audio for the folders held here, then update the folder. An old file stays until its replacement has arrived and been verified.
+
+If the full machine is unreachable, history is still exchanged, so a record can arrive before its audio. `status` therefore tells these apart:
+
+| State | Meaning |
+|---|---|
+| Local only | Not yet synced to any machine |
+| Not archived | Shared, but the full machine has not verified the audio |
+| Archived | The full machine has verified the audio |
+| Not held | Archived, and not wanted here |
+| Missing | No reachable machine has the audio |
+
+The tool cannot see the remote backup, so it never claims that something is backed up. A machine has another's changes only once its own head includes them, and `sync` reports "delivered" and "applied" separately.
 
 A machine's folder changes only when the owner runs `sync` or another command there.
 
@@ -149,11 +187,20 @@ A machine's folder changes only when the owner runs `sync` or another command th
 |---|---|
 | One sample edited on two machines | Both kept: one keeps the name, the other becomes a new sample beside it |
 | Two different samples at the same path | One keeps the name, the other is renamed beside it |
-| Two identical samples added at the same path | Treated as one |
+| Two identical samples added at the same path | Treated as one; the other record points to it |
 | Edited on one machine, deleted on another | The edit is kept |
 | Moved to two different places | One place is used |
 
-Where one must win, a fixed rule based on the records' contents decides, so every machine reaches the same answer without comparing clocks. It is arbitrary, not a judgement. Every case is listed by `status`, nothing is discarded, and a conflict never blocks other samples.
+Git finds which records changed on both sides, and our own rules settle them field by field. After each merge the whole library is checked for clashing paths, which git cannot see.
+
+These must hold however many machines merge, in whatever order:
+
+- All machines reach the same library, though their merge commits may differ.
+- Winners, and the names and IDs of conflict copies, are worked out only from the conflicting records, never from clocks or chance. Two machines settling the same conflict produce the same copy, not two.
+- A settled conflict stays settled unless there is a genuinely new edit.
+- The losing choice, such as the other destination of a move, is kept in the conflict's record.
+
+Which one wins is arbitrary, not a judgement. Every case is listed by `status`, nothing is discarded, and a conflict never blocks other samples.
 
 Paths count as the same if they differ only by letter case or accent encoding, because macOS treats them so.
 
@@ -161,20 +208,23 @@ Paths count as the same if they differ only by letter case or accent encoding, b
 
 The first library is created with `init` on the machine with the most complete copy. `join` then matches the new machine's files against it by content:
 
-- Content already in the library is recognised, even at a different path. The library's path is used.
-- Content the library lacks is offered as additions.
-- The same path with different content is handled as a conflict.
+- **Same path, same content:** already in the library.
+- **Same path, different content:** handled as a conflict.
+- **Same content, different path:** the owner chooses, folder by folder, between "this was moved" and "this is another copy". Nothing is collapsed silently.
+- **New content:** offered as additions.
 
-`join` shows this as a preview and changes nothing until confirmed. The existing folder is kept, untouched, until the owner removes it. Interrupting `join` is safe because the new folder is built separately.
+Audio is stored once however many samples use it, but each stays a separate sample.
+
+`join` shows this as a preview and changes nothing until confirmed. The new folder is built separately, so an interrupted join can simply be run again. The existing folder is kept, untouched. Before the owner retires it, `check` confirms that every file in it is in the library.
 
 ### Safety
 
 - Audio enters the store before the record that names it, so an interrupted operation can leave unused audio but not a record without audio.
 - Stored audio is never deleted in this version, including old versions and deleted samples **(proposed)**, except copies removed by `release`.
 - One operation at a time per machine, enforced with a lock.
-- An operation is recorded entirely or not at all, and the folder can always be rebuilt from the journal.
-- New work exists only on the machine that made it until `sync` completes.
-- The backup of the machine that holds everything must include its journal and audio store. A restore from it is tested before the old copies are retired.
+- Each operation goes in order: store and verify audio, flush it to disk, record the change, update the folder. A change is recorded entirely or not at all. If updating the folder is interrupted, the change stands, `status` shows it as pending, and the next command finishes it.
+- Files in the folder never share storage with the store in a way that lets an edit reach it. Block sharing is allowed, hard links are not.
+- The backup of the machine that holds everything must include its audio store. If that machine is restored from an older backup, it gets the current history from the others, asks them for audio it lacks, and lists anything still missing. That recovery is tested before the old copies are retired.
 - SSH host keys are always verified. A new machine address is used only after the owner accepts it.
 
 ## Constraints
@@ -197,10 +247,24 @@ No real library is converted until phase 2 passes on copies.
 
 ## Tests that must pass
 
-Phase 1: byte-for-byte undo and restore; missing files put back; unrecorded edits never overwritten; every operation interrupted at several points; disk full; operations at 260,000 records.
+Phase 1:
 
-Phase 2, on at least two Macs and one Linux machine over real SSH: every conflict in both merge orders with a wrong clock; one-way and dropped connections; a long-absent machine returning; a wiped machine rebuilt from another; joining a drifted copy; case and accent differences; refusing to release audio the full machine lacks; restoring the full machine from its backup.
+- Undo and restore are byte for byte, and undoing a rename keeps a later edit.
+- An edit that leaves size and date unchanged is caught by `check`, and before anything overwrites it. Edits survive losing the local note.
+- Missing files are put back, and unrecorded edits are never overwritten.
+- Every operation is interrupted at each step and then finished; disk full.
+- `status`, listing, and updating a real folder are timed separately at 260,000 samples.
+
+Phase 2, on at least two Macs and one Linux machine over real SSH:
+
+- Generated tests with three or more simulated machines making random changes and merging in random orders, including repeated merges and long-absent machines. All must end with the same library and no duplicate conflict copies.
+- An edit made from an old version, against a newer one arriving.
+- Versions created and replaced while offline still reach the full machine.
+- The full machine unreachable, then back; then restored from an older backup.
+- Simultaneous syncs, and one-way and dropped connections.
+- Joining a drifted copy with moved, duplicated and conflicting files, interrupted and repeated.
+- Case and accent differences; release refused when it should be; a wiped machine rebuilt from another.
 
 ## Left to the builder
 
-Module layout, record syntax, argument parsing, output format, how unfinished files are detected, and where the journal and store live by default.
+Module layout, exact record syntax, the merge algorithm (within the rules above), argument parsing, output format, how unfinished files are detected, and where the journal and store live by default.
