@@ -23,6 +23,7 @@ test('keeps the data beside the folder', () => {
         staging: `${data}/staging`,
         aside: `${data}/aside`,
         state: `${data}/folder-state`,
+        recorded: `${data}/recorded-files`,
         lock: `${data}/lock`,
         machine: `${data}/machine.json`,
     })

@@ -1,11 +1,11 @@
-import {Stats} from "node:fs"
 import {lstat, realpath} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {mapLimited} from "@/manager/files"
+import {identity, mapLimited} from "@/manager/files"
 import {DiskFile, FolderListing, FolderScan, listFolder, locate, scanListing} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Layout, statsIfAny} from "@/manager/layout"
+import {DraftPlan} from "@/manager/planner"
 import {isRecordablePath} from "@/manager/record"
 import {Ingest, LibraryPath, Plan, Seen} from "@/manager/types"
 
@@ -28,8 +28,7 @@ function quoted(names: readonly string[]): string {
 export async function lineage(file: string): Promise<Set<string>> {
     const found = new Set<string>()
     for (let name = file; ; name = path.dirname(name)) {
-        const {dev, ino} = await lstat(name)
-        found.add(`${dev}:${ino}`)
+        found.add(identity(await lstat(name)))
         if (path.dirname(name) === name) {
             return found
         }
@@ -38,7 +37,6 @@ export async function lineage(file: string): Promise<Set<string>> {
 
 /** Refuses sources that lie in the library or its data, or that hold them. */
 async function requireOutside(sources: readonly string[], {folder, data}: Layout): Promise<void> {
-    const identity = ({dev, ino}: Stats): string => `${dev}:${ino}`
     const own = [folder, await realpath(data)]
     const ours = new Set(await Promise.all(own.map(async name => identity(await lstat(name)))))
     const around = new Set((await Promise.all(own.map(lineage))).flatMap(names => [...names]))
@@ -129,8 +127,8 @@ export async function viewFolder(folder: string, state: FolderState, now: Date, 
     return {scan, fileAt, settling}
 }
 
-/** Notes in the plan how each source looked, for apply to compare. */
-export function withSeen(plan: Plan, seenAt: ReadonlyMap<string, Seen>): Plan {
+/** Finishes a plan: notes how each source looked, for apply to compare. */
+export function withSeen(plan: DraftPlan, seenAt: ReadonlyMap<string, Seen>): Plan {
     return {
         ...plan, ingests: plan.ingests.map((ingest): Ingest => {
             const seen = seenAt.get(ingest.source)
@@ -146,6 +144,7 @@ export function withSeen(plan: Plan, seenAt: ReadonlyMap<string, Seen>): Plan {
 export async function requireUnchanged(ingests: readonly Ingest[]): Promise<void> {
     const same = await mapLimited(ingests, FILES_AT_ONCE, async ({source, seen}) => {
         const found = await statsIfAny(lstat, source)
+        // A plan can come from outside as JSON, without what the type promises.
         return seen !== undefined && found !== null && found.isFile()
             && found.size === seen.size && found.mtimeMs === seen.mtimeMs
     })

@@ -27,7 +27,7 @@ let journal: GitJournal
 beforeEach(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-'))
     dir = path.join(root, 'journal.git')
-    journal = await createJournal(runner, dir, machine)
+    journal = await createJournal(runner, dir, machine, () => new Date())
 })
 
 afterEach(() => {
@@ -71,8 +71,8 @@ describe('a new journal', () => {
     })
 
     test('is refused where the folder is not empty', async () => {
-        await expect(createJournal(runner, root, machine)).rejects.toMatchObject({code: 'ALREADY_EXISTS'})
-        await expect(createJournal(runner, dir, machine)).rejects.toMatchObject({code: 'ALREADY_EXISTS'})
+        await expect(createJournal(runner, root, machine, () => new Date())).rejects.toMatchObject({code: 'ALREADY_EXISTS'})
+        await expect(createJournal(runner, dir, machine, () => new Date())).rejects.toMatchObject({code: 'ALREADY_EXISTS'})
     })
 
     test('uses SHA-1 where git defaults to another object format', async () => {
@@ -80,7 +80,7 @@ describe('a new journal', () => {
             run: (command, args, options) =>
                 runner.run(command, args, {...options, env: {GIT_DEFAULT_HASH: 'sha256'}}),
         }
-        const made = await createJournal(sha256, path.join(root, 'sha'), machine)
+        const made = await createJournal(sha256, path.join(root, 'sha'), machine, () => new Date())
         expect(await made.head()).toMatch(/^[0-9a-f]{40}$/)
         await made.commit(await made.head(), meta, [a])
         expect((await made.records()).size).toBe(1)
@@ -92,7 +92,7 @@ describe('a new journal', () => {
                 ? Promise.resolve(Buffer.from('git version 2.37.9\n'))
                 : runner.run(command, args, options),
         }
-        await expect(createJournal(old, path.join(root, 'other'), machine))
+        await expect(createJournal(old, path.join(root, 'other'), machine, () => new Date()))
             .rejects.toMatchObject({code: 'TOOL_MISSING'})
     })
 })
@@ -100,13 +100,13 @@ describe('a new journal', () => {
 describe('openJournal', () => {
     test('opens an existing journal', async () => {
         await journal.commit(await journal.head(), meta, [a])
-        const opened = await openJournal(runner, dir, machine)
+        const opened = await openJournal(runner, dir, machine, () => new Date())
         expect((await opened.records()).get(a.id)).toEqual(a)
     })
 
     test('throws NO_LIBRARY where there is no journal', async () => {
-        await expect(openJournal(runner, path.join(root, 'none'), machine)).rejects.toMatchObject({code: 'NO_LIBRARY'})
-        await expect(openJournal(runner, root, machine)).rejects.toMatchObject({code: 'NO_LIBRARY'})
+        await expect(openJournal(runner, path.join(root, 'none'), machine, () => new Date())).rejects.toMatchObject({code: 'NO_LIBRARY'})
+        await expect(openJournal(runner, root, machine, () => new Date())).rejects.toMatchObject({code: 'NO_LIBRARY'})
     })
 
     test.each([
@@ -121,14 +121,14 @@ describe('openJournal', () => {
         } else {
             fs.writeFileSync(ref, content)
         }
-        await expect(openJournal(runner, dir, machine)).rejects.toMatchObject({
+        await expect(openJournal(runner, dir, machine, () => new Date())).rejects.toMatchObject({
             code: 'BAD_RECORD', message: expect.stringMatching(/damaged.*history may be recoverable/),
         })
     })
 
     test.each(['2\n', '1', '1\n\n'])('throws BAD_RECORD for the format %j', async format => {
         await commitRaw({format}, goodMessage)
-        await expect(openJournal(runner, dir, machine)).rejects.toMatchObject({code: 'BAD_RECORD'})
+        await expect(openJournal(runner, dir, machine, () => new Date())).rejects.toMatchObject({code: 'BAD_RECORD'})
     })
 })
 
@@ -204,7 +204,7 @@ describe('commit', () => {
                 return runner.run(command, args, options)
             },
         }
-        const second = await openJournal(racing, dir, machine)
+        const second = await openJournal(racing, dir, machine, () => new Date())
         await expect(second.commit(h, meta, [b])).rejects.toMatchObject({code: 'STALE_PLAN'})
         expect([...(await journal.records()).keys()]).toEqual([a.id])
         expect(await tmpRefs()).toBe('')
@@ -242,7 +242,7 @@ describe('commit', () => {
                 await journal.commit(await journal.head(), meta, [b])
             }
         })
-        const id = await (await openJournal(late, dir, machine)).commit(h, meta, [a])
+        const id = await (await openJournal(late, dir, machine, () => new Date())).commit(h, meta, [a])
         expect(await journal.records(id)).toEqual(new Map([[a.id, a]]))
         expect(await journal.head() === id).toBe(!followed)
         expect(await tmpRefs()).toBe('')
@@ -264,7 +264,7 @@ describe('commit', () => {
             },
         }
         const h = await journal.head()
-        const opened = await openJournal(broken, dir, machine)
+        const opened = await openJournal(broken, dir, machine, () => new Date())
         await expect(opened.commit(h, meta, [a])).rejects.toBe(first)
         expect(await tmpRefs()).toBe('')
     })
@@ -317,7 +317,7 @@ describe('changes', () => {
         const [newest, oldest] = await journal.changes()
         const {id: newestId, at, ...rest} = newest
         expect(newestId).toBe(id)
-        expect(rest).toEqual(full)
+        expect(rest).toEqual({...full, machineName: machine.name})
         expect(Math.abs(at.getTime() - Date.now())).toBeLessThan(60_000)
         expect(oldest.kind).toBe('init')
         expect(await git(['log', '-1', '--format=%B'])).toBe(`${full.summary}\n\n${JSON.stringify(full)}`)
@@ -380,7 +380,7 @@ describe('git settings and hooks', () => {
         fs.mkdirSync(hooks)
         fs.writeFileSync(path.join(hooks, 'reference-transaction'), `#!/bin/sh\ntouch '${marker}'\n`, {mode: 0o755})
         fs.appendFileSync(path.join(dir, 'config'), `[core]\n\thooksPath = ${hooks}\n`)
-        const opened = await openJournal(runner, dir, machine)
+        const opened = await openJournal(runner, dir, machine, () => new Date())
         await opened.commit(await opened.head(), meta, [a])
         expect(await opened.problems()).toEqual([expect.stringContaining(hooks)])
         expect(fs.existsSync(marker)).toBe(false)

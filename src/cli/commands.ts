@@ -156,14 +156,19 @@ async function requireNewPath({args}: Context, library: SampleLibrary, from: Lib
     // A slash at the end asks for the sample to go into a folder of that name, even one that is not there yet.
     const isIntoNew = typedTo.endsWith('/')
         && (await library.list(from)).some(record => pathKey(record.path) === pathKey(from))
-    // Only the letter case changes.
-    if (!isIntoNew && to !== '' && pathKey(from) === pathKey(to)) {
+    // Only the letter case changes, or a folder would go into itself, which the plan refuses.
+    if (!isIntoNew && to !== '' && isUnder(to, from)) {
         return
     }
     const isFolder = isIntoNew || to === '' || (await statsIfAny(stat, path.join(library.folder, to)))?.isDirectory()
         || (await library.list(to)).some(record => isUnder(record.path, to) && pathKey(record.path) !== pathKey(to))
     if (isFolder) {
-        const meant = path.join(typedTo, path.basename(from))
+        // The name of a sample with a slash after it can only mean that name.
+        const meant = pathKey(from) === pathKey(to) ? typedTo.replace(/\/+$/, '') : path.join(typedTo, path.basename(from))
+        const target = pathKey(from) === pathKey(to) ? to : path.posix.join(to, path.basename(from))
+        if (target === from) {
+            throw new ManagerError('NOTHING_TO_DO', `${JSON.stringify(from)} is there already`, [from])
+        }
         const marker = typedFrom.startsWith('-') || meant.startsWith('-') ? ['--'] : []
         throw new ManagerError('PATH_TAKEN', `${JSON.stringify(typedTo)} names a folder, and mv takes the whole new path. `
             + `Did you mean: ${['sample-library mv', ...marker, quoted(typedFrom), quoted(meant)].join(' ')}`, [to])
@@ -223,12 +228,12 @@ async function operationFor(context: Context, library: SampleLibrary, name: stri
 }
 
 async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
-    const {args: {since, until, limit, positionals}} = context
+    const {args: {since, until, limit, machine, positionals}} = context
     // Before the library is read, so that a mistake is told at once.
     const filter = {
         since: since === undefined ? undefined : parseDay('since', since),
         until: until === undefined ? undefined : parseDay('until', until),
-        limit: limit === undefined ? undefined : parseLimit(limit),
+        limit: limit === undefined ? undefined : parseLimit(limit), machine,
     }
     const changes = await library.log({...filter, path: await part(context, library, positionals[0])})
     if (changes.length === 0 && !context.json) {

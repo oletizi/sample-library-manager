@@ -7,7 +7,7 @@ import {chmod, copyFile, lstat, mkdir, rm, stat, utimes} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, flushFile, mapLimited} from "@/manager/files"
+import {errorCode, flushPath, mapLimited} from "@/manager/files"
 import {SampleRecord} from "@/manager/types"
 
 const FILES_AT_ONCE = 8
@@ -128,7 +128,7 @@ export async function copyAcross(records: readonly SampleRecord[], into: string,
             await copyFile(from, file)
         }
         await makeWritable(file)
-        await (isMarking ? mark(file, record) : flushFile(file))
+        await (isMarking ? mark(file, record) : flushPath(file))
     }
 
     await makeFolders(records, into)
@@ -140,7 +140,7 @@ export async function copyAcross(records: readonly SampleRecord[], into: string,
         await mapLimited(records, FILES_AT_ONCE, async record => {
             const file = path.join(into, record.path)
             await utimes(file, now, now)
-            await flushFile(file)
+            await flushPath(file)
         })
     }
 }

@@ -142,3 +142,42 @@ test('help for a command, an empty log, and what may take long', async () => {
     fs.rmSync(lab.config)
     expect((await lab.cli('init', lab.folder)).err).toBe('')
 })
+
+test('mv to where the sample is says so instead of suggesting nonsense', async () => {
+    await lab.init({'x.wav': 'x', 'D/k.wav': 'k', 'D/E/m.wav': 'm'})
+    const before = lab.snapshot()
+    for (const [from, to] of [['x.wav', 'x.wav/'], ['x.wav', './'], ['D/k.wav', 'D/'], ['D/k.wav', 'D'], ['D/E', 'D'], ['D', 'D/']]) {
+        const refused = await lab.cli('mv', from, to)
+        expect({from, to, code: refused.code, err: refused.err}).toEqual({from, to, code: 1,
+            err: expect.stringMatching(/already/)})
+        expect(refused.err).not.toContain('Did you mean')
+    }
+    expect((await lab.cli('mv', 'x.wav', 'X.wav/')).err).toContain('Did you mean: sample-library mv x.wav X.wav')
+    expect((await lab.cli('mv', 'D', 'D/E')).err).toContain('into itself')
+    expect(lab.snapshot()).toEqual(before)
+})
+
+test('an option without a value that is given twice has to say the same', async () => {
+    await lab.init({'a.wav': 'a'})
+    for (const words of [['--dry-run', '--dry-run=false'], ['--dry-run=false', '--dry-run'], ['--dry-run', '--dry-run', 'false']]) {
+        const {code, err} = await lab.cli('rm', 'a.wav', ...words)
+        expect({words, code, err}).toEqual({words, code: 2, err: expect.stringContaining('--dry-run')})
+    }
+    expect(await lab.ok('rm', 'a.wav', '--dry-run', '--dry-run=true')).toContain('Dry run')
+    expect(Object.keys(lab.snapshot())).toEqual(['a.wav'])
+})
+
+test('log shows the changes of one machine, and show names it', async () => {
+    lab.write('Samples/a.wav', 'a')
+    await lab.ok('init', lab.folder, '--accept-double-space', '--name', 'Studio Mac')
+    await lab.ok('mv', 'a.wav', 'b.wav')
+    const count = async (machine: string): Promise<number> =>
+        JSON.parse(await lab.ok('log', '--json', '--machine', machine)).length
+    const [change] = JSON.parse(await lab.ok('log', '--json'))
+    expect(change.machineName).toBe('Studio Mac')
+    expect(await count('studio mac')).toBe(3)
+    expect(await count(change.machine)).toBe(3)
+    expect(await count('Studio')).toBe(0)
+    expect(await lab.ok('show', change.id)).toContain('machine Studio Mac')
+    expect(await lab.ok('log', '--help')).toContain('--machine')
+})

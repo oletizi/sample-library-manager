@@ -1,5 +1,4 @@
 import {randomUUID} from "node:crypto"
-import {Stats} from "node:fs"
 import {lstat, mkdir, readdir, realpath, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore} from "@/manager/blob-store"
@@ -7,7 +6,7 @@ import {cloneContents} from "@/manager/clone-contents"
 import {copyAcross, foldersOf, makeWritable} from "@/manager/copy-across"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner, removeCopies} from "@/manager/file-cloner"
-import {errorCode, flushFile, flushFolder, mapLimited, moveWithoutReplacing} from "@/manager/files"
+import {errorCode, flushPath, identity, mapLimited, moveWithoutReplacing} from "@/manager/files"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {lineage} from "@/manager/plan-input"
 import {CommandRunner} from "@/manager/process"
@@ -30,8 +29,6 @@ const TARGET_TAKEN = ['ENOTEMPTY', 'EEXIST', 'ENOTDIR']
 function alreadyExists(target: string): ManagerError {
     return new ManagerError('ALREADY_EXISTS', `Can only restore to a new or empty folder, not ${target}`, [target])
 }
-
-const identity = ({dev, ino}: Stats): string => `${dev}:${ino}`
 
 /** Refuses a target that cannot be restored to, and returns it below the real path of its parent. */
 async function requireTarget(to: string, {layout: {folder, data}, deviceOf}: RestoreDeps): Promise<string> {
@@ -96,7 +93,7 @@ async function cloneHere(records: readonly SampleRecord[], into: string, work: s
         await makeWritable(to)
         // A clone that shares its blocks is on the disk as the stored file is.
         if (!cloner.sharesBlocks) {
-            await flushFile(to)
+            await flushPath(to)
         }
         await mkdir(path.dirname(file), {recursive: true})
         // Never rename(): a disk may treat as one two names that the journal keeps apart.
@@ -111,7 +108,7 @@ async function build(records: readonly SampleRecord[], into: string, work: strin
     } else {
         await copyAcross(records, into, deps.store)
     }
-    await mapLimited(foldersOf(records, into), FILES_AT_ONCE, flushFolder)
+    await mapLimited(foldersOf(records, into), FILES_AT_ONCE, flushPath)
 }
 
 /**
@@ -136,6 +133,6 @@ export async function restoreRecords(
         await removeCopies(deps.runner, partial).catch(() => undefined)
         throw e
     }
-    await flushFolder(path.dirname(target))
+    await flushPath(path.dirname(target))
     return {written: records.length}
 }

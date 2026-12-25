@@ -238,14 +238,12 @@ test('a base hash survives when the same head is projected again and that is not
     expect(result.state.entries.get('b.wav')?.hash).toBe(hashOf('base'))
 })
 
-test('removes staging left by an interrupted projection, and refuses files nobody can place', async () => {
+test('removes an aside folder that never began, and refuses files nobody can place', async () => {
     const lab = newLab()
     const state = await lab.given([record(1, 'a.wav', 'base')], {'a.wav': 'base'})
-    fs.mkdirSync(path.join(lab.staging, 'project-old', 'files'), {recursive: true})
     const lost = path.join(lab.aside, '00000000-0000-4000-8000-000000000000')
     fs.mkdirSync(lost, {recursive: true})
     await lab.project(HEAD_1, [record(1, 'a.wav', 'base')], state)
-    expect(fs.readdirSync(lab.staging)).toEqual([])
     expect(fs.existsSync(lost)).toBe(false)
 
     fs.mkdirSync(lost)

@@ -22,6 +22,7 @@ const OPTIONS = {
     'since': {type: 'string', requiresArg: true, describe: 'from this day (2026-03-05) or moment on'},
     'until': {type: 'string', requiresArg: true, describe: 'up to and including this day, or before this moment'},
     'limit': {type: 'string', requiresArg: true, describe: 'at most this many changes'},
+    'machine': {type: 'string', requiresArg: true, describe: 'only changes made on this machine, by its name or ID'},
     'at': {type: 'string', requiresArg: true, describe: 'the change to rebuild the library as of'},
     'to': {type: 'string', requiresArg: true, describe: 'new or empty folder to write to'},
 } as const satisfies Record<string, Options>
@@ -53,7 +54,7 @@ export const COMMANDS: readonly Command[] = [
     command('status', 'Show what is not recorded, and anything wrong', 0, 0),
     command('ls [path]', 'List samples', 0, 1),
     command('find <text>', 'List samples whose path contains the text', 1, 1),
-    command('log [path]', 'Show the history, newest first', 0, 1, 'since', 'until', 'limit'),
+    command('log [path]', 'Show the history, newest first', 0, 1, 'since', 'until', 'limit', 'machine'),
     command('show <change>', 'Show what a change did', 1, 1),
     command('undo <change> [path]', 'Reverse a change, or its part under a path', 1, 2),
     command('redo <change> [path]', 'Reapply an undone change', 1, 2),
@@ -75,6 +76,7 @@ export interface Arguments {
     readonly since?: string
     readonly until?: string
     readonly limit?: string
+    readonly machine?: string
     readonly at?: string
     readonly to?: string
 }
@@ -89,13 +91,23 @@ const isOptionName = (name: string): name is OptionName => name in OPTIONS
 
 /**
  * Refuses what yargs would get wrong: any value but "true" counts as false to it, so that --dry-run=yes would
- * carry the command out; and a word such as -dash.wav is taken apart into letters.
+ * carry the command out; of two values the last would count, and nothing tells which one was meant; and a word
+ * such as -dash.wav is taken apart into letters.
  */
 function requireUnderstood(words: readonly string[]): void {
+    const given = new Map<OptionName, string>()
     words.forEach((word, index) => {
-        const [, name = '', value = ''] = /^--([^=]+)=(.*)$/s.exec(word) ?? []
-        if (isOptionName(name) && OPTIONS[name].type === 'boolean' && value !== 'true' && value !== 'false') {
-            throw new UsageError(`--${name} takes no value, or true or false, not ${JSON.stringify(value)}`)
+        const [, name = '', typed] = /^--([^=]+)(?:=(.*))?$/s.exec(word) ?? []
+        if (isOptionName(name) && OPTIONS[name].type === 'boolean') {
+            const next = words[index + 1]
+            const value = typed ?? (next === 'false' ? next : 'true')
+            if (value !== 'true' && value !== 'false') {
+                throw new UsageError(`--${name} takes no value, or true or false, not ${JSON.stringify(value)}`)
+            }
+            if ((given.get(name) ?? value) !== value) {
+                throw new UsageError(`--${name} was given both as true and as false`)
+            }
+            given.set(name, value)
         }
         // There are no options of one letter. A plain number is left to be an argument.
         if (/^-[^-]/.test(word) && !/^-\d+(\.\d+)?$/.test(word)) {
@@ -166,7 +178,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         command: found ?? asked ?? null, positionals, help, version,
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
-        at: text('at'), to: text('to'),
+        machine: text('machine'), at: text('at'), to: text('to'),
     }
 }
 

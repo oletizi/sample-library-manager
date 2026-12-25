@@ -1,6 +1,6 @@
 import {readFile, unlink} from "node:fs/promises"
 import path from "node:path"
-import {errorCode, flushFolder, replaceFile} from "@/manager/files"
+import {errorCode, flushPath, replaceFile} from "@/manager/files"
 import {ChangeId, Content, ContentHash, Ingest, LibraryPath} from "@/manager/types"
 
 /**
@@ -53,7 +53,7 @@ export async function dropNote(file: string): Promise<void> {
         }
         throw e
     }
-    await flushFolder(path.dirname(file))
+    await flushPath(path.dirname(file))
 }
 
 /** Notes the files for the change that is about to follow `from`. When it returns, the note is on the disk. */

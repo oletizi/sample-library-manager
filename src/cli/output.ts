@@ -182,7 +182,7 @@ export function changeLine({id, at, summary}: Change): string {
 
 export function showLines(change: Change, deltas: readonly RecordDelta[]): string[] {
     return [
-        `change ${short(change.id)}`, `date ${localTime(change.at)}`, change.summary,
+        `change ${short(change.id)}`, `date ${localTime(change.at)}`, `machine ${change.machineName}`, change.summary,
         ...change.target === undefined ? [] : [`reverses ${short(change.target)}`],
         '', ...sorted(deltas, wasAt).map(deltaLine),
     ]

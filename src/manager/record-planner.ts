@@ -2,8 +2,8 @@ import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {pathKey, toLibraryPath} from "@/manager/paths"
-import {assemblePlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
-import {Ingest, LibraryPath, Plan, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
+import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {UnrecordedFiles} from "@/manager/unrecorded"
 
 type Edit = FolderScan['edited'][number]
@@ -163,7 +163,7 @@ class CopyNames {
 
 /** The plan's new and changed samples, as they are found. */
 class Recording {
-    readonly ingests: Ingest[] = []
+    readonly ingests: DraftIngest[] = []
     readonly refused: LibraryPath[] = []
     /** Paths of the library as it will be. */
     private readonly library: Occupancy
@@ -225,7 +225,7 @@ class Recording {
 }
 
 export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf: (path: LibraryPath) => string,
-    settling: ReadonlySet<LibraryPath>): Plan {
+    settling: ReadonlySet<LibraryPath>): DraftPlan {
     const selected = select(op, input, settling)
     const {edited, unknown, skipped} = selected
     const recording = new Recording(input, selected, sourceOf)

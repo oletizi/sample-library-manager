@@ -4,7 +4,7 @@ import {chmod, link, mkdir, mkdtemp, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
-import {errorCode, flushFile, flushFolder, mapLimited, moveWithoutReplacing} from "@/manager/files"
+import {errorCode, flushPath, mapLimited, moveWithoutReplacing} from "@/manager/files"
 import {Content, ContentHash} from "@/manager/types"
 
 export interface BlobStore {
@@ -119,7 +119,7 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         const final = pathOf(hash)
         await chmod(staged, 0o444)
         // Before it gets the name: a file under a final name is always whole.
-        await flushFile(staged)
+        await flushPath(staged)
         await mkdir(path.dirname(final), {recursive: true})
         if (found === 'damaged') {
             await link(final, `${final}.damaged-${randomUUID()}`)
@@ -142,9 +142,9 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
      */
     async function flushNames(contents: readonly Content[]): Promise<void> {
         const folders = new Set(contents.map(content => path.dirname(pathOf(content.hash))))
-        await mapLimited([...folders], FILES_AT_ONCE, flushFolder)
-        await flushFolder(dir)
-        await flushFolder(path.dirname(dir))
+        await mapLimited([...folders], FILES_AT_ONCE, flushPath)
+        await flushPath(dir)
+        await flushPath(path.dirname(dir))
     }
 
     async function ingest(sources: readonly string[]): Promise<readonly Content[]> {

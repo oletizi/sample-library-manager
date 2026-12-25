@@ -2,7 +2,7 @@ import {createHash, randomUUID} from "node:crypto"
 import {mkdir, open, readdir, readFile, rm, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, flushFolder, PROBE_PREFIX, replaceFile, thenCleanUp} from "@/manager/files"
+import {errorCode, flushPath, PROBE_PREFIX, replaceFile, thenCleanUp} from "@/manager/files"
 import {FolderEntry, FolderState, isStateLine, StateLine} from "@/manager/folder-state"
 import {UUID} from "@/manager/record"
 import {ChangeId, LibraryPath} from "@/manager/types"
@@ -264,8 +264,8 @@ export async function discardAside(dir: string): Promise<void> {
 export async function makeAsideFolder(aside: string): Promise<string> {
     const dir = path.join(aside, randomUUID())
     await mkdir(dir, {recursive: true})
-    await flushFolder(aside)
-    await flushFolder(path.dirname(aside))
+    await flushPath(aside)
+    await flushPath(path.dirname(aside))
     return dir
 }
 

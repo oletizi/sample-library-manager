@@ -142,7 +142,7 @@ describe('planUndo', () => {
         expect(thrown(() => planUndo(undo(), input, [delta(null, a), delta(null, b)])))
             .toMatchObject({code: 'UNRECORDED_EDITS', details: ['a.wav', 'stray.wav']})
         expect(thrown(() => planRedo(redo, input, {change: {version: 1, kind: 'undo', machine: 'm', summary: 'u',
-            id: 'c'.repeat(40), at: new Date(0)}, deltas: [delta(deleted(a), a)]})).code).toBe('UNRECORDED_EDITS')
+            id: 'c'.repeat(40), at: new Date(0), machineName: 'studio'}, deltas: [delta(deleted(a), a)]})).code).toBe('UNRECORDED_EDITS')
     })
 
     test('changes the content and path of a sample with unrecorded edits', () => {
@@ -167,7 +167,7 @@ describe('planUndo', () => {
 
 describe('planRedo', () => {
     const change: Change = {version: 1, kind: 'undo', machine: 'studio', summary: 'u', id: 'c'.repeat(40),
-        at: new Date(0), target: CHANGE}
+        at: new Date(0), machineName: 'studio', target: CHANGE}
 
     test('redo restores exactly what the undo reversed', () => {
         const start = [at(a, 'x.wav'), newContent(b), sample(3, 'c.wav')]

@@ -1,7 +1,7 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
-import {PlanInput} from "@/manager/planner"
-import {LibraryPath, Plan, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
+import {DraftPlan, PlanInput} from "@/manager/planner"
+import {LibraryPath, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
 
 export const HEAD = 'a'.repeat(40)
 export const CHANGE = 'b'.repeat(40)
@@ -46,7 +46,7 @@ export function delta(before: SampleRecord | null, after: SampleRecord): RecordD
 }
 
 /** The records once the deltas of a plan are in. */
-export function applied(records: ReadonlyMap<SampleId, SampleRecord>, plan: Plan): SampleRecord[] {
+export function applied(records: ReadonlyMap<SampleId, SampleRecord>, plan: DraftPlan): SampleRecord[] {
     const result = new Map(records)
     plan.deltas.forEach(({after}) => result.set(after.id, after))
     return [...result.values()]

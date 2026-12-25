@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto"
 import {link, lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, flushFolder, isDenied, mapLimited, moveWithoutReplacing, PROBE_PREFIX} from "@/manager/files"
+import {errorCode, flushPath, isDenied, mapLimited, moveWithoutReplacing, PROBE_PREFIX} from "@/manager/files"
 import {isIgnored} from "@/manager/folder-scanner"
 import {statsIfAny} from "@/manager/layout"
 
@@ -251,7 +251,7 @@ export function createFolderWriter(folder: string): FolderWriter {
     async function flush(): Promise<void> {
         await mapLimited([...changed], 8, async name => {
             try {
-                await flushFolder(path.join(folder, name))
+                await flushPath(path.join(folder, name))
             } catch (e) {
                 // Removed again since, or a file took the place of a folder above it.
                 if (errorCode(e) !== 'ENOENT' && errorCode(e) !== 'ENOTDIR') {

@@ -1,11 +1,11 @@
 import {randomUUID} from "node:crypto"
-import {link, readdir} from "node:fs/promises"
+import {link} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {CheckReport, checkLibrary} from "@/manager/check"
 import {ManagerError} from "@/manager/errors"
-import {createCloner, createSourceCloner, FileCloner, FreeBytes, removeCopies} from "@/manager/file-cloner"
-import {deviceOf, errorCode, mapLimited} from "@/manager/files"
+import {createCloner, createSourceCloner, FileCloner, FreeBytes, sweepStaging} from "@/manager/file-cloner"
+import {deviceOf, mapLimited} from "@/manager/files"
 import {FolderState, loadState, saveState} from "@/manager/folder-state"
 import {OnUnreadable} from "@/manager/folder-scanner"
 import {Journal, openJournal} from "@/manager/git-journal"
@@ -25,7 +25,7 @@ import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
 import {abandonLostNotes, rebuildState, recoverRemains} from "@/manager/state-rebuild"
 import {
-    Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
+    Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Seen, Skip,
 } from "@/manager/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
 
@@ -37,12 +37,15 @@ export interface LogFilter {
     /** Before this moment. */
     readonly until?: Date
     readonly limit?: number
+    /** Changes made on the machine with this name, whatever the letter case, or this ID. */
+    readonly machine?: string
 }
 
 /**
  * A sample library on this machine. Every method first checks that the sample folder and its data are there
- * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply` and `finishPending` take the lock and write to the
- * library.
+ * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply` and `finishPending` take the lock and change the library
+ * or its folder. `check` writes to the library's staging folder and removes that again, and `restore` writes to
+ * the folder it is given.
  */
 export interface SampleLibrary {
     readonly folder: string
@@ -54,6 +57,9 @@ export interface SampleLibrary {
     /**
      * Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. What fails
      * once the change is recorded gives RECORDED_NOT_APPLIED, with its ID; any other error means that nothing was.
+     *
+     * The plan's `meta` is recorded as it is. A web server must therefore keep plans on its own side and hand out
+     * tokens for them, never take a plan back from a browser.
      */
     apply(plan: Plan): Promise<ApplyResult>
     /** Brings the folder up to date with a recorded change that was interrupted; null if there is none. */
@@ -105,6 +111,8 @@ export interface LibraryDeps {
 export const DEFAULT_SETTLE_MS = 5000
 
 const FILES_AT_ONCE = 8
+/** For plans that take no files in. */
+const NO_SOURCES: ReadonlyMap<string, Seen> = new Map()
 
 interface Parts {
     readonly layout: Layout
@@ -126,6 +134,10 @@ interface Settled {
 
 function byPath(a: SampleRecord, b: SampleRecord): number {
     return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+}
+
+function isSameName(one: string, other: string): boolean {
+    return one.normalize('NFC').toLowerCase() === other.normalize('NFC').toLowerCase()
 }
 
 /** Null if there is no usable state file, which `isDamaged` tells apart. */
@@ -207,6 +219,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             await dropNote(layout.recorded)
             return {head, state, finished: null}
         }
+        await sweepStaging(deps.runner, layout.staging)
         const {affected, recorded} = await changesSince(state.applied)
         const {state: next, kept, missing} = await followHead(head, await journal.records(head), state, recorded)
         return {head, state: next, finished: {change: head, affected, skipped: [], kept, missing}}
@@ -227,9 +240,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
         switch (operation.kind) {
             case 'move':
-                return planMove(operation, input)
+                return withSeen(planMove(operation, input), NO_SOURCES)
             case 'delete':
-                return planDelete(operation, input)
+                return withSeen(planDelete(operation, input), NO_SOURCES)
             case 'add': {
                 const files = await findNewFiles(operation.sources, layout)
                 return withSeen(planAdd(operation, input, folder, files), new Map(files.map(f => [f.source, f.seen])))
@@ -246,30 +259,14 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                     throw new ManagerError('NOTHING_TO_DO',
                         'The start of the library cannot be undone', [id])
                 }
-                return planUndo(operation, input, await journal.deltas(id))
+                return withSeen(planUndo(operation, input, await journal.deltas(id)), NO_SOURCES)
             }
             case 'redo': {
                 const wanted = operation.path === undefined ? undefined : toLibraryPath(operation.path)
                 const change = await findUndo(
                     await findChange(operation.change), wanted, await journal.changes(), id => journal.deltas(id))
-                return planRedo(operation, input, {change, deltas: await journal.deltas(change.id)})
+                return withSeen(planRedo(operation, input, {change, deltas: await journal.deltas(change.id)}), NO_SOURCES)
             }
-        }
-    }
-
-    /** What an interrupted ingest left there. Nobody else is using it while the lock is held. */
-    async function sweepStaging(): Promise<void> {
-        let names: string[]
-        try {
-            names = await readdir(layout.staging)
-        } catch (e) {
-            if (errorCode(e) === 'ENOENT') {
-                return
-            }
-            throw e
-        }
-        for (const name of names) {
-            await removeCopies(deps.runner, path.join(layout.staging, name))
         }
     }
 
@@ -328,7 +325,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         const records = await journal.records(head)
         requireNoClashes(records, plan)
         await requireContent(records, deltas)
-        await sweepStaging()
+        await sweepStaging(deps.runner, layout.staging)
         const {added, recorded} = await takeIn(plan)
         const changed = [...deltas.map(({after}) => after), ...added]
         deps.onStep('stored')
@@ -390,7 +387,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
 
     async function log(filter: LogFilter = {}): Promise<readonly Change[]> {
         await requireLibrary(layout)
-        const {since, until, limit = Infinity} = filter
+        const {since, until, limit = Infinity, machine: wantedMachine} = filter
         const wanted = filter.path === undefined ? undefined : toLibraryPath(filter.path)
         const found: Change[] = []
         for (const change of await journal.changes()) {
@@ -398,6 +395,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 break
             }
             if ((since && change.at < since) || (until && change.at >= until)) {
+                continue
+            }
+            if (wantedMachine !== undefined && change.machine !== wantedMachine
+                && !isSameName(change.machineName, wantedMachine)) {
                 continue
             }
             if (wanted === undefined || (await journal.deltas(change.id)).some(({before, after}) =>
@@ -440,7 +441,7 @@ export async function openLibrary(folder: string, deps: LibraryDeps): Promise<Sa
     const layout = await findFolder(folder)
     await requireLibrary(layout)
     const machine = await loadMachine(layout.machine)
-    const journal = await openJournal(deps.runner, layout.journal, machine)
+    const journal = await openJournal(deps.runner, layout.journal, machine, deps.now)
     const cloner = createCloner(deps.runner, machine.sharesBlocks)
     const {aside, staging} = layout
     const sources = createSourceCloner({within: cloner, across: createCloner(deps.runner, false), deviceOf})
@@ -451,6 +452,6 @@ export async function openLibrary(folder: string, deps: LibraryDeps): Promise<Sa
 
 /** Makes a library from an existing folder, which is only read, and opens it. */
 export async function initLibrary(folder: string, options: InitOptions, deps: LibraryDeps): Promise<SampleLibrary> {
-    const layout = await makeLibrary(folder, options, deps.runner, deps.freeBytes)
+    const layout = await makeLibrary(folder, options, deps.runner, deps.now, deps.freeBytes)
     return openLibrary(layout.folder, deps)
 }

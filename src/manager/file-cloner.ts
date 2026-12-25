@@ -2,8 +2,9 @@ import {randomBytes, randomUUID} from "node:crypto"
 import {lstat, mkdir, mkdtemp, readdir, rm, statfs, writeFile} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, flushFile, mapLimited, moveWithoutReplacing, thenCleanUp} from "@/manager/files"
+import {errorCode, flushPath, mapLimited, moveWithoutReplacing, thenCleanUp} from "@/manager/files"
 import {statsIfAny} from "@/manager/layout"
+import {pathKey} from "@/manager/paths"
 import {CommandRunner} from "@/manager/process"
 
 export interface FileCloner {
@@ -51,14 +52,6 @@ function copyCommand(sharesBlocks: boolean): {command: string; flags: readonly s
     throw new ManagerError('NO_BLOCK_SHARING', `Copying files is implemented for macOS and Linux, not ${process.platform}`)
 }
 
-/**
- * Names that a disk may treat as one. It errs towards calling names equal, which only costs another batch.
- * APFS folds more than lower case does: "straße" and "STRASSE" are one name there.
- */
-function nameKey(file: string): string {
-    return path.basename(file).normalize('NFD').toLowerCase().toUpperCase().toLowerCase()
-}
-
 /** Groups pairs so that no batch is too long for one command or holds two copies with one name. */
 function toBatches(pairs: readonly Pair[]): readonly Batch[] {
     const batches: Batch[] = []
@@ -66,7 +59,8 @@ function toBatches(pairs: readonly Pair[]): readonly Batch[] {
     let firstOpen = 0
     for (const {from, to} of pairs) {
         const pair = {from: path.resolve(from), to: path.resolve(to)}
-        const key = nameKey(pair.from)
+        // Names that a disk may treat as one. Calling too many equal only costs another batch.
+        const key = pathKey(path.basename(pair.from))
         const bytes = Buffer.byteLength(pair.from) + 1
         let index = Math.max(firstOpen, nextFor.get(key) ?? 0)
         while (index < batches.length
@@ -105,6 +99,22 @@ export async function removeCopies(runner: CommandRunner, folder: string): Promi
         }
         await unlock(runner, folder)
         await remove()
+    }
+}
+
+/** Removes what an interrupted operation left in staging. Nobody else uses it while the lock is held, but a check. */
+export async function sweepStaging(runner: CommandRunner, staging: string): Promise<void> {
+    let names: string[]
+    try {
+        names = await readdir(staging)
+    } catch (e) {
+        if (errorCode(e) === 'ENOENT') {
+            return
+        }
+        throw e
+    }
+    for (const name of names) {
+        await removeCopies(runner, path.join(staging, name))
     }
 }
 
@@ -230,7 +240,7 @@ export async function measureSharing(isShared: () => Promise<boolean>): Promise<
 async function copiesTakeNoSpace({runner, prefix, made}: Probe, freeBytes: FreeBytes): Promise<boolean> {
     const source = `${prefix}-source`
     await writeFile(source, randomBytes(PROBE_BYTES))
-    await flushFile(source)
+    await flushPath(source)
     made.push(source)
     const {command, flags} = copyCommand(true)
     // The copies stay until the end: space freed late by a removed one would hide what the next one takes.
@@ -239,7 +249,7 @@ async function copiesTakeNoSpace({runner, prefix, made}: Probe, freeBytes: FreeB
         const before = await freeBytes(path.dirname(prefix))
         await runner.run(command, [...flags, '--', source, copy])
         made.push(copy)
-        await flushFile(copy)
+        await flushPath(copy)
         const taken = before - await freeBytes(path.dirname(prefix))
         // A removed file gives its space back, which would look like sharing.
         if (await anyGone(made)) {

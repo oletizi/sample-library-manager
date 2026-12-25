@@ -2,9 +2,9 @@ import {ManagerError} from "@/manager/errors"
 import {FolderEntry} from "@/manager/folder-state"
 import {FolderScan} from "@/manager/folder-scanner"
 import {findClashes, pathKey} from "@/manager/paths"
-import {planAdd, planDelete, planMove} from "@/manager/planner"
+import {DraftPlan, planAdd, planDelete, planMove} from "@/manager/planner"
 import {planRecord} from "@/manager/record-planner"
-import {Change, Plan, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
+import {Change, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
 import {CHANGE, edit, hash, inputOf, scanOf, uuid} from "./plan-fixtures"
 
@@ -47,7 +47,7 @@ function library(random: Random): Records {
 }
 
 /** One random operation. Its content, where it brings some, is number `content`. */
-function operate(random: Random, records: Records, content: number): Plan {
+function operate(random: Random, records: Records, content: number): DraftPlan {
     let next = content * 100
     const input = {...inputOf([...records.values()]), newId: () => uuid(next++)}
     const live = [...records.values()].filter(r => !r.deleted)
@@ -76,7 +76,7 @@ function operate(random: Random, records: Records, content: number): Plan {
 }
 
 /** What applying a plan does to the records, and the deltas the journal would then report. */
-function apply(records: Records, plan: Plan, content: number): {records: Records; deltas: RecordDelta[]} {
+function apply(records: Records, plan: DraftPlan, content: number): {records: Records; deltas: RecordDelta[]} {
     const result = new Map(records)
     const stored = {hash: hash(content), size: content}
     const afters = [...plan.deltas.map(d => d.after), ...plan.ingests.map(i => ({...i.record, content: stored}))]
@@ -143,7 +143,7 @@ test('record accounts for every file it is about, without clashes or shared name
         const files = [...scan.edited.map(e => e.path), ...scan.unknown]
         const about = files.filter(isSelected).sort()
 
-        let plan: Plan
+        let plan: DraftPlan
         try {
             plan = planRecord(paths ? {kind: 'record', paths} : {kind: 'record'},
                 {...inputOf([...records.values()]), scan}, file => `/lib/${file}`, settling)
@@ -183,7 +183,7 @@ test('undoing the latest change restores the earlier library, and redo the later
         let records = library(random)
         for (let step = 1; step <= 12; step++) {
             const content = 100 + step
-            let plan: Plan
+            let plan: DraftPlan
             try {
                 plan = operate(random, records, content)
             } catch (e) {
@@ -204,7 +204,7 @@ test('undoing the latest change restores the earlier library, and redo the later
             const back = apply(later.records, undo, content)
             expect({seed, step, set: liveSet(back.records), skipped: undo.skipped})
                 .toEqual({seed, step, set: liveSet(records), skipped: []})
-            const undone: Change = {...undo.meta, id: 'c'.repeat(40), at: new Date(0)}
+            const undone: Change = {...undo.meta, id: 'c'.repeat(40), at: new Date(0), machineName: 'studio'}
             const redo = planRedo({kind: 'redo', change: CHANGE},
                 inputOf([...back.records.values()]), {change: undone, deltas: back.deltas})
             const forward = apply(back.records, redo, content)

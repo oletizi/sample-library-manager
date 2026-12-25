@@ -13,7 +13,10 @@ export interface ChangeMeta {
   readonly version: 1; readonly kind: ChangeKind; readonly machine: string
   readonly summary: string; readonly target?: ChangeId; readonly path?: LibraryPath
 }
-export interface Change extends ChangeMeta { readonly id: ChangeId; readonly at: Date }
+export interface Change extends ChangeMeta {
+  readonly id: ChangeId; readonly at: Date
+  readonly machineName: string                 // as it was called then; `machine` is its ID
+}
 export interface RecordDelta { readonly before: SampleRecord | null; readonly after: SampleRecord }
 
 export type Operation =
@@ -29,7 +32,7 @@ export interface Skip { readonly path: LibraryPath; readonly reason: 'changed-si
 export interface Seen { readonly size: number; readonly mtimeMs: number }
 export interface Ingest {
   readonly source: string; readonly record: Omit<SampleRecord, 'content'>
-  readonly seen?: Seen                         // plan() always fills it; apply() refuses an ingest without
+  readonly seen: Seen
 }
 export interface Plan {
   readonly operation: Operation; readonly expectedHead: ChangeId; readonly meta: ChangeMeta

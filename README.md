@@ -62,12 +62,12 @@ room. On other disks every sample takes twice its space, and `init` asks for `--
 | `status` | Show what is not recorded, and anything wrong |
 | `ls [path]` | List samples |
 | `find <text>` | List samples whose path contains the text |
-| `log [path] [--since <day>] [--until <day>] [--limit <n>]` | Show the history, newest first |
+| `log [path] [--since <day>] [--until <day>] [--limit <n>] [--machine <name or ID>]` | Show the history, newest first |
 | `show <change>` | Show what a change did |
 | `undo <change> [path]` | Reverse a change, or its part under a path |
 | `redo <change> [path]` | Reapply an undone change |
 | `restore --at <change> --to <folder>` | Rebuild an earlier state in a new or empty folder |
-| `check` | Verify the stored audio and history, and list samples missing from or edited in the folder (can take hours) |
+| `check` | Verify the stored audio and history, and list samples that are missing, edited or waiting in the folder (can take hours) |
 
 A `<change>` is the ID that `log` shows, or at least its first 7 digits.
 
@@ -90,12 +90,18 @@ Edit or add files in the library folder with any program, then run `sample-libra
 are not overwritten. Move, rename and delete with `sample-library mv` and `rm` rather than the Finder: a file you
 remove by hand stays in the library and is put back by the next change.
 
+A file that is locked, or in a read-only folder, stays where it is when the library would move or delete it. The
+rest of the change is carried out, `status` lists the file as not up to date, and the next change tries it again.
+
+Names that differ only in letter case or Unicode form count as the same, as they do on a Mac: `straße.wav` and
+`STRASSE.wav` too.
+
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Error, or `check` found problems (missing or edited files in the folder do not count) |
+| 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
 | 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked or in a read-only folder), or are missing; or something failed before the folder was up to date, which the next change finishes |

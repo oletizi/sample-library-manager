@@ -3,6 +3,8 @@ import {access, readdir} from "node:fs/promises"
 import path from "node:path"
 import {TextDecoder} from "node:util"
 import {ManagerError} from "@/manager/errors"
+import {errorCode} from "@/manager/files"
+import {importStream, Machine, signature} from "@/manager/import-stream"
 import {CommandRunner} from "@/manager/process"
 import {journalFile, parseRecord, serializeRecord} from "@/manager/record"
 import {
@@ -29,17 +31,11 @@ export interface Journal {
     problems(): Promise<readonly string[]>
 }
 
-export interface Machine {
-    readonly id: string
-    readonly name: string
-}
-
 const BRANCH = 'refs/heads/main'
 const FORMAT = '1\n'
 const NO_COMMIT = '0'.repeat(40)
 const CHANGE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const KINDS: readonly ChangeKind[] = ['init', 'add', 'edit', 'move', 'delete', 'undo', 'redo']
-const CHUNK = 64 * 1024
 /** Run through a shell because fsck writes its warnings to stderr, which is only returned on failure. */
 const FSCK = '!git fsck --full --no-progress --no-dangling 2>&1'
 
@@ -48,6 +44,14 @@ interface Entry {
     readonly file: string
     readonly mode: string
     readonly oid: string
+}
+
+/** A commit as git tells of it. */
+interface LogEntry {
+    readonly id: ChangeId
+    readonly seconds: number
+    readonly machineName: string
+    readonly message: string
 }
 
 function isKind(value: unknown): value is ChangeKind {
@@ -88,31 +92,6 @@ function commitMessage(meta: ChangeMeta): string {
     }
     // Git cuts a message at NUL; the JSON line escapes it.
     return `${summary.replace(/\0/g, '')}\n\n${line}\n`
-}
-
-function signature(machine: Machine): string {
-    const clean = (text: string) => text.replace(/[<>\n\0]/g, '')
-    const id = clean(machine.id)
-    return `${clean(machine.name) || id} <${id}@machine.invalid> ${Math.floor(Date.now() / 1000)} +0000`
-}
-
-function data(text: string): string {
-    return `data ${Buffer.byteLength(text)}\n${text}\n`
-}
-
-/** The fast-import commands for one commit. A record that could not be read back stops the stream. */
-function* importStream(ref: string, from: ChangeId | null, who: string, message: string,
-                       files: Iterable<readonly [string, string]>): Generator<string> {
-    let chunk = `commit ${ref}\nauthor ${who}\ncommitter ${who}\n${data(message)}${from ? `from ${from}\n` : ''}`
-    for (const [file, text] of files) {
-        chunk += `M 100644 inline ${file}\n${data(text)}`
-        if (chunk.length >= CHUNK) {
-            yield chunk
-            chunk = ''
-        }
-    }
-    // With --done, a stream that is cut off is an error rather than a shorter commit.
-    yield `${chunk}done\n`
 }
 
 function* recordFiles(records: Iterable<SampleRecord>): Generator<readonly [string, string]> {
@@ -176,7 +155,7 @@ function runGit(runner: CommandRunner, dir: string | null, args: readonly string
 /** A journal kept in a bare git repository: one file per record and one commit per change. */
 export class GitJournal implements Journal {
     constructor(private readonly runner: CommandRunner, private readonly dir: string,
-                private readonly machine: Machine) {
+                private readonly machine: Machine, private readonly now: () => Date) {
     }
 
     async head(): Promise<ChangeId> {
@@ -202,14 +181,14 @@ export class GitJournal implements Journal {
         return this.write(expectedHead, message, recordFiles(records))
     }
 
-    static async create(runner: CommandRunner, dir: string, machine: Machine): Promise<GitJournal> {
+    static async create(runner: CommandRunner, dir: string, machine: Machine, now: () => Date): Promise<GitJournal> {
         await runGit(runner, null,
             ['init', '--quiet', '--bare', '--template=', '--object-format=sha1', '-b', 'main', '--', dir])
         // 'committed' covers the objects but not the branch, without which a power cut could lose the change.
         await runGit(runner, dir, ['config', 'core.fsync', 'committed,reference'])
         // The default on macOS leaves synced data in the disk's own cache.
         await runGit(runner, dir, ['config', 'core.fsyncMethod', 'fsync'])
-        const journal = new GitJournal(runner, dir, machine)
+        const journal = new GitJournal(runner, dir, machine, now)
         const message = commitMessage(
             {version: 1, kind: 'init', machine: machine.id, summary: 'Create the journal'})
         await journal.write(null, message, [['format', FORMAT]])
@@ -222,7 +201,7 @@ export class GitJournal implements Journal {
         const ref = `refs/tmp/${randomUUID()}`
         let id: ChangeId | undefined
         try {
-            const input = importStream(ref, from, signature(this.machine), message, files)
+            const input = importStream(ref, from, signature(this.machine, this.now()), message, files)
             await this.git(['fast-import', '--quiet', '--done'], input)
             id = (await this.text(['rev-parse', '--verify', ref])).trim()
             await this.git(['update-ref', '--stdin'],
@@ -258,8 +237,8 @@ export class GitJournal implements Journal {
     }
 
     async changes(): Promise<readonly Change[]> {
-        return (await this.log()).map(({id, seconds, message}) =>
-            ({...parseMeta(id, message), id, at: new Date(seconds * 1000)}))
+        return (await this.log()).map(({id, seconds, machineName, message}) =>
+            ({...parseMeta(id, message), id, at: new Date(seconds * 1000), machineName}))
     }
 
     async deltas(change: ChangeId): Promise<readonly RecordDelta[]> {
@@ -368,13 +347,14 @@ export class GitJournal implements Journal {
         throw new ManagerError('NOT_FOUND', `No change ${JSON.stringify(change)}`, [change])
     }
 
-    private async log(): Promise<{id: ChangeId; seconds: number; message: string}[]> {
+    private async log(): Promise<LogEntry[]> {
         const out = await this.text(['log', '-z', '--topo-order', '--no-show-signature', '--encoding=UTF-8',
-            '--format=%H%x00%ct%x00%B', await this.head()])
+            '--format=%H%x00%ct%x00%an%x00%B', await this.head()])
         const parts = out.split('\0')
-        const found: {id: ChangeId; seconds: number; message: string}[] = []
-        for (let i = 0; i + 2 < parts.length; i += 3) {
-            found.push({id: parts[i], seconds: Number(parts[i + 1]), message: parts[i + 2]})
+        const found: LogEntry[] = []
+        for (let i = 0; i + 3 < parts.length; i += 4) {
+            const [id, seconds, machineName, message] = parts.slice(i, i + 4)
+            found.push({id, seconds: Number(seconds), machineName, message})
         }
         return found
     }
@@ -422,15 +402,11 @@ async function entriesOf(dir: string): Promise<string[]> {
     try {
         return await readdir(dir)
     } catch (e) {
-        if (isSystemError(e, 'ENOENT')) {
+        if (errorCode(e) === 'ENOENT') {
             return []
         }
         throw e
     }
-}
-
-function isSystemError(e: unknown, code: string): boolean {
-    return typeof e === 'object' && e !== null && 'code' in e && e.code === code
 }
 
 async function requireGit(runner: CommandRunner): Promise<void> {
@@ -446,7 +422,7 @@ async function requireEmpty(dir: string): Promise<void> {
     try {
         empty = (await entriesOf(dir)).length === 0
     } catch (e) {
-        if (!isSystemError(e, 'ENOTDIR')) {
+        if (errorCode(e) !== 'ENOTDIR') {
             throw e
         }
         empty = false
@@ -456,19 +432,21 @@ async function requireEmpty(dir: string): Promise<void> {
     }
 }
 
-/** Creates a journal whose first change holds only the format file. */
-export async function createJournal(runner: CommandRunner, dir: string, machine: Machine): Promise<GitJournal> {
+/** Creates a journal whose first change holds only the format file. `now` gives each change its time. */
+export async function createJournal(
+    runner: CommandRunner, dir: string, machine: Machine, now: () => Date): Promise<GitJournal> {
     await requireGit(runner)
     await requireEmpty(dir)
-    return GitJournal.create(runner, dir, machine)
+    return GitJournal.create(runner, dir, machine, now)
 }
 
-export async function openJournal(runner: CommandRunner, dir: string, machine: Machine): Promise<GitJournal> {
+export async function openJournal(
+    runner: CommandRunner, dir: string, machine: Machine, now: () => Date): Promise<GitJournal> {
     const noLibrary = () => new ManagerError('NO_LIBRARY', `There is no journal at ${dir}`, [dir])
     try {
         await access(path.join(dir, 'HEAD'))
     } catch (e) {
-        if (isSystemError(e, 'ENOENT') || isSystemError(e, 'ENOTDIR')) {
+        if (errorCode(e) === 'ENOENT' || errorCode(e) === 'ENOTDIR') {
             throw noLibrary()
         }
         throw e
@@ -486,5 +464,5 @@ export async function openJournal(runner: CommandRunner, dir: string, machine: M
     if (format?.toString() !== FORMAT) {
         throw new ManagerError('BAD_RECORD', `The journal at ${dir} is not in format 1`, ['format'])
     }
-    return new GitJournal(runner, dir, machine)
+    return new GitJournal(runner, dir, machine, now)
 }

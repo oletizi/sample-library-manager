@@ -28,6 +28,15 @@ test('pathKey ignores letter case and Unicode form', () => {
     expect(pathKey('Cafe\u0301/K.wav')).toBe(pathKey('CAF\u00c9/k.WAV'))
 })
 
+test('pathKey treats as equal what APFS does, beyond lower case', () => {
+    expect(pathKey('stra\u00dfe.wav')).toBe(pathKey('STRASSE.wav'))
+    expect(pathKey('\u03bf\u03b4\u03bf\u03c2')).toBe(pathKey('\u039f\u0394\u039f\u03a3'))
+    expect(pathKey('\u03bf\u03b4\u03bf\u03c2')).toBe(pathKey('\u03bf\u03b4\u03bf\u03c3'))
+    expect(pathKey('strase')).not.toBe(pathKey('strasse'))
+    // The key of a part is a part of the key, whatever letter follows.
+    expect(pathKey('\u039f\u0394\u039f\u03a3.wav').startsWith(pathKey('\u039f\u0394\u039f\u03a3'))).toBe(true)
+})
+
 test('isUnder covers the folder itself and everything below it', () => {
     expect(isUnder('Drums', 'Drums')).toBe(true)
     expect(isUnder('Drums/a/k.wav', 'drums')).toBe(true)

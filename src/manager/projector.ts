@@ -1,11 +1,11 @@
 import {randomUUID} from "node:crypto"
-import {chmod, lstat, mkdir, readdir, rm, stat, unlink} from "node:fs/promises"
+import {chmod, lstat, rm, stat, unlink} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore} from "@/manager/blob-store"
 import {cloneContents} from "@/manager/clone-contents"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
-import {errorCode, flushFile, flushFolder, mapLimited, thenCleanUp} from "@/manager/files"
+import {errorCode, flushPath, mapLimited, thenCleanUp} from "@/manager/files"
 import {FolderState, markEdited, StateLine} from "@/manager/folder-state"
 import {createFolderWriter, foldersAbove, FolderWriter} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
@@ -65,7 +65,6 @@ interface Counts {
 }
 
 const FILES_AT_ONCE = 8
-const STAGING_PREFIX = 'project-'
 
 /** Asks the store about each content once, since it reads the whole stored copy. */
 export function checkOnce(store: BlobStore): StoredCheck {
@@ -106,7 +105,7 @@ export function createProjector(deps: {
             await chmod(file, 0o644)
             if (!cloner.sharesBlocks) {
                 // Shared blocks were flushed when they were stored.
-                await flushFile(file)
+                await flushPath(file)
             }
             const {size, mtimeMs} = await lstat(file)
             if (size !== content.size) {
@@ -125,7 +124,7 @@ export function createProjector(deps: {
         /** So that after a power cut no note is on the disk without the moves made before it. */
         const flushMoves = async (): Promise<void> => {
             await writer.flush()
-            await flushFolder(dir)
+            await flushPath(dir)
         }
         let removed = 0
         let written = 0
@@ -249,18 +248,9 @@ export function createProjector(deps: {
         return {written, removed}
     }
 
-    /** What an interrupted projection left there. The store has its own folders in staging. */
-    async function clearStaging(): Promise<void> {
-        await mkdir(staging, {recursive: true})
-        for (const name of (await readdir(staging)).filter(name => name.startsWith(STAGING_PREFIX))) {
-            await rm(path.join(staging, name), {recursive: true})
-        }
-    }
-
     async function project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
         recorded: RecordedFiles = NOTHING_RECORDED): Promise<Projection> {
         await requireFolder(folder)
-        await clearStaging()
         const writer = createFolderWriter(folder)
         const isStored = checkOnce(store)
         const last = await openAside(aside)
@@ -297,7 +287,7 @@ export function createProjector(deps: {
         }
 
         const dir = await makeAsideFolder(aside)
-        const cloning = path.join(staging, `${STAGING_PREFIX}${randomUUID()}`)
+        const cloning = path.join(staging, `project-${randomUUID()}`)
         const staged: Staged[] = []
         await thenCleanUp(async () => {
             try {
@@ -309,7 +299,7 @@ export function createProjector(deps: {
             }
         }, () => rm(cloning, {recursive: true, force: true}))
         if (staged.length > 0) {
-            await flushFolder(path.dirname(addedFile(dir, 0)))
+            await flushPath(path.dirname(addedFile(dir, 0)))
         }
         const current = await beginAside(dir, {
             version: 1, head, givenState: identify(state), others,

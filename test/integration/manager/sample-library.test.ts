@@ -422,7 +422,7 @@ describe('apply', () => {
         const library = await lab.init(FILES)
         const source = lab.writeOutside('hat.wav', 'hat')
         const plan = await library.plan({kind: 'add', sources: [source], into: ''})
-        const unseen = {...plan, ingests: plan.ingests.map(({source: from, record}) => ({source: from, record}))}
+        const unseen: Plan = JSON.parse(JSON.stringify(plan, (key, value) => key === 'seen' ? undefined : value))
         await expect(library.apply(unseen)).rejects.toMatchObject({code: 'STALE_PLAN'})
         fs.rmSync(source)
         await expect(library.apply(plan)).rejects.toMatchObject({code: 'STALE_PLAN'})
@@ -489,6 +489,21 @@ describe('apply', () => {
         fs.writeFileSync(path.join(lab.data, 'staging', 'probe-abc-source'), 'measure')
         await carryOut(library, {kind: 'add', sources: [lab.writeOutside('hat.wav', 'hat')], into: ''})
         expect(fs.readdirSync(path.join(lab.data, 'staging'))).toEqual([])
+    })
+
+    test('sweeps what an interrupted projection left in staging when that is finished', async () => {
+        const library = await lab.init(FILES)
+        await stopped(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums'}))
+        fs.mkdirSync(path.join(lab.data, 'staging', 'project-old', 'files'), {recursive: true})
+        await library.finishPending()
+        expect(fs.readdirSync(path.join(lab.data, 'staging'))).toEqual([])
+    })
+
+    test('takes the time of a change from the clock it is given', async () => {
+        const at = new Date('2026-03-05T12:00:00Z')
+        const library = await lab.init({}, {now: () => at})
+        await carryOut(library, {kind: 'add', sources: [lab.writeOutside('hat.wav', 'hat')], into: ''})
+        expect((await library.log()).map(change => change.at)).toEqual([at, at])
     })
 })
 

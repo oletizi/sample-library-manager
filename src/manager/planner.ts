@@ -16,6 +16,12 @@ export interface PlanInput {
     readonly newId: () => SampleId
 }
 
+/** What a planner knows of a file to take in; how it looks is added when the plan is finished. */
+export type DraftIngest = Omit<Ingest, 'seen'>
+export interface DraftPlan extends Omit<Plan, 'ingests'> {
+    readonly ingests: readonly DraftIngest[]
+}
+
 export type OperationOf<K extends Operation['kind']> = Extract<Operation, {kind: K}>
 
 /** What a plan is made of, beyond what every plan has. */
@@ -23,7 +29,7 @@ export interface PlanParts {
     readonly kind: ChangeMeta['kind']
     readonly summary: string
     readonly deltas?: readonly RecordDelta[]
-    readonly ingests?: readonly Ingest[]
+    readonly ingests?: readonly DraftIngest[]
     readonly skipped?: readonly Skip[]
     readonly target?: ChangeId
     readonly path?: LibraryPath
@@ -35,7 +41,7 @@ export function samples(count: number): string {
     return `${count} ${count === 1 ? 'sample' : 'samples'}`
 }
 
-export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): Plan {
+export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
     const {kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder} = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
@@ -89,7 +95,7 @@ function requireRoom(input: PlanInput, changed: readonly Position[]): void {
     }
 }
 
-export function planMove(op: OperationOf<'move'>, input: PlanInput): Plan {
+export function planMove(op: OperationOf<'move'>, input: PlanInput): DraftPlan {
     const from = toLibraryPath(op.from)
     const to = toLibraryPath(op.to)
     const found = liveUnder(input, from)
@@ -105,7 +111,7 @@ export function planMove(op: OperationOf<'move'>, input: PlanInput): Plan {
     return assemblePlan(op, input, {kind: 'move', deltas, summary: `Move ${from} to ${to} (${samples(deltas.length)})`})
 }
 
-export function planDelete(op: OperationOf<'delete'>, input: PlanInput): Plan {
+export function planDelete(op: OperationOf<'delete'>, input: PlanInput): DraftPlan {
     const folder = toLibraryPath(op.path)
     const found = liveUnder(input, folder)
     requireNoEdits(input.scan, new Set(found.map(record => record.id)))
@@ -119,7 +125,7 @@ function isInside(file: string, folder: string): boolean {
 }
 
 export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string,
-    files: readonly {source: string; relative: string}[]): Plan {
+    files: readonly {source: string; relative: string}[]): DraftPlan {
     const into = op.into === '' ? '' : toLibraryPath(op.into)
     const inside = files.filter(({source}) => isInside(source, folder)).map(f => f.source)
     if (inside.length > 0) {

@@ -1,4 +1,5 @@
 import {randomUUID} from "node:crypto"
+import {Stats} from "node:fs"
 import {FileHandle, link, open, rename, rm, stat, unlink} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
@@ -70,7 +71,8 @@ export async function deviceOf(file: string): Promise<number> {
     return (await stat(file)).dev
 }
 
-async function flush(target: string): Promise<void> {
+/** Returns once a file's content and mode, or the names in a folder, are on the disk. */
+export async function flushPath(target: string): Promise<void> {
     const handle = await open(target, 'r')
     try {
         await handle.sync()
@@ -79,14 +81,9 @@ async function flush(target: string): Promise<void> {
     }
 }
 
-/** Returns once the file's content and mode are on the disk. */
-export function flushFile(file: string): Promise<void> {
-    return flush(file)
-}
-
-/** Returns once the names in the folder are on the disk. */
-export function flushFolder(folder: string): Promise<void> {
-    return flush(folder)
+/** Tells files and folders apart whatever their names are, since one can be spelled in several ways. */
+export function identity({dev, ino}: Pick<Stats, 'dev' | 'ino'>): string {
+    return `${dev}:${ino}`
 }
 
 /** A name beside the file that nothing else uses. */
@@ -107,7 +104,7 @@ export async function replaceFile(file: string, write: (handle: FileHandle) => P
             await handle.sync()
         }, () => handle.close())
         await rename(temporary, file)
-        await flushFolder(path.dirname(file))
+        await flushPath(path.dirname(file))
     }, () => rm(temporary, {force: true}))
 }
 

@@ -4,7 +4,7 @@ import path from "node:path"
 import {createBlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {createCloner, FreeBytes, probeBlockSharing, removeCopies} from "@/manager/file-cloner"
-import {flushFile, flushFolder, mapLimited} from "@/manager/files"
+import {flushPath, mapLimited} from "@/manager/files"
 import {DiskFile, listFolder} from "@/manager/folder-scanner"
 import {FolderEntry, saveState} from "@/manager/folder-state"
 import {createJournal} from "@/manager/git-journal"
@@ -53,14 +53,14 @@ async function flushTree(folder: string): Promise<void> {
     const entries = await readdir(folder, {withFileTypes: true})
     await mapLimited(entries, FILES_AT_ONCE, entry => {
         const name = path.join(folder, entry.name)
-        return entry.isDirectory() ? flushTree(name) : flushFile(name)
+        return entry.isDirectory() ? flushTree(name) : flushPath(name)
     })
-    await flushFolder(folder)
+    await flushPath(folder)
 }
 
 /** Makes the whole data folder under another name. */
 async function build(folder: string, partial: string, files: readonly DiskFile[], options: InitOptions,
-    runner: CommandRunner, freeBytes?: FreeBytes): Promise<void> {
+    runner: CommandRunner, now: () => Date, freeBytes?: FreeBytes): Promise<void> {
     const at = dataLayout(partial)
     const sharesBlocks = await probeBlockSharing(runner, partial, freeBytes)
     if (!sharesBlocks && !options.acceptDoubleSpace) {
@@ -69,7 +69,7 @@ async function build(folder: string, partial: string, files: readonly DiskFile[]
     }
     const machine = {version: 1, id: randomUUID(), name: options.machineName, sharesBlocks} as const
     await saveMachine(at.machine, machine)
-    const journal = await createJournal(runner, at.journal, machine)
+    const journal = await createJournal(runner, at.journal, machine, now)
     let head = await journal.head()
 
     const entries = new Map<LibraryPath, FolderEntry>()
@@ -89,7 +89,7 @@ async function build(folder: string, partial: string, files: readonly DiskFile[]
     }
     await saveState(at.state, {applied: head, entries})
     await flushTree(at.journal)
-    await flushFolder(partial)
+    await flushPath(partial)
 }
 
 /**
@@ -97,7 +97,7 @@ async function build(folder: string, partial: string, files: readonly DiskFile[]
  * and appears at once, so an interrupted one can simply be run again.
  */
 export async function makeLibrary(
-    folder: string, options: InitOptions, runner: CommandRunner, freeBytes?: FreeBytes): Promise<Layout> {
+    folder: string, options: InitOptions, runner: CommandRunner, now: () => Date, freeBytes?: FreeBytes): Promise<Layout> {
     const layout = await findFolder(folder)
     const parent = path.dirname(layout.data)
     if ((await stat(layout.folder)).dev !== (await stat(parent)).dev) {
@@ -120,14 +120,14 @@ export async function makeLibrary(
         await removeCopies(runner, partial)
         await mkdir(partial)
         try {
-            await build(layout.folder, partial, files, options, runner, freeBytes)
+            await build(layout.folder, partial, files, options, runner, now, freeBytes)
             await rename(partial, layout.data)
         } catch (e) {
             // The first error is the one to report; what stays is removed by the next attempt.
             await removeCopies(runner, partial).catch(() => undefined)
             throw e
         }
-        await flushFolder(parent)
+        await flushPath(parent)
         await rm(lock, {force: true})
     })
     return layout

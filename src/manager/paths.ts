@@ -13,9 +13,15 @@ export function toLibraryPath(input: string): LibraryPath {
     return input.normalize('NFC')
 }
 
-/** Paths with the same key count as the same path. */
+/**
+ * Paths with the same key count as the same path: those that differ in Unicode form or letter case, as on APFS,
+ * for which "straße" is "STRASSE" too. The rule is the same on every system, and must stay as it is: a
+ * journal can hold only paths that differ by it.
+ */
 export function pathKey(p: LibraryPath): string {
-    return p.normalize('NFC').toLowerCase()
+    // Lower case alone keeps the sharp s and the final sigma apart from their capitals. Which sigma toLowerCase
+    // gives depends on what follows, so that a part of a path would not have the key it has within the path.
+    return p.normalize('NFD').toLowerCase().toUpperCase().toLowerCase().replace(/ς/g, 'σ')
 }
 
 /** True for the folder itself and everything below it; '' contains everything. */

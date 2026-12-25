@@ -1,8 +1,8 @@
 import {ManagerError} from "@/manager/errors"
 import {Occupancy} from "@/manager/occupancy"
 import {isUnder, toLibraryPath} from "@/manager/paths"
-import {assemblePlan, OperationOf, PlanInput, samples} from "@/manager/planner"
-import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {assemblePlan, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
+import {Change, ChangeId, LibraryPath, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
 
 /** A sample with one change reversed, as far as it can be. */
@@ -132,7 +132,7 @@ interface Reversing {
     readonly deltas: readonly RecordDelta[]
 }
 
-function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: PlanInput, reversing: Reversing): Plan {
+function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: PlanInput, reversing: Reversing): DraftPlan {
     const {kind, target, deltas} = reversing
     const folder = op.path === undefined ? undefined : toLibraryPath(op.path)
     const selected = folder === undefined ? deltas : deltas.filter(({before, after}) =>
@@ -180,12 +180,12 @@ function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: Plan
 }
 
 /** Reverses a change, given what it did. Later changes to other fields and samples stay. */
-export function planUndo(op: OperationOf<'undo'>, input: PlanInput, deltas: readonly RecordDelta[]): Plan {
+export function planUndo(op: OperationOf<'undo'>, input: PlanInput, deltas: readonly RecordDelta[]): DraftPlan {
     return planReversal(op, input, {kind: 'undo', target: op.change, deltas})
 }
 
 /** Reapplies an undone change, by undoing the undo. */
 export function planRedo(op: OperationOf<'redo'>, input: PlanInput,
-    undo: {change: Change; deltas: readonly RecordDelta[]}): Plan {
+    undo: {change: Change; deltas: readonly RecordDelta[]}): DraftPlan {
     return planReversal(op, input, {kind: 'redo', target: undo.change.id, deltas: undo.deltas})
 }
