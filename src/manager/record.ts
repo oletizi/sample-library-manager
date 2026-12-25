@@ -2,7 +2,7 @@ import {ManagerError} from "@/manager/errors"
 import {toLibraryPath} from "@/manager/paths"
 import {SampleId, SampleRecord} from "@/manager/types"
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const RECORD = /^sample-record 1\n\n\n\npath ([^\n]+)\n\n\n\ncontent ([0-9a-f]{64}) (0|[1-9][0-9]*)\n\n\n\nstate (live|deleted)\n$/
 
 /**
@@ -22,7 +22,8 @@ function badRecord(id: SampleId, reason: string): ManagerError {
     return new ManagerError('BAD_RECORD', `Bad record ${JSON.stringify(id)}: ${reason}`, [id])
 }
 
-function isRecordablePath(path: string): boolean {
+/** True for a path that toLibraryPath accepts and leaves as it is. */
+export function isRecordablePath(path: string): boolean {
     try {
         return toLibraryPath(path) === path
     } catch (e) {

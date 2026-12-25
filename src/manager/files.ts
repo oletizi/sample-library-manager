@@ -1,4 +1,6 @@
-import {link, open, unlink} from "node:fs/promises"
+import {randomUUID} from "node:crypto"
+import {FileHandle, link, open, rename, rm, unlink} from "node:fs/promises"
+import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 
 /** What link() reports where a disk or the system does not allow hard links. */
@@ -56,6 +58,28 @@ export function flushFile(file: string): Promise<void> {
 /** Returns once the names in the folder are on the disk. */
 export function flushFolder(folder: string): Promise<void> {
     return flush(folder)
+}
+
+/** A name beside the file that nothing else uses. */
+export function temporaryName(file: string): string {
+    return `${file}.new-${randomUUID()}`
+}
+
+/**
+ * Replaces the file, or creates it, so that it is always whole: what `write` writes goes to a temporary
+ * file, which takes the file's name only when it is on the disk.
+ */
+export async function replaceFile(file: string, write: (handle: FileHandle) => Promise<void>): Promise<void> {
+    const temporary = temporaryName(file)
+    await thenCleanUp(async () => {
+        const handle = await open(temporary, 'wx')
+        await thenCleanUp(async () => {
+            await write(handle)
+            await handle.sync()
+        }, () => handle.close())
+        await rename(temporary, file)
+        await flushFolder(path.dirname(file))
+    }, () => rm(temporary, {force: true}))
 }
 
 /** Runs the work and then, however it ended, the cleanup. The first error is the one thrown. */
