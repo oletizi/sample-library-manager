@@ -1,6 +1,6 @@
 import {Change, SampleRecord} from "@/manager/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
-import {applied, CHANGE, delta, inputOf, sample, thrown} from "./plan-fixtures"
+import {applied, CHANGE, delta, edit, inputOf, sample, thrown} from "./plan-fixtures"
 
 const undo = (path?: string) => path === undefined
     ? {kind: 'undo', change: CHANGE} as const : {kind: 'undo', change: CHANGE, path} as const
@@ -109,6 +109,46 @@ describe('planUndo', () => {
         expect(plan.deltas.map(d => d.after.path)).toEqual(['in/1.wav', 'out/2.wav'])
         expect(plan.meta).toMatchObject({path: 'IN', summary: 'Undo bbbbbbb under IN (2 samples)'})
         expect(thrown(() => planUndo(undo('nowhere'), input, moves)).code).toBe('NOT_FOUND')
+    })
+
+    test.each([
+        ['unknown', {unknown: ['A.wav']}],
+        ['unsupported', {unsupported: ['a.wav/link']}],
+        ['edited, of another sample', {edited: [edit(9, 'a.wav')]}],
+    ])('skips a path where an %s file is', (_, scan) => {
+        const input = inputOf([at(a, 'x.wav'), at(b, 'y.wav')], scan)
+        const plan = planUndo(undo(), input, [delta(a, at(a, 'x.wav')), delta(b, at(b, 'y.wav'))])
+        expect(plan.deltas.map(d => d.after.path)).toEqual(['b.wav'])
+        expect(plan.skipped).toEqual([{path: 'x.wav', reason: 'path-taken'}])
+    })
+
+    test('a moving sample is not blocked by its own edit', () => {
+        const input = inputOf([at(a, 'x.wav')], {edited: [edit(1, 'a.wav')]})
+        expect(planUndo(undo(), input, [delta(a, at(a, 'x.wav'))]).deltas).toHaveLength(1)
+    })
+
+    test('once a sample stays, its edits block others, which then block further ones', () => {
+        const c = sample(3, 'c.wav')
+        const input = inputOf([at(a, 'x.wav'), at(b, 'y.wav'), at(c, 'z.wav')],
+            {edited: [edit(1, 'b.wav')], unknown: ['a.wav']})
+        const plan = planUndo(undo(), input,
+            [delta(c, at(c, 'z.wav')), delta(b, at(b, 'y.wav')), delta(a, at(a, 'x.wav'))])
+        expect(plan.deltas.map(d => d.after.path)).toEqual(['c.wav'])
+        expect(plan.skipped.map(s => s.path)).toEqual(['y.wav', 'x.wav'])
+    })
+
+    test('refuses to delete samples with unrecorded edits, listing them all', () => {
+        const input = inputOf([a, b], {edited: [edit(1, 'a.wav'), edit(2, 'stray.wav')]})
+        expect(thrown(() => planUndo(undo(), input, [delta(null, a), delta(null, b)])))
+            .toMatchObject({code: 'UNRECORDED_EDITS', details: ['a.wav', 'stray.wav']})
+        expect(thrown(() => planRedo(redo, input, {change: {version: 1, kind: 'undo', machine: 'm', summary: 'u',
+            id: 'c'.repeat(40), at: new Date(0)}, deltas: [delta(deleted(a), a)]})).code).toBe('UNRECORDED_EDITS')
+    })
+
+    test('changes the content and path of a sample with unrecorded edits', () => {
+        const changed = newContent(at(a, 'x.wav'))
+        const input = inputOf([changed], {edited: [edit(1, 'x.wav')]})
+        expect(planUndo(undo(), input, [delta(a, changed)]).deltas.map(d => d.after)).toEqual([a])
     })
 
     test('has nothing to do when the change no longer differs', () => {

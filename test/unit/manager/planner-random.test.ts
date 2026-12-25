@@ -1,9 +1,12 @@
 import {ManagerError} from "@/manager/errors"
-import {findClashes} from "@/manager/paths"
-import {planAdd, planDelete, planMove, planRecord} from "@/manager/planner"
+import {FolderEntry} from "@/manager/folder-state"
+import {FolderScan} from "@/manager/folder-scanner"
+import {findClashes, pathKey} from "@/manager/paths"
+import {planAdd, planDelete, planMove} from "@/manager/planner"
+import {planRecord} from "@/manager/record-planner"
 import {Change, Plan, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
-import {CHANGE, edit, hash, inputOf, uuid} from "./plan-fixtures"
+import {CHANGE, edit, hash, inputOf, scanOf, uuid} from "./plan-fixtures"
 
 /** A small seeded generator (mulberry32), so that a failure can be run again. */
 function generator(seed: number): (below: number) => number {
@@ -85,6 +88,93 @@ function apply(records: Records, plan: Plan, content: number): {records: Records
 function liveSet(records: Records): string[] {
     return [...records.values()].filter(r => !r.deleted).map(r => `${r.path} ${r.content.hash}`).sort()
 }
+
+/** Names of files in a folder: no two the same, and none a folder of another, exactly as spelled. */
+function diskNames(random: Random, records: Records): string[] {
+    const names: string[] = []
+    for (let n = random(9); n > 0; n--) {
+        const known = [...records.values()]
+        const name = random(3) === 0 && known.length ? pick(random, known).path
+            : random(6) === 0 ? `${randomPath(random)} (edited copy)` : randomPath(random)
+        if (!names.some(other => other === name || other.startsWith(`${name}/`) || name.startsWith(`${other}/`))) {
+            names.push(name)
+        }
+    }
+    return names
+}
+
+function folderScan(random: Random, records: Records): FolderScan {
+    const edited: {path: string; base: FolderEntry}[] = []
+    const unknown: string[] = []
+    const unsupported: string[] = []
+    for (const name of diskNames(random, records)) {
+        const kind = random(5)
+        if (kind === 0) {
+            unsupported.push(name)
+        } else if (kind === 1) {
+            unknown.push(name)
+        } else {
+            // Mostly the sample of this path, so that edits are in place as often as they are astray.
+            const here = [...records.values()].find(r => r.path === name)
+            const id = here && random(3) ? here.id : uuid(1 + random(10))
+            const base = random(2) ? records.get(id)?.content.hash ?? hash(0) : hash(0)
+            edited.push({path: name, base: {id, hash: base, size: 1, mtimeMs: 1}})
+        }
+    }
+    return scanOf({edited, unknown, unsupported})
+}
+
+test('record accounts for every file it is about, without clashes or shared names, ids and sources', () => {
+    let planned = 0
+    let blocked = 0
+    for (let seed = 1; seed <= 6000; seed++) {
+        const random = generator(seed)
+        const records = library(random)
+        const scan = folderScan(random, records)
+        const onDisk = [...scan.edited.map(e => e.path), ...scan.unknown, ...scan.unsupported]
+        const settling = new Set(onDisk.filter(() => random(6) === 0))
+        const somewhere = () => {
+            const parts = (onDisk.length && random(4) ? pick(random, onDisk) : randomPath(random)).split('/')
+            return parts.slice(0, 1 + random(parts.length)).join('/')
+        }
+        const paths = random(2) ? undefined : Array.from({length: 1 + random(3)}, somewhere)
+        const isSelected = (file: string) => paths === undefined
+            || paths.some(name => `${pathKey(file)}/`.startsWith(`${pathKey(name)}/`))
+        const files = [...scan.edited.map(e => e.path), ...scan.unknown]
+        const about = files.filter(isSelected).sort()
+
+        let plan: Plan
+        try {
+            plan = planRecord(paths ? {kind: 'record', paths} : {kind: 'record'},
+                {...inputOf([...records.values()]), scan}, file => `/lib/${file}`, settling)
+        } catch (e) {
+            const allowed = paths ? ['PATH_TAKEN', 'NOT_FOUND', 'UNSUPPORTED_FILE', 'NOTHING_TO_DO'] : []
+            if (about.length === 0) {
+                allowed.push('NOTHING_TO_DO')
+            }
+            expect({seed, code: e instanceof ManagerError && allowed.includes(e.code) ? 'allowed' : e})
+                .toEqual({seed, code: 'allowed'})
+            continue
+        }
+        planned++
+        blocked += plan.skipped.filter(skip => skip.reason === 'path-taken').length
+        const sources = plan.ingests.map(i => i.source.slice('/lib/'.length))
+        expect({seed, files: [...sources, ...plan.skipped.map(skip => skip.path)].sort()})
+            .toEqual({seed, files: about})
+        expect({seed, ids: new Set(plan.ingests.map(i => i.record.id)).size}).toEqual({seed, ids: sources.length})
+        const after = apply(records, plan, 50).records
+        expect({seed, clashes: findClashes(after.values())}).toEqual({seed, clashes: []})
+        for (const [index, {record}] of plan.ingests.entries()) {
+            const file = sources[index]
+            if (!records.has(record.id) && record.path !== file) {
+                const others = onDisk.filter(o => o !== file && pathKey(o) === pathKey(record.path))
+                expect({seed, others}).toEqual({seed, others: []})
+            }
+        }
+    }
+    expect(planned).toBeGreaterThan(2000)
+    expect(blocked).toBeGreaterThan(200)
+})
 
 test('undoing the latest change restores the earlier library, and redo the later one', () => {
     let changes = 0

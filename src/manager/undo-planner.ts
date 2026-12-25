@@ -2,7 +2,8 @@ import {ManagerError} from "@/manager/errors"
 import {Occupancy} from "@/manager/occupancy"
 import {isUnder, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, OperationOf, PlanInput, samples} from "@/manager/planner"
-import {Change, ChangeId, Plan, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
 
 /** A sample with one change reversed, as far as it can be. */
 interface Reversal {
@@ -53,10 +54,11 @@ function reverse(current: SampleRecord, {before, after}: RecordDelta): Reversal 
 
 /**
  * The samples that cannot be given their new place. First those that would clash with a file that stays where
- * it is, which can make others stay too; then those that would clash only with each other.
+ * it is, recorded or not, which can make others stay too; then those that would clash only with each other.
+ * A sample that stays no longer takes its edited files along, so they are then in the way of others.
  */
 function blocked(records: ReadonlyMap<SampleId, SampleRecord>,
-    reversals: ReadonlyMap<SampleId, Reversal>): ReadonlySet<SampleId> {
+    reversals: ReadonlyMap<SampleId, Reversal>, unrecorded: UnrecordedFiles): ReadonlySet<SampleId> {
     /** Samples that would take up a place they do not have now. */
     const movers = new Map<string, Reversal>()
     for (const [id, reversal] of reversals) {
@@ -75,6 +77,13 @@ function blocked(records: ReadonlyMap<SampleId, SampleRecord>,
 
     const stopped = new Set<SampleId>()
     const queue: string[] = []
+    const queueClashing = (path: LibraryPath, self?: string) => {
+        for (const other of result.others(path, self)) {
+            if (movers.has(other)) {
+                queue.push(other)
+            }
+        }
+    }
     const stop = (id: string) => {
         const mover = movers.get(id)
         if (!mover) {
@@ -85,10 +94,9 @@ function blocked(records: ReadonlyMap<SampleId, SampleRecord>,
         result.remove(id, mover.wanted.path)
         if (!mover.current.deleted) {
             result.add(id, mover.current.path)
-            for (const other of result.others(mover.current.path, id)) {
-                queue.push(other)
-            }
+            queueClashing(mover.current.path, id)
         }
+        unrecorded.editsOf(id).forEach(path => queueClashing(path))
     }
     const drain = () => {
         for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
@@ -96,12 +104,18 @@ function blocked(records: ReadonlyMap<SampleId, SampleRecord>,
         }
     }
 
-    for (const [id, {wanted}] of movers) {
-        for (const other of result.others(wanted.path, id)) {
+    const isMoving = (id: SampleId) => movers.has(id)
+    const isInTheWay = (path: LibraryPath, self: SampleId) => {
+        for (const other of result.others(path, self)) {
             if (!movers.has(other)) {
-                queue.push(id)
-                break
+                return true
             }
+        }
+        return unrecorded.blocks(path, isMoving)
+    }
+    for (const [id, {wanted}] of movers) {
+        if (isInTheWay(wanted.path, id)) {
+            queue.push(id)
         }
     }
     drain()
@@ -138,7 +152,9 @@ function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: Plan
         reversals.set(current.id, reverse(current, delta))
     }
 
-    const stopped = blocked(input.records, reversals)
+    requireNoEdits(input.scan, new Set([...reversals.values()]
+        .filter(({current, wanted}) => !current.deleted && wanted.deleted).map(({current}) => current.id)))
+    const stopped = blocked(input.records, reversals, new UnrecordedFiles(input.scan))
     const changes: RecordDelta[] = []
     const skipped: Skip[] = []
     for (const [id, {current, wanted, changedSince}] of reversals) {

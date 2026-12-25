@@ -39,7 +39,8 @@ export function rebase(p: LibraryPath, from: LibraryPath, to: LibraryPath): Libr
     return toLibraryPath((to === '' ? rest : [to, ...rest]).join('/'))
 }
 
-function ancestors(key: string): string[] {
+/** The keys of the folders a path key lies in, outermost first. */
+export function ancestors(key: string): string[] {
     const found: string[] = []
     for (let i = key.indexOf('/'); i !== -1; i = key.indexOf('/', i + 1)) {
         found.push(key.slice(0, i))
