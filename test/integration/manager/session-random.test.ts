@@ -8,7 +8,7 @@ import {ManagerError} from "@/manager/errors"
 import {ApplyResult, ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {ChangeId, Operation, Plan} from "@/manager/types"
 import {runAndKill} from "./kill-switch"
-import {Contents, createLibraryLab, filesIn, hashes, LibraryLab, listed, stoppingAt} from "./library-lab"
+import {Contents, createLibraryLab, filesIn, hashes, isStop, LibraryLab, listed, stoppingAt} from "./library-lab"
 import {isRoot} from "./locks"
 import {createRandom} from "./random"
 import {hashOf} from "./sample-folder"
@@ -215,7 +215,7 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         if (way === 1) {
             const stopping = await lab.open(stoppingAt(random.pick(STEPS)))
             const message = await unlessRefused(() => stopping.apply(plan).then(() => 'done', e => {
-                if (e instanceof Error && e.message === 'stop') {
+                if (isStop(e)) {
                     return 'stop'
                 }
                 throw e

@@ -98,7 +98,7 @@ remove by hand stays in the library and is put back by the next change.
 | 1 | Error, or `check` found problems (missing or edited files in the folder do not count) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
-| 4 | Done, but some files were left out, kept as they were, or are missing |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked or in a read-only folder), or are missing; or something failed before the folder was up to date, which the next change finishes |
 
 ## For programs
 

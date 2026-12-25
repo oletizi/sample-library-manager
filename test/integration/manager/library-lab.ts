@@ -56,6 +56,21 @@ export function stoppingAt(step: ApplyStep): Partial<LibraryDeps> {
     }
 }
 
+/** Waits for work that stoppingAt ends, and fails if it does not. */
+export async function stopped(work: Promise<unknown>): Promise<void> {
+    const failure: unknown = await work.then(() => null, e => e)
+    if (!isStop(failure)) {
+        throw failure ?? new Error('It was not stopped')
+    }
+}
+
+/** Whether this is the error of stoppingAt, as it is or as the cause of a change that was not finished. */
+export function isStop(error: unknown): boolean {
+    return error instanceof ManagerError
+        ? error.code === 'RECORDED_NOT_APPLIED' && error.details[0] === 'stop'
+        : error instanceof Error && error.message === 'stop'
+}
+
 /** The error the work is refused with. */
 export async function refusal(work: Promise<unknown>): Promise<ManagerError> {
     try {

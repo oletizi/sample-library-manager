@@ -51,7 +51,10 @@ export interface SampleLibrary {
      * in `status` afterwards, as waiting.
      */
     plan(operation: Operation): Promise<Plan>
-    /** Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. */
+    /**
+     * Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. What fails
+     * once the change is recorded gives RECORDED_NOT_APPLIED, with its ID; any other error means that nothing was.
+     */
     apply(plan: Plan): Promise<ApplyResult>
     /** Brings the folder up to date with a recorded change that was interrupted; null if there is none. */
     finishPending(): Promise<ApplyResult | null>
@@ -309,7 +312,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
     }
 
-    async function applyLocked(plan: Plan): Promise<ApplyResult> {
+    /** Calls `onRecorded` as soon as the change is in the journal. */
+    async function applyLocked(plan: Plan, onRecorded: (change: ChangeId) => void): Promise<ApplyResult> {
         const {head, state, finished} = await settle()
         if (plan.expectedHead !== head) {
             throw new ManagerError('STALE_PLAN',
@@ -332,6 +336,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         deps.onStep('noted')
 
         const change = await journal.commit(head, meta, changed)
+        onRecorded(change)
         deps.onStep('committed')
 
         const result = new Map(records)
@@ -346,6 +351,21 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     async function locked<T>(purpose: string, work: () => Promise<T>): Promise<T> {
         await requireLibrary(layout)
         return withLock(layout.lock, purpose, work)
+    }
+
+    async function apply(plan: Plan): Promise<ApplyResult> {
+        const recorded: ChangeId[] = []
+        try {
+            return await locked(plan.meta.summary, () => applyLocked(plan, change => recorded.push(change)))
+        } catch (e) {
+            const [change] = recorded
+            if (change === undefined) {
+                throw e
+            }
+            throw new ManagerError('RECORDED_NOT_APPLIED', `Change ${change.slice(0, 10)} is recorded, but the sample `
+                + 'folder may not be up to date with it yet. The next add, mv, rm, record, undo or redo finishes that',
+                [e instanceof Error ? e.message : String(e), ...e instanceof ManagerError ? e.details : []], change)
+        }
     }
 
     async function liveSamples(isWanted: (record: SampleRecord) => boolean): Promise<readonly SampleRecord[]> {
@@ -388,9 +408,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     }
 
     return {
-        folder, status, log,
+        folder, status, log, apply,
         plan: operation => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle())),
-        apply: plan => locked(plan.meta.summary, () => applyLocked(plan)),
         finishPending: () => locked('finishing a change', async () => (await settle()).finished),
         list: async name => {
             const wanted = name === undefined || name === '' ? '' : toLibraryPath(name)

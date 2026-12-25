@@ -5,7 +5,7 @@ import path from "node:path"
 import {CommandRunner} from "@/manager/process"
 import {SampleLibrary} from "@/manager/sample-library"
 import {OperationKind, runAndKill} from "./kill-switch"
-import {carryOut, createLibraryLab, hashes, LibraryLab, listed, runner, stoppingAt} from "./library-lab"
+import {carryOut, createLibraryLab, hashes, LibraryLab, listed, runner, stoppingAt, stopped} from "./library-lab"
 import {hashOf} from "./sample-folder"
 
 jest.mock('node:fs/promises', () =>
@@ -157,7 +157,7 @@ test.each([2, 5, 7, 8, 10])('a change lost while the folder followed it, stopped
     lab.write('Drums/kick.wav', 'mine')
     await carryOut(library, {kind: 'undo', change: id})
     const {head} = await library.status()
-    await expect(record(await lab.open(stoppingAt('committed')))).rejects.toThrow('stop')
+    await stopped(record(await lab.open(stoppingAt('committed'))))
     await runAndKill({left, afterwards: true, only: ['rename', 'link', 'unlink']}, () => library.finishPending())
     execFileSync('git', [`--git-dir=${path.join(lab.data, 'journal')}`, 'update-ref', 'refs/heads/main', head])
     await library.finishPending()
@@ -178,7 +178,7 @@ describe('lost after a change was recorded but before the folder followed', () =
         const [{id}] = await library.log()
         lab.write('Drums/kick.wav', 'mine')
         await carryOut(library, {kind: 'undo', change: id})
-        await expect(record(await lab.open(stoppingAt('committed')))).rejects.toThrow('stop')
+        await stopped(record(await lab.open(stoppingAt('committed'))))
         fs.rmSync(state)
         expect(await library.finishPending()).toMatchObject({kept: ['Drums/kick.wav']})
         expect(lab.snapshot()).toEqual({...FILES, 'Drums/kick.wav': 'mine', 'Drums/kick (edited copy).wav': 'mine'})
@@ -203,7 +203,7 @@ test('the notes of the last change still tell which version was edited, also if 
 test('they also tell whose files a delete that never reached the folder is about', async () => {
     const library = await lab.init(FILES)
     await carryOut(library, {kind: 'move', from: 'Drums', to: 'Kit'})
-    await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Kit'})).rejects.toThrow('stop')
+    await stopped(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Kit'}))
     fs.rmSync(state)
     expect(await library.finishPending()).toMatchObject({kept: []})
     expect(lab.snapshot()).toEqual({'Bass/sub.wav': 'sub'})
@@ -222,7 +222,7 @@ test('a file of a deleted sample that the owner put back is not taken away again
 test('a new file at the path a sample was moving to is not taken for its file', async () => {
     const library = await lab.init(FILES)
     const plan = await library.plan({kind: 'move', from: 'Drums', to: 'Kit'})
-    await expect((await lab.open(stoppingAt('committed'))).apply(plan)).rejects.toThrow('stop')
+    await stopped((await lab.open(stoppingAt('committed'))).apply(plan))
     // The first rename writes the notes, the second takes a file out of the folder.
     expect(await runAndKill({left: 2, afterwards: true, only: ['rename']}, () => library.finishPending())).toBe(true)
     lab.write('Kit/kick.wav', 'mine')
@@ -235,8 +235,7 @@ test('a new file at the path a sample was moving to is not taken for its file', 
 describe('lost before the folder followed a change, with no notes of an earlier one', () => {
     test('a move is finished, and an edited file goes along as an edit', async () => {
         const library = await lab.init(FILES)
-        await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'move', from: 'Drums', to: 'Kit'}))
-            .rejects.toThrow('stop')
+        await stopped(carryOut(await lab.open(stoppingAt('committed')), {kind: 'move', from: 'Drums', to: 'Kit'}))
         lab.write('Drums/snare.wav', 'mine')
         fs.rmSync(state)
         await library.finishPending()
@@ -247,8 +246,7 @@ describe('lost before the folder followed a change, with no notes of an earlier 
 
     test('a delete is finished, but an edited file stays', async () => {
         const library = await lab.init(FILES)
-        await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums'}))
-            .rejects.toThrow('stop')
+        await stopped(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums'}))
         lab.write('Drums/snare.wav', 'mine')
         fs.rmSync(state)
         expect(await library.finishPending()).toMatchObject({kept: ['Drums/snare.wav']})
@@ -263,7 +261,7 @@ describe('lost before the folder followed a change, with no notes of an earlier 
         const [a, b] = await library.list()
         const swap = {...plan, deltas: [
             {before: a, after: {...a, path: 'b.wav'}}, {before: b, after: {...b, path: 'a.wav'}}]}
-        await expect((await lab.open(stoppingAt('committed'))).apply(swap)).rejects.toThrow('stop')
+        await stopped((await lab.open(stoppingAt('committed'))).apply(swap))
         fs.rmSync(state)
         expect(await library.finishPending()).toMatchObject({kept: []})
         expect(lab.snapshot()).toEqual({'a.wav': 'two', 'b.wav': 'one'})
@@ -292,7 +290,7 @@ describe.each(['move', 'delete'] as const)('lost while a %s was in the middle', 
             committed = committed || step === 'committed'
         }})
         // Kills are counted from the start of apply, so the plan is applied up to its commit first.
-        await expect((await lab.open(stoppingAt('committed'))).apply(plan)).rejects.toThrow('stop')
+        await stopped((await lab.open(stoppingAt('committed'))).apply(plan))
         await runAndKill({left, afterwards: left % 2 === 0, only: [only]}, () => dying.finishPending())
         expect(committed).toBe(false)
         fs.rmSync(state, {force: true})

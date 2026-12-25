@@ -1,3 +1,5 @@
+import {ChangeId} from "@/manager/types"
+
 export type ErrorCode =
     | 'BAD_PATH'
     | 'PATH_TAKEN'
@@ -16,16 +18,21 @@ export type ErrorCode =
     | 'ALREADY_EXISTS'
     | 'NEEDS_CONFIRMATION'
     | 'NO_LIBRARY'
+    /** The change is in the journal, but the sample folder has yet to follow it. */
+    | 'RECORDED_NOT_APPLIED'
 
 /** The error the sample library manager raises; callers branch on `code`. */
 export class ManagerError extends Error {
     readonly code: ErrorCode
     readonly details: readonly string[]
+    /** The change that was recorded, with RECORDED_NOT_APPLIED. */
+    readonly change?: ChangeId
 
-    constructor(code: ErrorCode, message: string, details: readonly string[] = []) {
+    constructor(code: ErrorCode, message: string, details: readonly string[] = [], change?: ChangeId) {
         super(message)
         this.name = 'ManagerError'
         this.code = code
         this.details = details
+        this.change = change
     }
 }

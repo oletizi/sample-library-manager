@@ -9,7 +9,7 @@ import {
 import {
     changeLine, checkLines, count, paths, plain, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
-import {ManagerError} from "@/manager/errors"
+import {ErrorCode, ManagerError} from "@/manager/errors"
 import {configFile, findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
 import {createCommandRunner} from "@/manager/process"
@@ -315,14 +315,18 @@ async function dispatch(context: Context): Promise<Outcome> {
     return operation ? change(context, library, operation) : read(context, library, command.name)
 }
 
+/** The errors that do not exit with 1. */
+const EXITS: Partial<Record<ErrorCode, number>> = {NEEDS_CONFIRMATION: 3, RECORDED_NOT_APPLIED: 4}
+
 /** Prints an error and returns the exit code it stands for. */
 function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number {
     const message = error instanceof Error ? error.message : String(error)
     const [code, details, exit] = error instanceof UsageError ? ['BAD_USAGE', [], 2] as const
-        : error instanceof ManagerError ? [error.code, error.details, error.code === 'NEEDS_CONFIRMATION' ? 3 : 1] as const
+        : error instanceof ManagerError ? [error.code, error.details, EXITS[error.code] ?? 1] as const
             : ['UNEXPECTED', [], 1] as const
     if (json) {
-        io.out(toJson({error: {code, message, details}}))
+        // Absent unless the error names a change.
+        io.out(toJson({error: {code, message, details, change: error instanceof ManagerError ? error.change : undefined}}))
     } else {
         io.err(plain(message))
         // What would be affected has been shown already.

@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
-import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, stoppingAt} from "./library-lab"
+import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, stoppingAt, stopped} from "./library-lab"
 
 let lab: LibraryLab
 beforeEach(() => lab = createLibraryLab())
@@ -67,6 +67,20 @@ const STEPS: readonly ApplyStep[] = ['stored', 'noted', 'committed', 'projected'
 /** The steps before the change is recorded. */
 const EARLY: readonly ApplyStep[] = ['stored', 'noted']
 
+test.each(STEPS)('a failure at %s says whether the change is recorded', async step => {
+    const library = await lab.init({'a.wav': 'one'})
+    const {head} = await library.status()
+    const failure: unknown = await carryOut(await lab.open(stoppingAt(step)), {kind: 'delete', path: 'a.wav'}).catch(e => e)
+    const {head: headAfter} = await library.status()
+    if (EARLY.includes(step)) {
+        expect(failure).toEqual(new Error('stop'))
+        expect(headAfter).toBe(head)
+    } else {
+        expect(failure).toMatchObject({code: 'RECORDED_NOT_APPLIED', change: headAfter, details: ['stop']})
+        expect(headAfter).not.toBe(head)
+    }
+})
+
 describe.each(Object.keys(CASES))('%s', name => {
     test.each(STEPS)('stopped at %s, reopening finishes or forgets the change', async step => {
         const {prepare, after} = CASES[name]
@@ -77,7 +91,7 @@ describe.each(Object.keys(CASES))('%s', name => {
         const samples = await listed(library)
 
         const stopping = await lab.open(stoppingAt(step))
-        await expect(carryOut(stopping, operation)).rejects.toThrow('stop')
+        await stopped(carryOut(stopping, operation))
 
         const again = await lab.open()
         const {head: headAfter, pending} = await again.status()
@@ -107,7 +121,7 @@ describe.each(Object.keys(CASES))('%s', name => {
 
 test('the next plan finishes a pending change first', async () => {
     await lab.init(FILES)
-    await expect(carryOut(await lab.open(stoppingAt('committed')), move)).rejects.toThrow('stop')
+    await stopped(carryOut(await lab.open(stoppingAt('committed')), move))
     expect(lab.snapshot()).toEqual(FILES)
     const library = await lab.open()
     const plan = await library.plan({kind: 'delete', path: 'Kit/kick.wav'})
@@ -118,7 +132,7 @@ test('the next plan finishes a pending change first', async () => {
 
 test('an edit made while a change is pending stays', async () => {
     await lab.init(FILES)
-    await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums'})).rejects.toThrow('stop')
+    await stopped(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums'}))
     lab.write('Drums/kick.wav', 'mine')
     const finished = await (await lab.open()).finishPending()
     expect(finished).toMatchObject({affected: 2, kept: ['Drums/kick.wav']})

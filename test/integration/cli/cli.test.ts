@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import {depsWith, takingSpace} from "../manager/library-lab"
+import {depsWith, stoppingAt, takingSpace} from "../manager/library-lab"
 import {CliLab, createCliLab, run} from "./cli-lab"
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'pad.wav': 'pad'}
@@ -222,6 +222,19 @@ test('status says what each group means and what to do', async () => {
     expect(status).toContain('Missing from the folder')
     expect(status).toContain('sample-library record')
     expect(JSON.parse(await lab.ok('status', '--json')).scan.unknown).toEqual(['idea.wav'])
+})
+
+test('a change that is recorded but not carried out exits 4 with its ID', async () => {
+    await lab.init({'a.wav': 'one', 'b.wav': 'two'})
+    const deps = depsWith(stoppingAt('committed'))
+    const told = await run(['rm', 'a.wav'], lab.env, {deps})
+    const {code, out} = await run(['rm', 'b.wav', '--json'], lab.env, {deps})
+    const [last, first] = JSON.parse(await lab.ok('log', '--json'))
+    expect(told.code).toBe(4)
+    expect(told.err).toContain(`Change ${first.id.slice(0, 10)} is recorded`)
+    expect(told.err).toContain('stop')
+    expect(code).toBe(4)
+    expect(JSON.parse(out)).toMatchObject({error: {code: 'RECORDED_NOT_APPLIED', change: last.id, details: ['stop']}})
 })
 
 test('check that is not ok exits 1', async () => {

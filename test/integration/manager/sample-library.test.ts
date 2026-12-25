@@ -3,7 +3,7 @@ import path from "node:path"
 import {CommandRunner} from "@/manager/process"
 import {SampleLibrary} from "@/manager/sample-library"
 import {Plan} from "@/manager/types"
-import {carryOut, createLibraryLab, hashes, LibraryLab, listed, refusal, runner, stoppingAt} from "./library-lab"
+import {carryOut, createLibraryLab, hashes, LibraryLab, listed, refusal, runner, stoppingAt, stopped} from "./library-lab"
 import {hashOf} from "./sample-folder"
 
 let lab: LibraryLab
@@ -302,8 +302,7 @@ describe('samples whose file cannot be at its path yet', () => {
 
     test('apply also reports what finishing an earlier change kept', async () => {
         const library = await lab.init(FILES)
-        await expect(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums/kick.wav'}))
-            .rejects.toThrow('stop')
+        await stopped(carryOut(await lab.open(stoppingAt('committed')), {kind: 'delete', path: 'Drums/kick.wav'}))
         lab.write('Drums/kick.wav', 'mine')
         const {head} = await library.status()
         const nothing: Plan = {operation: {kind: 'record'}, expectedHead: head, deltas: [], ingests: [], skipped: [],
