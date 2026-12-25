@@ -277,6 +277,18 @@ describe('settling as shown', () => {
         expect([...after.records.values()].some(({path}) => path.toLowerCase() === name.toLowerCase())).toBe(true)
     })
 
+    it('settles samples that share a name with a copy of the sample, but not with the sample', () => {
+        const name = conflictName('k.wav', HIGH.hash.slice(0, 8))
+        const shown = library({
+            [S]: sample({path: 'k.wav', content: [[C1, LOW], [C2, HIGH]]}),
+            [T]: sample({path: name}), [U]: sample({path: name, content: MIDDLE}),
+        })
+        expect([...shown.conflicts.keys()].sort()).toEqual([S, U, COPY].sort())
+        const {after, written} = settled(shown, S)
+        expect(after.conflicts.size).toBe(0)
+        expect([S, T, U, COPY].map(written)).toEqual([['content', 'state'], [], ['path'], EVERY])
+    })
+
     it('does nothing without conflicts, and refuses a sample that is not in the library', () => {
         const none = library({[S]: sample({path: 'k.wav'})})
         expect(settleAsShown(none, new Set([S]))).toEqual({records: [], conflicts: new Map()})
