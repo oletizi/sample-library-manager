@@ -15,6 +15,7 @@ import {restoreRecords} from "@/manager/restore"
 import {SampleLibrary} from "@/manager/sample-library"
 import {ChangeId} from "@/manager/types"
 import {carryOut, createLibraryLab, filesIn, LibraryLab, refusal, runner, takingSpace} from "./library-lab"
+import {restoreNamed} from "./restore-names"
 import {hashOf} from "./sample-folder"
 
 /** Root can read a file whatever its mode. */
@@ -134,6 +135,33 @@ describe('restore', () => {
 
         expect(fs.readFileSync(appeared, 'utf8')).toBe('mine')
         expect(beside()).toEqual(['Samples', 'Samples.library-data', 'out'])
+    })
+
+    test.each([['\u03c3', '\u03c2'], ['\u017f', 's']])(
+        'loses no sample to a disk that takes %s and %s for one letter', async (one, other) => {
+            await lab.init()
+            const files = {[`._${one}`]: 'first', [other]: 'main', [`._${other}`]: 'second'}
+            const restoring = restoreNamed(lab, files, out(), async file => file.includes('library-data') ? 1 : 2)
+            // macOS takes them for one, as it is set up usually; Linux keeps them apart.
+            if (process.platform === 'darwin') {
+                await expect(restoring).rejects.toMatchObject(
+                    {code: 'PATH_TAKEN', details: expect.arrayContaining([`._${one}`, `._${other}`])})
+                expect(beside()).toEqual(['Samples', 'Samples.library-data', 'outside'])
+            } else {
+                expect(await restoring).toEqual({written: 3})
+                expect(filesIn(out())).toEqual(files)
+            }
+        })
+
+    test('refuses an empty folder that is a disk of its own', async () => {
+        await lab.init()
+        fs.mkdirSync(out())
+        const mounted = async (file: string): Promise<number> => path.basename(file) === 'out' ? 2 : 1
+
+        await expect(restoreNamed(lab, {a: 'a'}, out(), mounted)).rejects.toMatchObject(
+            {code: 'BAD_PATH', message: expect.stringContaining('folder inside')})
+
+        expect(fs.readdirSync(out())).toEqual([])
     })
 
     test('takes an empty folder', async () => {

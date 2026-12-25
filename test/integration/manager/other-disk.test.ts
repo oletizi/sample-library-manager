@@ -3,6 +3,7 @@ import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import {carryOut, createLibraryLab, filesIn, LibraryLab, runner} from "./library-lab"
+import {restoreNamed} from "./restore-names"
 
 const onMac = process.platform === 'darwin' ? test : test.skip
 
@@ -33,6 +34,34 @@ onMac('restores to exFAT the samples that have the names macOS gives its own fil
     await withDisk('ExFAT', async disk => {
         expect(await library.restore(id, path.join(disk, 'new'))).toEqual({written: 5})
         expect(filesIn(path.join(disk, 'new'))).toMatchObject(files)
+    })
+})
+
+onMac('restores to exFAT samples named like the files macOS makes there for folders', async () => {
+    const files = {
+        'd/f': 'f', '._d': 'beside d', 'a/b/f': 'f', 'a/._b': 'beside a/b', 'e/f': 'e', '._e/g': 'in ._e',
+        '._x': 'x attributes', 'x': 'x', '._._x': 'more',
+    }
+    const library = await lab.init(files)
+    const [{id}] = await library.log({limit: 1})
+
+    await withDisk('ExFAT', async disk => {
+        expect(await library.restore(id, path.join(disk, 'new'))).toEqual({written: 9})
+        expect(filesIn(path.join(disk, 'new'))).toMatchObject(files)
+    })
+})
+
+onMac('fails rather than lose a sample whose name exFAT takes for another', async () => {
+    await lab.init()
+
+    await withDisk('ExFAT', async disk => {
+        const to = path.join(disk, 'new')
+        for (const [one, other] of [['._\u03c3', '._\u03c2'], ['k/._A', 'k/._a']]) {
+            const main = one.replace('._', '')
+            await expect(restoreNamed(lab, {[one]: 'same', [main]: 'main', [other]: 'same'}, to))
+                .rejects.toMatchObject({code: 'PATH_TAKEN', details: expect.arrayContaining([one, other])})
+        }
+        expect(fs.readdirSync(disk).filter(name => name.includes('new'))).toEqual([])
     })
 })
 
