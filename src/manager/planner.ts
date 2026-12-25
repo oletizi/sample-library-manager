@@ -1,0 +1,146 @@
+import path from "node:path"
+import {ManagerError} from "@/manager/errors"
+import {FolderScan} from "@/manager/folder-scanner"
+import {Occupancy} from "@/manager/occupancy"
+import {isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
+import {
+    ChangeId, ChangeMeta, Ingest, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
+} from "@/manager/types"
+import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
+
+export interface PlanInput {
+    readonly head: ChangeId
+    readonly records: ReadonlyMap<SampleId, SampleRecord>
+    readonly machine: string
+    readonly scan: FolderScan
+    readonly newId: () => SampleId
+}
+
+/** What a planner knows of a file to take in; how it looks is added when the plan is finished. */
+export type DraftIngest = Omit<Ingest, 'seen'>
+export interface DraftPlan extends Omit<Plan, 'ingests'> {
+    readonly ingests: readonly DraftIngest[]
+}
+
+export type OperationOf<K extends Operation['kind']> = Extract<Operation, {kind: K}>
+
+/** What a plan is made of, beyond what every plan has. */
+export interface PlanParts {
+    readonly kind: ChangeMeta['kind']
+    readonly summary: string
+    readonly deltas?: readonly RecordDelta[]
+    readonly ingests?: readonly DraftIngest[]
+    readonly skipped?: readonly Skip[]
+    readonly target?: ChangeId
+    readonly path?: LibraryPath
+}
+
+const CONFIRM_ABOVE = 100
+
+export function samples(count: number): string {
+    return `${count} ${count === 1 ? 'sample' : 'samples'}`
+}
+
+export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
+    const {kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder} = parts
+    const meta: ChangeMeta = {
+        version: 1, kind, machine: input.machine, summary,
+        ...(target === undefined ? {} : {target}),
+        ...(folder === undefined ? {} : {path: folder}),
+    }
+    return {
+        operation, expectedHead: input.head, meta, deltas, ingests, skipped,
+        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE,
+    }
+}
+
+function liveUnder(input: PlanInput, folder: LibraryPath): SampleRecord[] {
+    const found = [...input.records.values()].filter(record => !record.deleted && isUnder(record.path, folder))
+    if (found.length === 0) {
+        throw new ManagerError('NOT_FOUND', `No sample at ${JSON.stringify(folder)}`, [folder])
+    }
+    return found
+}
+
+type Position = Pick<SampleRecord, 'id' | 'path' | 'deleted'>
+
+export function occupancyOf(records: Iterable<Position>): Occupancy {
+    const occupancy = new Occupancy()
+    for (const record of records) {
+        if (!record.deleted) {
+            occupancy.add(record.id, record.path)
+        }
+    }
+    return occupancy
+}
+
+export function pathTaken(taken: readonly LibraryPath[]): ManagerError {
+    return new ManagerError('PATH_TAKEN', `Already in use: ${taken.map(p => JSON.stringify(p)).join(', ')}`, taken)
+}
+
+/**
+ * Refuses a result in which a changed or new file clashes with another, looking only at how it all ends up,
+ * or with an unrecorded file. The changed samples are the ones moving, so their own edits are not in the way.
+ */
+function requireRoom(input: PlanInput, changed: readonly Position[]): void {
+    const result = new Map<SampleId, Position>(input.records)
+    changed.forEach(record => result.set(record.id, record))
+    const occupancy = occupancyOf(result.values())
+    const unrecorded = new UnrecordedFiles(input.scan)
+    const moving = new Set(changed.map(r => r.id))
+    const taken = changed.filter(r => !r.deleted
+        && (!occupancy.isFree(r.path, r.id) || unrecorded.blocks(r.path, id => moving.has(id)))).map(r => r.path)
+    if (taken.length > 0) {
+        throw pathTaken([...new Set(taken)])
+    }
+}
+
+export function planMove(op: OperationOf<'move'>, input: PlanInput): DraftPlan {
+    const from = toLibraryPath(op.from)
+    const to = toLibraryPath(op.to)
+    const found = liveUnder(input, from)
+    if (isUnder(to, from) && pathKey(to) !== pathKey(from)) {
+        throw new ManagerError('BAD_PATH', `${JSON.stringify(from)} cannot be moved into itself`, [from, to])
+    }
+    const deltas = found.map(before => ({before, after: {...before, path: rebase(before.path, from, to)}}))
+        .filter(({before, after}) => before.path !== after.path)
+    if (deltas.length === 0) {
+        throw new ManagerError('NOTHING_TO_DO', `Everything is at ${JSON.stringify(to)} already`, [to])
+    }
+    requireRoom(input, deltas.map(d => d.after))
+    return assemblePlan(op, input, {kind: 'move', deltas, summary: `Move ${from} to ${to} (${samples(deltas.length)})`})
+}
+
+export function planDelete(op: OperationOf<'delete'>, input: PlanInput): DraftPlan {
+    const folder = toLibraryPath(op.path)
+    const found = liveUnder(input, folder)
+    requireNoEdits(input.scan, new Set(found.map(record => record.id)))
+    const deltas = found.map(before => ({before, after: {...before, deleted: true}}))
+    return assemblePlan(op, input, {kind: 'delete', deltas, summary: `Delete ${folder} (${samples(deltas.length)})`})
+}
+
+function isInside(file: string, folder: string): boolean {
+    const relative = path.relative(folder.normalize('NFC'), file.normalize('NFC'))
+    return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string,
+    files: readonly {source: string; relative: string}[]): DraftPlan {
+    const into = op.into === '' ? '' : toLibraryPath(op.into)
+    const inside = files.filter(({source}) => isInside(source, folder)).map(f => f.source)
+    if (inside.length > 0) {
+        throw new ManagerError('BAD_PATH',
+            `Already inside the library folder; use record instead: ${inside.map(p => JSON.stringify(p)).join(', ')}`,
+            inside)
+    }
+    if (files.length === 0) {
+        throw new ManagerError('NOTHING_TO_DO', 'There are no files to add', op.sources)
+    }
+    const ingests = files.map(({source, relative}) => ({
+        source,
+        record: {id: input.newId(), path: toLibraryPath(into === '' ? relative : `${into}/${relative}`), deleted: false},
+    }))
+    requireRoom(input, ingests.map(i => i.record))
+    const where = into === '' ? '' : ` into ${into}`
+    return assemblePlan(op, input, {kind: 'add', ingests, summary: `Add ${samples(ingests.length)}${where}`})
+}

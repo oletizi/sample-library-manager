@@ -1,0 +1,104 @@
+import {lstat} from "node:fs/promises"
+import {BlobStore} from "@/manager/blob-store"
+import {ManagerError} from "@/manager/errors"
+import {errorCode} from "@/manager/files"
+import {FolderScan, scanFolder} from "@/manager/folder-scanner"
+import {FolderState} from "@/manager/folder-state"
+import {Journal} from "@/manager/git-journal"
+import {Layout, statsIfAny} from "@/manager/layout"
+import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+
+export interface LibraryStatus {
+    readonly head: ChangeId
+    /** How many live samples there are, and their total size. */
+    readonly samples: number
+    readonly bytes: number
+    /**
+     * Whether the folder has yet to follow the journal. Until it has, `scan` compares with the older state,
+     * and the samples that are changing are `waiting`.
+     */
+    readonly pending: boolean
+    /**
+     * Live samples whose current content the tool has not put at their path: another file or an edit of an
+     * older version is in the way, the content is missing, or the system does not allow it. Also files of
+     * deleted samples that could not be removed. A file the owner removed is in `scan` instead.
+     */
+    readonly waiting: readonly LibraryPath[]
+    /** Files of deleted samples that stay because the store has lost their content: they may be the only copies. */
+    readonly lastCopies: readonly LibraryPath[]
+    readonly scan: FolderScan
+}
+
+const ATTEMPTS = 4
+
+/**
+ * What `waiting` and `lastCopies` say, for `status` and `check`. `changed` are the files that are gone or no
+ * longer as the tool wrote them.
+ */
+export async function findWaiting(records: ReadonlyMap<SampleId, SampleRecord>, {entries}: FolderState,
+    changed: ReadonlySet<LibraryPath>, isStored: (content: Content) => Promise<boolean>):
+    Promise<Pick<LibraryStatus, 'waiting' | 'lastCopies'>> {
+    const waiting = new Set<LibraryPath>()
+    for (const {id, path, content, deleted} of records.values()) {
+        const entry = entries.get(path)
+        if (!deleted && (entry?.id !== id || entry.hash !== content.hash)) {
+            waiting.add(path)
+        }
+    }
+    const lastCopies: LibraryPath[] = []
+    for (const [name, {id, hash, size}] of entries) {
+        if (!records.get(id)?.deleted || changed.has(name)) {
+            continue
+        }
+        if (await isStored({hash, size})) {
+            waiting.add(name)
+        } else {
+            lastCopies.push(name)
+        }
+    }
+    return {waiting: [...waiting].sort(), lastCopies: lastCopies.sort()}
+}
+
+/** Changes whenever the state file is replaced. */
+async function markOf(file: string): Promise<string> {
+    const found = await statsIfAny(lstat, file)
+    return found ? [found.ino, found.size, found.mtimeMs, found.ctimeMs].join(':') : 'none'
+}
+
+/**
+ * Compares journal, state and folder without taking the lock. If a change is applied meanwhile, the parts
+ * would be of different moments, so it looks again; if that goes on, the library is LOCKED.
+ */
+export async function readStatus({folder, state: file}: Layout, journal: Journal, store: BlobStore,
+    readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>):
+    Promise<LibraryStatus> {
+    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+        const mark = await markOf(file)
+        const head = await journal.head()
+        const hasChanged = async (): Promise<boolean> => await journal.head() !== head || await markOf(file) !== mark
+        try {
+            const records = await journal.records(head)
+            const state = await readState(head, records)
+            const found = await scanFolder(folder, state)
+            // The file of a deleted sample is not missed.
+            const missing = found.missing.filter(name => !records.get(state.entries.get(name)?.id ?? '')?.deleted)
+            const scan = {...found, missing}
+            const changed = new Set([...found.missing, ...found.edited.map(edit => edit.path)])
+            const waiting = await findWaiting(records, state, changed, store.holds)
+            if (!await hasChanged()) {
+                const live = [...records.values()].filter(record => !record.deleted)
+                return {
+                    head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
+                    pending: state.applied !== head, scan, ...waiting,
+                }
+            }
+        } catch (e) {
+            // A file that was listed can be moved away before it is read.
+            if (errorCode(e) !== 'ENOENT' && !await hasChanged()) {
+                throw e
+            }
+        }
+    }
+    throw new ManagerError('LOCKED', `The library is being changed, so its status cannot be told: try again. `
+        + `Folder: ${folder}`, [folder])
+}

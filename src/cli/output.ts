@@ -1,0 +1,193 @@
+/** How results are put into words, or into JSON. */
+import path from "node:path"
+import {CheckReport} from "@/manager/check"
+import {LibraryStatus} from "@/manager/library-status"
+import {isUnder} from "@/manager/paths"
+import {ApplyResult} from "@/manager/sample-library"
+import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
+
+const PREVIEWED = 20
+
+/** A name must not be able to send escape codes to the terminal. */
+export function plain(line: string): string {
+    return line.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?')
+}
+
+/** JSON.stringify leaves DEL and the C1 codes as they are, and a terminal would act on them. */
+export function toJson(value: unknown): string {
+    return JSON.stringify(value).replace(/[\u007f-\u009f]/g,
+        code => `\\u${code.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+export function short(id: ChangeId): string {
+    return id.slice(0, 10)
+}
+
+function localTime(date: Date): string {
+    const two = (n: number): string => String(n).padStart(2, '0')
+    return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} `
+        + `${two(date.getHours())}:${two(date.getMinutes())}`
+}
+
+export function count(n: number): string {
+    return `${n} ${n === 1 ? 'sample' : 'samples'}`
+}
+
+function size(bytes: number): string {
+    const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
+    const unit = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(bytes, 1)) / 3))
+    return `${unit === 0 ? bytes : (bytes / 1000 ** unit).toFixed(1)} ${units[unit]}`
+}
+
+function shortened(lines: readonly string[]): string[] {
+    const rest = lines.length - PREVIEWED
+    return rest > 0 ? [...lines.slice(0, PREVIEWED), `and ${rest} more`] : [...lines]
+}
+
+/** A titled list, or nothing at all when it is empty. */
+function group(title: string, items: readonly string[], isShortened = false): string[] {
+    return items.length === 0 ? []
+        : [`${title} (${items.length}):`, ...(isShortened ? shortened(items) : items).map(item => `  ${item}`)]
+}
+
+const PATHS = new Intl.Collator('en', {numeric: true})
+
+/** By path, with numbers in names by their value: kick 2 before kick 10. */
+function sorted<T>(items: readonly T[], pathOf: (item: T) => LibraryPath): T[] {
+    return [...items].sort((a, b) => PATHS.compare(pathOf(a), pathOf(b)))
+}
+
+/** Where the sample of a delta was, which is where the owner knows it. */
+const wasAt = ({before, after}: RecordDelta): LibraryPath => before?.path ?? after.path
+
+export function deltaLine({before, after}: RecordDelta): string {
+    if (before === null) {
+        return `add ${after.path}`
+    }
+    if (after.deleted && !before.deleted) {
+        return `delete ${before.path}`
+    }
+    const words: string[] = []
+    if (before.deleted && !after.deleted) {
+        words.push(`restore ${after.path}`)
+    } else if (before.path !== after.path) {
+        words.push(`move ${before.path} -> ${after.path}`)
+    }
+    if (before.content.hash !== after.content.hash) {
+        words.push(`change the audio of ${after.path}`)
+    }
+    return words.join(', ') || `keep ${after.path}`
+}
+
+/** One line for each sample the plan would change. `known` are the samples the library has now. */
+export function planLines({deltas, ingests, operation}: Plan, known: ReadonlySet<SampleId>, folder: string): string[] {
+    const taken = sorted(ingests, ingest => ingest.record.path).map(({source, record}) => {
+        if (known.has(record.id)) {
+            return `record the new version of ${record.path}`
+        }
+        // A recorded file can get another name than it has, to leave the sample it was made from alone.
+        const file = path.relative(folder, source).normalize('NFC')
+        return operation.kind === 'record' && file !== record.path
+            ? `add ${record.path} (from ${file})` : `add ${record.path}`
+    })
+    return [...sorted(deltas, wasAt).map(deltaLine), ...taken]
+}
+
+const REASONS: Record<Skip['reason'], string> = {
+    'changed-since': 'a later change altered it, so that part was left as it is now',
+    'path-taken': 'another file is in the way',
+    'still-changing': 'it was written moments ago and may still be being written; try again shortly',
+}
+
+function skipLines(skipped: readonly Skip[]): string[] {
+    return sorted(skipped, skip => skip.path).map(({path: name, reason}) => `${name}: ${REASONS[reason]}`)
+}
+
+export function previewLines(lines: readonly string[], skipped: readonly Skip[]): string[] {
+    return [...shortened(lines).map(line => `  ${line}`), ...group('Would be left out', skipLines(skipped), true)]
+}
+
+export function resultLines({change, affected, skipped, kept, missing}: ApplyResult): string[] {
+    return [
+        affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
+        ...group('Left out', skipLines(skipped)),
+        ...group('Left as they were in the folder: another file or an edit is there, or the file is locked or in a '
+            + 'read-only folder (see status)', kept),
+        ...group('The stored audio is missing, so these were not written (see check)', missing),
+    ]
+}
+
+const EDITED = 'Edited but not recorded; run: sample-library record'
+const ABSENT = 'Missing from the folder; they are still in the library, and the next change puts them back '
+    + '(to delete one, use sample-library rm)'
+
+const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
+    + 'its folder read-only (unlock it), or the audio is missing (run: sample-library check). The next change '
+    + 'tries again'
+const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
+    + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
+
+export function statusLines(folder: string, status: LibraryStatus): string[] {
+    const {samples, bytes, pending, waiting, lastCopies, scan: {edited, unknown, missing, unsupported}} = status
+    const changed = edited.map(edit => edit.path)
+    // Each file is told of once, by the group that says most about it.
+    const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
+    const explained = [...changed, ...unknown, ...gone, ...unsupported]
+    const behind = waiting.filter(name => !explained.some(other => isUnder(name, other)))
+    const found = [
+        ...group(EDITED, changed, true),
+        ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
+            + 'use sample-library mv, not the Finder)', unknown, true),
+        ...group(ABSENT, gone, true),
+        ...group('Cannot be stored (links, special files or unusable names); rename or remove them',
+            unsupported, true),
+        ...group(WAITING, behind, true),
+        ...group(LAST_COPIES, lastCopies, true),
+    ]
+    return [
+        `Library: ${folder}`,
+        `${count(samples)}, ${size(bytes)}`,
+        ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo or redo '
+        + 'finishes it.'] : [],
+        ...found.length === 0 ? ['Nothing unrecorded.'] : found,
+    ]
+}
+
+export function checkLines(report: CheckReport): string[] {
+    const {
+        ok, missing, damaged, affected, journal, edited, absent, waiting, lastCopies, unreadable, sharesBlocks,
+    } = report
+    const isAsRecorded = edited.length + absent.length + waiting.length === 0
+    const told = new Set([...edited, ...absent])
+    const headline = !ok ? 'Problems were found.'
+        : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
+    return [
+        headline,
+        ...group('Stored audio that is missing', missing),
+        ...group('Stored audio that is damaged or unreadable', damaged),
+        ...group('Samples affected by that', affected),
+        ...group('Problems in the history', journal),
+        ...group('Could not be read in the folder', unreadable),
+        ...group(ABSENT, absent, true),
+        ...group(EDITED, edited, true),
+        ...group(WAITING, waiting.filter(name => !told.has(name)), true),
+        ...group(LAST_COPIES, lastCopies, true),
+        ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
+    ]
+}
+
+export function changeLine({id, at, summary}: Change): string {
+    return `${short(id)}  ${localTime(at)}  ${summary}`
+}
+
+export function showLines(change: Change, deltas: readonly RecordDelta[]): string[] {
+    return [
+        `change ${short(change.id)}`, `date ${localTime(change.at)}`, `machine ${change.machineName}`, change.summary,
+        ...change.target === undefined ? [] : [`reverses ${short(change.target)}`],
+        '', ...sorted(deltas, wasAt).map(deltaLine),
+    ]
+}
+
+export function paths(records: readonly {readonly path: LibraryPath}[]): string[] {
+    return records.map(record => record.path)
+}

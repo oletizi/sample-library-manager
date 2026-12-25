@@ -1,0 +1,53 @@
+import {ManagerError} from "@/manager/errors"
+import {isUnder} from "@/manager/paths"
+import {Change, ChangeId, LibraryPath, RecordDelta} from "@/manager/types"
+
+/** Whether `reversal` takes back all that the undo did. */
+function takesBack(reversal: Change, undo: Change): boolean {
+    return (reversal.kind === 'undo' || reversal.kind === 'redo') && reversal.target === undo.id
+        && (reversal.path === undefined || (undo.path !== undefined && isUnder(undo.path, reversal.path)))
+}
+
+function notFound(change: ChangeId, undos: readonly Change[]): ManagerError {
+    if (undos.length === 0) {
+        return new ManagerError('NOT_FOUND', `Change ${change} was not undone, so there is nothing to redo`, [change])
+    }
+    return new ManagerError('NOT_FOUND', `Change ${change} was undone in parts. Redo one of these undos by its ID: `
+        + undos.map(({id, path}) => path === undefined ? id : `${id} (${JSON.stringify(path)})`).join(', '),
+        undos.map(({id}) => id))
+}
+
+/**
+ * The undo that a redo reverses. That is the change named, if it is an undo. Otherwise it is the only undo of
+ * the change that still stands or, with a path, the latest of them that covers it.
+ *
+ * `changes` are all changes, newest first.
+ */
+export async function findUndo(change: Change, path: LibraryPath | undefined, changes: readonly Change[],
+    deltasOf: (id: ChangeId) => Promise<readonly RecordDelta[]>): Promise<Change> {
+    if (change.kind === 'undo') {
+        return change
+    }
+    const undos = changes.filter(({kind, target}) => kind === 'undo' && target === change.id)
+    const standing = undos.filter(undo => !changes.some(other => takesBack(other, undo)))
+    // If all were redone, the latest: its own change may have been undone in another way since.
+    const candidates = standing.length > 0 ? standing : undos.slice(0, 1)
+    if (path === undefined) {
+        if (candidates.length !== 1) {
+            throw notFound(change.id, candidates)
+        }
+        return candidates[0]
+    }
+
+    const idsAt = (deltas: readonly RecordDelta[]): string[] => deltas.filter(({before, after}) =>
+        isUnder(after.path, path) || (before !== null && isUnder(before.path, path))).map(({after}) => after.id)
+    const wanted = candidates.length > 0 ? idsAt(await deltasOf(change.id)) : []
+    for (const undo of candidates) {
+        const undone = new Set(idsAt(await deltasOf(undo.id)))
+        // A whole undo may have had to skip some samples; one by path must have been about all of these.
+        if (undone.size > 0 && (undo.path === undefined || isUnder(path, undo.path) || wanted.every(id => undone.has(id)))) {
+            return undo
+        }
+    }
+    throw notFound(change.id, candidates)
+}

@@ -1,16 +1,14 @@
 {
   "compilerOptions": {
     "declaration": true,
-    "target": "es2016",
+    "target": "es2022",
     /* Set the JavaScript language version for emitted JavaScript and include compatible library declarations. */
     "lib": [
-      "es6"
+      "es2022"
     ],
     /* Specify a set of bundled library declaration files that describe the target runtime environment. */
     "module": "commonjs",
     /* Specify what module code is generated. */
-    "rootDir": "./src",
-    /* Specify the root folder within your source files. */
     "resolveJsonModule": true,
     /* Enable importing .json files. */
     "allowJs": true,
@@ -27,12 +25,14 @@
     /* Enable error reporting for expressions and declarations with an implied 'any' type. */
     "skipLibCheck": true,
     /* Skip type checking all .d.ts files. */
-    "plugins": [
-      {
-        "transform": "ts-auto-mock/transformer",
-        "cacheBetweenTests": false
-      }
-    ]
+    "baseUrl": ".",
+    /* Resolve non-relative module names from the project root. */
+    "paths": {
+      "@/*": [
+        "src/*"
+      ]
+    }
+    /* Map the @/ prefix to the source folder. */
   },
   "exclude": [
     "build",
