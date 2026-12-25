@@ -74,3 +74,10 @@ test('does not save a config it could not load', async () => {
     await expect(saveConfig(file, {version: 1, folder: 'relative'})).rejects.toMatchObject({code: 'BAD_PATH'})
     expect(fs.existsSync(file)).toBe(false)
 })
+
+test('leaves no temporary file when the config cannot be replaced', async () => {
+    const file = path.join(root, 'config.json')
+    fs.mkdirSync(path.join(file, 'in-the-way'), {recursive: true})
+    await expect(saveConfig(file, {version: 1, folder: '/samples'})).rejects.toThrow()
+    expect(fs.readdirSync(root)).toEqual(['config.json'])
+})

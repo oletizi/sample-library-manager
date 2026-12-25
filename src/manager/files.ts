@@ -61,7 +61,7 @@ export function flushFolder(folder: string): Promise<void> {
 }
 
 /** A name beside the file that nothing else uses. */
-export function temporaryName(file: string): string {
+function temporaryName(file: string): string {
     return `${file}.new-${randomUUID()}`
 }
 

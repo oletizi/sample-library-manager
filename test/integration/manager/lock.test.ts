@@ -1,14 +1,17 @@
-import {execFile, spawnSync} from "node:child_process"
-import {randomUUID} from "node:crypto"
+import {ChildProcessWithoutNullStreams, execFileSync, spawn} from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import {createInterface} from "node:readline"
 import {setTimeout as sleep} from "node:timers/promises"
-import {promisify} from "node:util"
+import {pathToFileURL} from "node:url"
 import {withLock} from "@/manager/lock"
+
+const linuxOnly = process.platform === 'linux' ? test : test.skip
 
 let root: string
 let file: string
+const children: ChildProcessWithoutNullStreams[] = []
 
 beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'lock-'))
@@ -16,199 +19,234 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-    fs.chmodSync(root, 0o700)
+    for (const child of children.splice(0)) {
+        child.kill('SIGKILL')
+    }
     fs.rmSync(root, {recursive: true, force: true})
 })
 
-/** The number of a process that has exited. */
-function deadPid(): number {
-    return spawnSync(process.execPath, ['-e', '']).pid
+interface Contender {
+    readonly child: ChildProcessWithoutNullStreams
+    /** The next line it says; fails if it ends instead. */
+    said(): Promise<string>
+    tell(): void
+    readonly ended: Promise<number | null>
 }
 
-interface Held {
-    pid: number
-    host: string
-    purpose: string
-    token: string
-    createdAt: number
-}
-
-function record(changes: Partial<Held> = {}): Held {
+function contender(mode: 'contend' | 'abandon', lockFile = file, ownGroup = false): Contender {
+    const child = spawn(process.execPath, [
+        '--import', pathToFileURL(require.resolve('tsx')).href,
+        path.join(__dirname, 'lock-contender.ts'), mode, lockFile,
+    ], {cwd: root, detached: ownGroup, env: {...process.env, TSX_TSCONFIG_PATH: path.resolve(__dirname, '../../../tsconfig.json')}})
+    children.push(child)
+    let stderr = ''
+    child.stderr.on('data', data => stderr += data)
+    const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]()
     return {
-        pid: deadPid(), host: os.hostname(), purpose: 'an earlier run', token: randomUUID(),
-        createdAt: Date.now(), ...changes,
-    }
-}
-
-function put(target: string, held: Held): Held {
-    fs.writeFileSync(target, JSON.stringify(held))
-    return held
-}
-
-const run = (): Promise<number> => withLock(file, 'x', async () => 1)
-
-test('holds a lock that says who holds it, and leaves nothing behind', async () => {
-    await withLock(file, 'moving samples', async () => {
-        expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
-            pid: process.pid, host: os.hostname(), purpose: 'moving samples',
-            token: expect.any(String), createdAt: expect.any(Number),
-        })
-        expect(fs.readdirSync(root)).toEqual(['lock'])
-    })
-    expect(fs.readdirSync(root)).toEqual([])
-})
-
-test('names the holder', async () => {
-    await withLock(file, 'moving samples', async () => {
-        await expect(run()).rejects.toMatchObject({code: 'LOCKED', message: expect.stringContaining('moving samples')})
-        await expect(run()).rejects.toThrow(`process ${process.pid}`)
-    })
-})
-
-test('takes over from a dead process', async () => {
-    put(file, record())
-    await expect(run()).resolves.toBe(1)
-    expect(fs.readdirSync(root)).toEqual([])
-})
-
-test('releases after a failure', async () => {
-    await expect(withLock(file, 'x', async () => {
-        throw new Error('the work failed')
-    })).rejects.toThrow('the work failed')
-    await expect(run()).resolves.toBe(1)
-})
-
-test('leaves a lock that is no longer ours', async () => {
-    const other = record({pid: process.pid})
-    await withLock(file, 'x', async () => {
-        put(file, other)
-    })
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(other)
-})
-
-test('keeps the work\'s error when release fails too', async () => {
-    await expect(withLock(file, 'x', async () => {
-        fs.chmodSync(root, 0o500)
-        throw new Error('the work failed')
-    })).rejects.toThrow('the work failed')
-})
-
-test('reports a release that fails after the work succeeded', async () => {
-    await expect(withLock(file, 'x', async () => fs.chmodSync(root, 0o500))).rejects.toMatchObject({code: 'EACCES'})
-})
-
-test('never takes over from another host', async () => {
-    const held = put(file, record({host: `not-${os.hostname()}`, createdAt: 0}))
-    await expect(run()).rejects.toMatchObject({code: 'LOCKED', message: expect.stringContaining(file)})
-    await expect(run()).rejects.toThrow(`process ${held.pid}`)
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(held)
-})
-
-test.each([
-    '', 'nonsense', 'null', '{}',
-    JSON.stringify({pid: 1, host: 'h', purpose: 'p'}),
-    JSON.stringify({pid: 0, host: os.hostname(), purpose: 'p', token: randomUUID(), createdAt: 0}),
-    JSON.stringify({pid: -1, host: os.hostname(), purpose: 'p', token: randomUUID(), createdAt: 0}),
-    JSON.stringify({pid: 1, host: os.hostname(), purpose: 'p', token: '../escape', createdAt: 0}),
-])('never takes over a lock it cannot read: %j', async content => {
-    fs.writeFileSync(file, content)
-    await expect(run()).rejects.toMatchObject({code: 'LOCKED', message: expect.stringContaining(file)})
-    expect(fs.readFileSync(file, 'utf8')).toBe(content)
-})
-
-describe('a lock from before the machine started', () => {
-    const system = {now: () => 1_000_000_000, uptime: () => 100}
-    const started = 1_000_000_000 - 100_000
-
-    test('is dead even if its process number is in use', async () => {
-        put(file, record({pid: process.pid, createdAt: started - 60_000}))
-        await expect(withLock(file, 'x', async () => 1, system)).resolves.toBe(1)
-    })
-
-    test('is not one made since the start', async () => {
-        put(file, record({pid: process.pid, createdAt: started + 1_000}))
-        await expect(withLock(file, 'x', async () => 1, system)).rejects.toMatchObject({code: 'LOCKED'})
-    })
-
-    test('is judged by the given clock when made', async () => {
-        await withLock(file, 'x', async () => {
-            expect(JSON.parse(fs.readFileSync(file, 'utf8')).createdAt).toBe(1_000_000_000)
-        }, system)
-    })
-})
-
-test('does not remove a live lock put in place while the dead one was being judged', async () => {
-    put(file, record())
-    const live = record({pid: process.pid, purpose: 'the newcomer'})
-    let replaced = false
-    const system = {
-        now: () => Date.now(),
-        uptime: () => {
-            if (!replaced) {
-                replaced = true
-                put(file, live)
+        child,
+        said: async () => {
+            const line = await lines.next()
+            if (line.done) {
+                throw new Error(`The contender ended: ${stderr}`)
             }
-            return os.uptime()
+            return line.value
         },
+        tell: () => void child.stdin.write('go\n'),
+        ended: new Promise(resolve => child.on('close', resolve)),
     }
-    await expect(withLock(file, 'x', async () => 1, system)).rejects.toThrow('the newcomer')
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(live)
+}
+
+/** A contender that holds the lock. */
+async function holder(lockFile = file, ownGroup = false): Promise<Contender> {
+    const other = contender('contend', lockFile, ownGroup)
+    expect(await other.said()).toBe('up')
+    other.tell()
+    expect(await other.said()).toBe('holding')
+    return other
+}
+
+const run = (lockFile = file): Promise<number> => withLock(lockFile, 'x', async () => 1)
+
+/** The system frees the lock of a dead process when its holder has seen the pipe close. */
+async function freed(): Promise<number> {
+    const deadline = Date.now() + 5000
+    for (;;) {
+        try {
+            return await run()
+        } catch (e) {
+            if (Date.now() > deadline) {
+                throw e
+            }
+            await sleep(5)
+        }
+    }
+}
+
+test('returns what the work returns, and keeps the lock file', async () => {
+    await expect(withLock(file, 'moving samples', async () => {
+        expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({pid: process.pid, purpose: 'moving samples'})
+        return 7
+    })).resolves.toBe(7)
     expect(fs.readdirSync(root)).toEqual(['lock'])
 })
 
-test('leaves a takeover to the live process that has claimed it', async () => {
-    const held = put(file, record())
-    put(`${file}.takeover-${held.token}`, record({pid: process.pid, purpose: 'taking over'}))
-    await expect(run()).rejects.toThrow('taking over')
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(held)
+test('writes into the lock file without replacing it', async () => {
+    fs.writeFileSync(file, '')
+    const inode = fs.statSync(file).ino
+    await run()
+    expect(fs.statSync(file).ino).toBe(inode)
 })
 
-test('takes over when those taking over before it died too', async () => {
-    const held = put(file, record())
-    const first = put(`${file}.takeover-${held.token}`, record())
-    put(`${file}.takeover-${first.token}`, record())
+test('names the holder\'s purpose and process, and does not run the work', async () => {
+    let ran = false
+    await withLock(file, 'moving samples', async () => {
+        await expect(withLock(file, 'x', async () => ran = true)).rejects.toMatchObject({
+            code: 'LOCKED', message: expect.stringContaining(`moving samples (process ${process.pid})`),
+        })
+    })
+    expect(ran).toBe(false)
+})
+
+test.each(['', 'nonsense', '{"pid":"1"}'])('says the library is in use when the lock file holds %j', async text => {
+    await withLock(file, 'x', async () => {
+        fs.writeFileSync(file, text)
+        await expect(run()).rejects.toMatchObject({
+            code: 'LOCKED', message: `The library is in use. Lock file: ${file}`,
+        })
+    })
+})
+
+test.each(['', 'nonsense', '{"pid":1,"host":"elsewhere","purpose":"p"}'])(
+    'a leftover lock file holding %j does not block', async text => {
+        fs.writeFileSync(file, text)
+        await expect(run()).resolves.toBe(1)
+    })
+
+test('releases after the work throws, and throws the work\'s error', async () => {
+    await expect(withLock(file, 'x', async () => {
+        throw new Error('the work failed')
+    })).rejects.toThrow('the work failed')
     await expect(run()).resolves.toBe(1)
-    expect(fs.readdirSync(root)).toEqual([])
 })
 
-test('of many calls for one dead lock, exactly one holds it at a time', async () => {
-    for (let round = 0; round < 40; round++) {
-        put(file, record({pid: 2 ** 30}))
-        let holding = 0
-        let most = 0
-        const results = await Promise.allSettled(Array.from({length: 8}, async (_, i) => {
-            // Staggered, so that some arrive while the takeover is under way or done.
-            await sleep((i * round) % 5)
-            await withLock(file, 'x', async () => {
-                most = Math.max(most, ++holding)
-                await sleep(20)
-                holding--
-            })
-        }))
-        expect(most).toBe(1)
-        for (const result of results) {
-            if (result.status === 'rejected') {
-                expect(result.reason).toMatchObject({code: 'LOCKED'})
-            }
-        }
-        expect(fs.readdirSync(root)).toEqual([])
+/** Kills the program holding the lock for this process. */
+function killHolder(): void {
+    const pids = execFileSync('pgrep', ['-f', file], {encoding: 'utf8'}).trim().split('\n')
+    expect(pids).toHaveLength(1)
+    process.kill(Number(pids[0]), 'SIGKILL')
+}
+
+test('lets the work finish when the lock is lost, then says so', async () => {
+    let finished = false
+    await expect(withLock(file, 'x', async () => {
+        killHolder()
+        await sleep(20)
+        finished = true
+    })).rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('lock was lost')})
+    expect(finished).toBe(true)
+    await expect(run()).resolves.toBe(1)
+})
+
+test('says the lock was lost even if the work ends before the loss is seen', async () => {
+    await expect(withLock(file, 'x', async () => killHolder())).rejects.toThrow('lock was lost')
+})
+
+test('the work\'s error wins over a lost lock', async () => {
+    await expect(withLock(file, 'x', async () => {
+        killHolder()
+        throw new Error('the work failed')
+    })).rejects.toThrow('the work failed')
+})
+
+test('a lock that cannot be made is a failed command', async () => {
+    await expect(run(path.join(root, 'none', 'lock'))).rejects.toMatchObject({code: 'COMMAND_FAILED'})
+})
+
+linuxOnly('a missing flock is a missing tool', async () => {
+    const before = process.env.PATH
+    process.env.PATH = root
+    try {
+        await expect(run()).rejects.toMatchObject({code: 'TOOL_MISSING'})
+    } finally {
+        process.env.PATH = before
     }
 })
 
-test('of many processes for one dead lock, exactly one holds it at a time', async () => {
-    const log = path.join(root, 'log')
+test.each(['a lock with spaces', `it's a "lock" $HOME;`, '-n'])('works with the file name %j', async name => {
+    const odd = path.join(root, name)
+    await withLock(odd, 'x', async () => {
+        await expect(run(odd)).rejects.toMatchObject({code: 'LOCKED'})
+    })
+    expect(fs.existsSync(odd)).toBe(true)
+})
+
+test('takes a file name that looks like an option', async () => {
+    const other = await holder('-k')
+    await expect(run(path.join(root, '-k'))).rejects.toMatchObject({code: 'LOCKED'})
+    other.tell()
+    expect(await other.ended).toBe(0)
+})
+
+test('is freed when the process holding it is killed', async () => {
+    const other = await holder()
+    await expect(run()).rejects.toThrow(`contending (process ${other.child.pid})`)
+    other.child.kill('SIGKILL')
+    await other.ended
+    await expect(freed()).resolves.toBe(1)
+})
+
+test('stays held when Ctrl-C reaches the process and its group', async () => {
+    const other = await holder(file, true)
+    const group = other.child.pid
+    if (group === undefined) {
+        throw new Error('The contender has no process number')
+    }
+    process.kill(-group, 'SIGINT')
+    expect(await other.said()).toBe('interrupted')
+    await expect(run()).rejects.toMatchObject({code: 'LOCKED'})
+    other.tell()
+    expect(await other.ended).toBe(0)
+})
+
+test('does not keep a process running that has nothing left to do', async () => {
+    const other = contender('abandon')
+    expect(await other.said()).toBe('holding')
+    await other.ended
+    await expect(freed()).resolves.toBe(1)
+})
+
+test('of many processes, one at a time holds it', async () => {
     for (let round = 0; round < 3; round++) {
-        put(file, record())
-        fs.writeFileSync(log, '')
-        const start = `${Date.now() + 1500}`
-        await Promise.all(Array.from({length: 6}, () => promisify(execFile)(process.execPath,
-            ['--import', 'tsx', path.join(__dirname, 'lock-contender.ts'), file, log, start])))
-        const lines = fs.readFileSync(log, 'utf8').trim().split('\n')
-        expect(lines.length).toBeGreaterThanOrEqual(2)
-        for (let i = 0; i < lines.length; i += 2) {
-            expect(lines[i]).toMatch(/^enter /)
-            expect(lines[i + 1]).toBe(lines[i].replace('enter', 'leave'))
-        }
-        expect(fs.readdirSync(root)).toEqual(['log'])
+        const all = Array.from({length: 8}, () => contender('contend'))
+        await Promise.all(all.map(async c => expect(await c.said()).toBe('up')))
+        all.forEach(c => c.tell())
+        // Every one has answered while the winner still holds the lock.
+        const answers = await Promise.all(all.map(c => c.said()))
+        expect(answers.filter(a => a === 'holding')).toHaveLength(1)
+        expect(answers.filter(a => a === 'locked')).toHaveLength(7)
+        all[answers.indexOf('holding')].tell()
+        expect(await Promise.all(all.map(c => c.ended))).toEqual(all.map(() => 0))
     }
 }, 60000)
+
+test('of many calls taking turns, never two hold it at once', async () => {
+    let holding = 0
+    let most = 0
+    let held = 0
+    await Promise.all(Array.from({length: 8}, async () => {
+        for (let turn = 0; turn < 15; turn++) {
+            try {
+                await withLock(file, 'x', async () => {
+                    most = Math.max(most, ++holding)
+                    held++
+                    await sleep(1)
+                    holding--
+                })
+            } catch (e) {
+                expect(e).toMatchObject({code: 'LOCKED'})
+            }
+        }
+    }))
+    expect(most).toBe(1)
+    expect(held).toBeGreaterThan(1)
+})
