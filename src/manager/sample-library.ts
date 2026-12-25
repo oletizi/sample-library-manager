@@ -8,7 +8,7 @@ import {createCloner, createSourceCloner, FileCloner, FreeBytes, sweepStaging} f
 import {deviceOf, mapLimited} from "@/manager/files"
 import {FolderState, loadState, saveState} from "@/manager/folder-state"
 import {OnUnreadable} from "@/manager/folder-scanner"
-import {Journal, openJournal} from "@/manager/git-journal"
+import {Journal, openJournal} from "@/manager/journal/git-journal"
 import {findFolder, Layout, requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
 import {LibraryStatus, readStatus} from "@/manager/library-status"

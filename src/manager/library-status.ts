@@ -4,7 +4,7 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {FolderScan, scanFolder} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
-import {Journal} from "@/manager/git-journal"
+import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
