@@ -4,7 +4,7 @@ import path from "node:path"
 import {BlobStore, hashFile} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
-import {errorCode, flushFile, mapLimited, thenCleanUp} from "@/manager/files"
+import {errorCode, flushFile, flushFolder, mapLimited, thenCleanUp} from "@/manager/files"
 import {FolderState, markEdited, StateLine} from "@/manager/folder-state"
 import {createFolderWriter, foldersAbove, FolderWriter} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
@@ -149,6 +149,11 @@ export function createProjector(deps: {
     async function carryOut(current: Aside, {moves, removals, kept, staying}: Plan, staged: readonly Staged[],
         writer: FolderWriter, isStored: StoredCheck, recorded: ReadonlySet<ContentHash>): Promise<Counts> {
         const {dir, manifest: {files, emptied}} = current
+        /** So that after a power cut no note is on the disk without the moves made before it. */
+        const flushMoves = async (): Promise<void> => {
+            await writer.flush()
+            await flushFolder(dir)
+        }
         let removed = 0
         let written = 0
         for (const [index, {name}] of files.entries()) {
@@ -156,6 +161,7 @@ export function createProjector(deps: {
             onStep('moved')
         }
 
+        await flushMoves()
         await current.note({phase: 'removing'})
         const travellers: Traveller[] = moves.map((move, index) => ({...move, index}))
         const addAt = new Map(staged.map(add => [add.line.path, add]))
@@ -210,6 +216,7 @@ export function createProjector(deps: {
             onStep(await giveBack(current, index, writer, isStored))
         }
 
+        await flushMoves()
         await current.note({phase: 'placing'})
         // Before placing: a file may take the place of a folder, or a folder's name change its letter case.
         await writer.removeEmpty(emptied, new Set([...free.moves, ...free.adds].flatMap(({to}) => foldersAbove(to.name))))
@@ -231,7 +238,7 @@ export function createProjector(deps: {
             onStep('placed')
         }
         await writer.removeEmpty(emptied, new Set())
-        await writer.flush()
+        await flushMoves()
         return {written, removed}
     }
 
@@ -256,6 +263,7 @@ export function createProjector(deps: {
         }
         if (unfinished) {
             await recover(unfinished, writer, isStored, onStep)
+            await writer.flush()
         }
         const before = unfinished ? await describeFolder(unfinished, state.entries) : {entries: state.entries, beside: []}
         const plan = await makePlan(folder, records, before.entries, recorded)
@@ -291,6 +299,9 @@ export function createProjector(deps: {
                 throw e
             }
         }, () => rm(cloning, {recursive: true, force: true}))
+        if (staged.length > 0) {
+            await flushFolder(path.dirname(addedFile(dir, 0)))
+        }
         const current = await beginAside(dir, {
             version: 1, head, givenState: identify(state), others,
             files: [

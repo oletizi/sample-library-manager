@@ -16,7 +16,7 @@ export interface FolderFacts {
     readonly entries: Map<LibraryPath, FolderEntry>
     /** Files that were put beside their path. */
     readonly beside: readonly LibraryPath[]
-    /** Files that were taken over for a sample, but are unknown again since its own file had to stay. */
+    /** Files that were taken over for a sample, but are unknown again since its own file is still at its old path. */
     readonly released: readonly LibraryPath[]
 }
 
@@ -45,7 +45,8 @@ export async function describeFolder(
         }
         const {path: name, ...entry} = line
         entries.set(name, entry)
-        if (verdict?.goes === 'back') {
+        // At its old path, whether it came back or never left.
+        if (verdict ? verdict.goes === 'back' : phase !== 'placing') {
             stayed.set(entry.id, name)
         }
     })

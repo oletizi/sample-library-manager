@@ -405,3 +405,46 @@ test('a sample whose file turns out edited does not also take over another file'
     expect(again.state).toEqual(result.state)
     expect(again.kept).toEqual(['b.wav'])
 })
+
+test.each(['before it was taken', 'after it was returned'])(
+    'a sample whose file is edited %s does not keep another file that was taken over', async when => {
+        const lab = newLab()
+        const state = await lab.given([record(1, 'a.wav', 'one')], {'a.wav': 'one'})
+        lab.write('b.wav', 'one')
+        const records = [record(1, 'b.wav', 'one')]
+        await expect(lab.project(HEAD_2, records, state, {onStep: stopAfter(1)})).rejects.toThrow('interrupted')
+        if (when === 'before it was taken') {
+            // As if it had been stopped just before the first move instead of just after.
+            fs.renameSync(lab.asideFiles()[0], path.join(lab.folder, 'a.wav'))
+        } else {
+            await expect(lab.project(HEAD_2, records, state, {onStep: stopAfter(1)})).rejects.toThrow('interrupted')
+        }
+        expect(lab.contents()).toEqual({'a.wav': 'one', 'b.wav': 'one'})
+        lab.write('a.wav', 'edit')
+        const result = await lab.project(HEAD_2, records, state)
+        expect(lab.contents()).toEqual({'a.wav': 'edit', 'b.wav': 'one'})
+        expect([...result.state.entries.keys()]).toEqual(['a.wav'])
+        expect(result.kept).toEqual(['b.wav'])
+        const again = await lab.project(HEAD_2, records, result.state)
+        expect(again).toMatchObject({kept: ['b.wav'], state: result.state})
+    })
+
+test('notes that were cut off do not spoil those written after them', async () => {
+    const lab = newLab()
+    const samples = [record(1, 'a.wav', 'one'), record(2, 'b.wav', 'two')]
+    const state = await lab.given(samples, {'a.wav': 'one', 'b.wav': 'two'})
+    const records = samples.map(sample => ({...sample, deleted: true}))
+    // Both are taken out and the first is removed.
+    await expect(lab.project(HEAD_2, records, state, {onStep: stopAfter(3)})).rejects.toThrow('interrupted')
+    const [dir] = fs.readdirSync(lab.aside)
+    const cutOff = () => fs.appendFileSync(path.join(lab.aside, dir, 'notes'), '\n{"index":1,"goes":"besi')
+    cutOff()
+    lab.write('a.wav', 'something new')
+    // Stopped again when the second is back. Only the note after the cut tells it from the one removed.
+    await expect(lab.project(HEAD_2, records, state, {onStep: stopAfter(1)})).rejects.toThrow('interrupted')
+    expect(lab.contents()).toEqual({'a.wav': 'something new', 'b.wav': 'two'})
+    cutOff()
+    const result = await lab.project(HEAD_2, records, state)
+    expect(lab.contents()).toEqual({'a.wav': 'something new'})
+    expect(result.state.entries.size).toBe(0)
+})
