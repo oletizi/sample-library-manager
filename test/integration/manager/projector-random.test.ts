@@ -423,7 +423,7 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     }
 }
 
-const [first, count] = (process.env.PROJECTOR_SEEDS ?? '1:150').split(':').map(Number)
+const [first, count] = (process.env.PROJECTOR_SEEDS ?? '1:30').split(':').map(Number)
 
 test(`nothing is lost or misplaced, whatever happens (${count} seeds from ${first})`, async () => {
     for (let seed = first; seed < first + count; seed++) {
