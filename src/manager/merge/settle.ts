@@ -5,7 +5,7 @@ import {show} from "@/manager/merge/show"
 import {ConflictEntry, Field, SampleWrites, Shown, ShownDelta} from "@/manager/merge/types"
 import {alteredFields, FIELDS, isLive, loneWrites, lowestPath, readWrites} from "@/manager/merge/writes"
 import {ancestors, pathKey} from "@/manager/paths"
-import {ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {SampleId, SampleRecord} from "@/manager/types"
 
 /** A change being made in a library that has conflicts. */
 interface Settling {
@@ -87,94 +87,13 @@ function deltaBetween(before: Shown, after: Shown): ShownDelta {
     }
 }
 
-/** A live sample that wants a contested name, which the lowest ID gets. */
-interface Waiting {
-    readonly id: SampleId
-    readonly path: LibraryPath
-    readonly hash: ContentHash
-    readonly expected: SampleRecord
-    /** Whether it wants the name even when it is as expected. */
-    readonly isStaying: boolean
-    /** Whether writing it can alter what is shown of samples that do not want the name. */
-    readonly isFelt: boolean
-}
-
 /**
- * Those who want the names whose holders are not to have them, a line for each name with its holder first; or null if
- * more could change when a holder goes than who is next.
+ * Writes what the owner was shown wherever something else would be shown now, until nothing would.
+ *
+ * Each round works out the whole library. When the holder of a contested name goes, that is one round for each sample
+ * waiting for the name, as each in turn would get it. That is acceptable because hardly more samples wait for one
+ * name than there are machines.
  */
-function linesFor(now: Shown, {samples, expected}: Settling, wrong: readonly SampleId[]): Waiting[][] | null {
-    // A sample with one of these contents may count as the copy of another, for as long as it is live.
-    const competing = new Set([...now.conflicts.values()].flatMap(({content = []}) => content.map(c => c.value.hash)))
-    const lines = new Map<string, Waiting[]>()
-    const claims: {readonly key: string; readonly waiting: Waiting}[] = []
-    const altered = new Set(wrong)
-    // Everyone else who wants a contested name has an entry.
-    for (const id of new Set([...wrong, ...now.conflicts.keys()])) {
-        const [writes, shown, to] = [samples.get(id), now.records.get(id), expected.get(id)]
-        if (writes === undefined || shown === undefined || to === undefined || !isLive(writes)) {
-            continue
-        }
-        const path = lowestPath(writes)
-        const key = pathKey(path)
-        const {hash} = shown.content
-        claims.push({key, waiting: {
-            id, path, hash, expected: to, isStaying: !to.deleted && pathKey(to.path) === key,
-            isFelt: writes.content.length > 1 || (to.deleted && competing.has(hash)),
-        }})
-        if (altered.has(id) && !shown.deleted && shown.path === path) {
-            lines.set(key, [])
-        }
-    }
-    claims.forEach(({key, waiting}) => lines.get(key)?.push(waiting))
-    // Two IDs that begin alike are given the same name first, so that one may take what the other leaves.
-    const alike = new Map<string, number>()
-    for (const id of new Set([...claims.map(({waiting}) => waiting.id), ...now.conflicts.keys()])) {
-        alike.set(id.slice(0, 8), (alike.get(id.slice(0, 8)) ?? 0) + 1)
-    }
-    const found = [...lines.values()]
-    if (found.some(line => line.some(({id}) => alike.get(id.slice(0, 8)) !== 1))) {
-        return null
-    }
-    return found.map(line => line.sort((a, b) => a.id < b.id ? -1 : 1))
-}
-
-/** What to write of a sample while another, or it itself, has the name it wants. Mirrors the rules of `show`. */
-function fieldsWhile(holder: Waiting, {id, path, hash, expected, isStaying}: Waiting): readonly Field[] {
-    if (id === holder.id || hash === holder.hash) {
-        return alteredFields({...expected, path, deleted: id !== holder.id}, expected)
-    }
-    // Shown under a name made up for it, which is the one expected unless it is not to be seen or to have the name.
-    return expected.deleted ? ['path', 'state'] : isStaying ? ['path'] : []
-}
-
-/**
- * Does what the next rounds would do, one after the other, for as long as each of them only lets the next in line
- * have a contested name. Without this, many samples that wanted one name would take a round of the library each.
- */
-function settleLines(settling: Settling, wrong: readonly SampleId[], start: Waiting[][]): void {
-    let lines = start
-    for (let isFirst = true; ; isFirst = false) {
-        const step = new Map(lines.flatMap(line => line.map(waiting => [waiting, fieldsWhile(line[0], waiting)] as const))
-            .filter(([, fields]) => fields.length > 0))
-        if (isFirst) {
-            const ids = new Set([...step.keys()].map(({id}) => id))
-            if (ids.size !== wrong.length || wrong.some(id => !ids.has(id))) {
-                return              // Something else is wrong too.
-            }
-        }
-        step.forEach((fields, {id}) => settling.write(id, fields))
-        lines = lines.map(line => line.filter(waiting => waiting.isStaying || !step.has(waiting)))
-        const isFelt = [...step.keys()].some(waiting => waiting.isFelt)
-        const isOver = [...step.keys()].every(waiting => waiting.isStaying)
-        // With no one left in a line its name is free, which others may feel.
-        if (isFelt || isOver || lines.some(line => line.length === 0)) {
-            return
-        }
-    }
-}
-
-/** Writes what the owner was shown wherever something else would be shown now, until nothing would. */
 function finish(before: Shown, settling: Settling): ShownDelta {
     const {samples, expected} = settling
     for (;;) {
@@ -189,11 +108,7 @@ function finish(before: Shown, settling: Settling): ShownDelta {
             return deltaBetween(before, now)
         }
         const last = settling.count()
-        const lines = linesFor(now, settling, wrong)
         wrong.forEach(id => settling.put(id, now.records.get(id), now.conflicts.get(id)?.copyOf))
-        if (lines !== null) {
-            settleLines(settling, wrong, lines)
-        }
         // Every round writes a field that no earlier one did, or it would be the same for ever.
         if (settling.count() === last) {
             throw new ManagerError('BAD_RECORD',

@@ -74,10 +74,10 @@ export function changed(before: Shown, ...wanted: readonly SampleRecord[]) {
 }
 
 /**
- * The reference model's `change`, step by step and without any shortcut: one name is freed in each round.
- * It keeps count of what it writes, where writtenFields has to read that from the journal.
+ * The reference model's `change`, step by step. It keeps count of what it writes, where writtenFields has to read
+ * that from the journal.
  */
-export function settleOneByOne(before: Shown, wanted: readonly SampleRecord[]) {
+export function settleByModel(before: Shown, wanted: readonly SampleRecord[]) {
     const first = readWrites(before)
     const next = new Map<SampleId, SampleWrites>(first)
     const expected = new Map<SampleId, SampleRecord>([...before.records, ...wanted.map(r => [r.id, r] as const)])
