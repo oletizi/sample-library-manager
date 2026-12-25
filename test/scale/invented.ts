@@ -83,19 +83,27 @@ export async function writeInvented(folder: string, seed: number, files: Expecte
     })
 }
 
-async function filesBelow(folder: string, below = ''): Promise<string[]> {
-    const found: string[] = []
-    for (const entry of await readdir(path.join(folder, below), {withFileTypes: true})) {
+/** What a folder holds: its plain files, and whatever else than them and the folders that lead to them. */
+interface Held {
+    readonly files: string[]
+    readonly wrong: string[]
+}
+
+async function look(folder: string, held: Held, below = ''): Promise<void> {
+    const entries = await readdir(path.join(folder, below), {withFileTypes: true})
+    if (below !== '' && entries.every(entry => entry.isFile() && entry.name === '.DS_Store')) {
+        held.wrong.push(`empty folder ${JSON.stringify(below)}`)
+    }
+    for (const entry of entries) {
         const name = below === '' ? entry.name : `${below}/${entry.name}`
         if (entry.isDirectory()) {
-            for (const file of await filesBelow(folder, name)) {
-                found.push(file)
-            }
+            await look(folder, held, name)
+        } else if (!entry.isFile()) {
+            held.wrong.push(`neither a folder nor a plain file: ${JSON.stringify(name)}`)
         } else if (entry.name !== '.DS_Store') {
-            found.push(name)
+            held.files.push(name)
         }
     }
-    return found
 }
 
 /** What differs between two lists of names, or null if they hold the same ones. */
@@ -109,9 +117,17 @@ export function differingNames(found: readonly string[], wanted: Iterable<string
     return `not there: ${some([...left])}; not wanted: ${some(extra)}`
 }
 
-/** What differs between the folder and the expectation, or null if every path and content is as expected. */
+/**
+ * What differs between the folder and the expectation, or null if it holds exactly the expected paths, as plain
+ * files with the expected content, and no empty folder.
+ */
 export async function differences(folder: string, seed: number, expected: Expected): Promise<string | null> {
-    const names = await filesBelow(folder)
+    const held: Held = {files: [], wrong: []}
+    await look(folder, held)
+    const {files: names, wrong: entries} = held
+    if (entries.length > 0) {
+        return `${entries.length} wrong entries, such as ${entries.slice(0, EXAMPLES).join('; ')}`
+    }
     const byName = new Map(names.map(name => [name.normalize('NFC'), name]))
     if (byName.size !== names.length) {
         return 'two files have the same name in NFC'

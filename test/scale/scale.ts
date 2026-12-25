@@ -7,7 +7,7 @@
  * it happens in a new folder under the system's temporary folder, or under --dir, which is removed at the end.
  * Exits 1 if anything is not as expected, 2 if it does not start.
  */
-import {mkdir, statfs, utimes, writeFile} from "node:fs/promises"
+import {lstat, mkdir, stat, statfs, utimes, writeFile} from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import {parseArgs} from "node:util"
@@ -18,7 +18,7 @@ import {
 import {
     BIG_FOLDER, bytesOf, differences, differingNames, Expected, FILE_SIZE, invent, writeInvented,
 } from "./invented"
-import {cleanerParent, cleanUpAfter, runAndCleanUp, runFolder} from "./workspace"
+import {cleanUpAfter, role, runAndCleanUp} from "./workspace"
 
 const MOVED_FOLDER = 'Beat Machines'
 const SEARCHED = 'tôm'
@@ -43,8 +43,16 @@ function wholeNumber(name: string, value: string, least: number): number {
     return number
 }
 
+function given(args: string[]) {
+    try {
+        return parseArgs({args, options: {count: {type: 'string'}, seed: {type: 'string'}, dir: {type: 'string'}}})
+    } catch (e) {
+        throw e instanceof TypeError ? new Refusal(e.message) : e
+    }
+}
+
 function options(args: string[]): Options {
-    const {values} = parseArgs({args, options: {count: {type: 'string'}, seed: {type: 'string'}, dir: {type: 'string'}}})
+    const {values} = given(args)
     return {
         // Fewer would leave some of the folders out.
         count: wholeNumber('count', values.count ?? '20000', 100),
@@ -54,6 +62,9 @@ function options(args: string[]): Options {
 }
 
 async function requireSpace({count, parent}: Options): Promise<void> {
+    if (!(await stat(parent).catch(() => null))?.isDirectory()) {
+        throw new Refusal(`--dir must name a folder, and there is none at ${parent}`)
+    }
     const {bavail, bsize} = await statfs(parent)
     const needed = 4 * count * FILE_SIZE + SPARE_BYTES
     if (bavail * bsize < needed) {
@@ -117,6 +128,27 @@ async function change(library: SampleLibrary, name: string, operation: Operation
     return step(`${name}: apply`, () => library.apply(plan), applied(`${name}: apply`, affected))
 }
 
+/** Says whether there is nothing at a path, not even an empty folder. */
+async function gone(name: string): Promise<string | null> {
+    try {
+        await lstat(name)
+        return `${path.basename(name)} is still there`
+    } catch (e) {
+        if (e instanceof Error && 'code' in e && e.code === 'ENOENT') {
+            return null
+        }
+        throw e
+    }
+}
+
+/** Compares the folder between two changes, which is not timed, and that the folder moved from is gone. */
+async function compareBetween(name: string, folder: string, seed: number, expected: Expected, left: string):
+    Promise<void> {
+    say(`${name}...`)
+    const difference = await differences(folder, seed, expected) ?? await gone(path.join(folder, left))
+    row(name, '-', peakMemory(), verdict(name, difference))
+}
+
 async function measure(root: string, {count, seed}: Options): Promise<void> {
     const folder = path.join(root, 'Samples')
     const restored = path.join(root, 'restored')
@@ -160,7 +192,11 @@ async function measure(root: string, {count, seed}: Options): Promise<void> {
         differingNames(records.map(record => record.path), wanted))}`, FIND_LIMIT)
 
     const moved = await change(library, 'move', {kind: 'move', from: BIG_FOLDER, to: MOVED_FOLDER}, inBigFolder.length)
+    const renamed = new Map([...expected].map(([name, content]) =>
+        [name.startsWith(`${BIG_FOLDER}/`) ? `${MOVED_FOLDER}${name.slice(BIG_FOLDER.length)}` : name, content]))
+    await compareBetween('compare after the move', folder, seed, renamed, BIG_FOLDER)
     await change(library, 'undo', {kind: 'undo', change: moved.change}, inBigFolder.length)
+    await compareBetween('compare after the undo', folder, seed, expected, MOVED_FOLDER)
 
     // One file gets a content that no file had, and a time well before now, as a settled edit has.
     const [edited] = inBigFolder
@@ -202,13 +238,14 @@ function report(): void {
 async function main(): Promise<void> {
     const args = process.argv.slice(2)
     const chosen = options(args)
-    const folder = runFolder()
-    const parent = cleanerParent()
-    if (folder !== undefined) {
-        await measure(folder, chosen)
+    const part = role()
+    if (part.kind === 'refused') {
+        throw new Refusal(`${part.variable} is for the script's own use: unset it`)
+    } else if (part.kind === 'run') {
+        await measure(part.folder, chosen)
         report()
-    } else if (parent !== undefined) {
-        process.exitCode = await cleanUpAfter(parent, __filename, args)
+    } else if (part.kind === 'cleaner') {
+        process.exitCode = await cleanUpAfter(part.parent, __filename, args)
     } else {
         await requireSpace(chosen)
         process.exitCode = await runAndCleanUp(chosen.parent, __filename, args)

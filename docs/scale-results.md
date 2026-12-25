@@ -1,7 +1,7 @@
 # Scale measurements
 
 Measured with `npm run scale` (`test/scale/scale.ts`) on invented files, at 20,000 and at 260,000 samples.
-One run of each, so these show sizes of magnitude on one machine, not a spread.
+One run of each, so these show orders of magnitude on one machine, not a spread.
 
 ## Conditions
 
@@ -41,13 +41,18 @@ list of what it expects, and leaves out the programs it starts (git, cp).
 
 The moved folder holds 14,000 samples in the smaller run and 182,000 in the larger.
 
-In both runs, every path and content of the sample folder (after the move, its undo and the edit) and of the
-restored folder matched what the script expected, and `check` reported `ok`.
+In both runs, every path and content of the sample folder at the end (after the move, its undo and the edit) and
+of the restored folder matched what the script expected, and `check` reported `ok`. These runs did not look at
+the folder between the move and its undo.
+
+The script now also compares the folder after the move and after its undo, and reports empty folders and
+anything that is not a plain file. A later run of 20,000 passed all of these comparisons. Its times are not
+given, since the machine was busy with other work. No run of 260,000 has made these comparisons.
 
 ## Not measured
 
-- Audio files of real sizes. `init`, `restore` to another disk and `check` read or copy content, so their
-  times with real samples will differ.
+- Audio files of real sizes. `init`, `restore` and `check` read or copy content, so their times with real
+  samples may differ.
 - A real library's folders and names.
 - Linux, and disks that cannot share space between copies.
 - Restore to another disk, and network disks.

@@ -17,11 +17,36 @@ const PARENT_VARIABLE = 'SCALE_PARENT_FOLDER'
 /** Tells a process that it is the run, and in which folder. */
 const RUN_VARIABLE = 'SCALE_RUN_FOLDER'
 
-/** The folder to run in, if this process is the run. */
-export const runFolder = (): string | undefined => process.env[RUN_VARIABLE]
+/** The process that set one of those, so that one that comes from anywhere else is not obeyed. */
+const BY_VARIABLE = 'SCALE_SET_BY'
 
-/** The folder to work below, if this process is the cleaner. */
-export const cleanerParent = (): string | undefined => process.env[PARENT_VARIABLE]
+/** What this process is to do. 'refused' names a variable that only the script itself may set. */
+export type Role =
+    | {readonly kind: 'start'}
+    | {readonly kind: 'cleaner'; readonly parent: string}
+    | {readonly kind: 'run'; readonly folder: string}
+    | {readonly kind: 'refused'; readonly variable: string}
+
+export function role(): Role {
+    const {[RUN_VARIABLE]: folder, [PARENT_VARIABLE]: parent, [BY_VARIABLE]: setter} = process.env
+    const variable = folder !== undefined ? RUN_VARIABLE : parent !== undefined ? PARENT_VARIABLE : undefined
+    if (variable !== undefined && setter !== String(process.ppid)) {
+        return {kind: 'refused', variable}
+    }
+    if (folder !== undefined) {
+        return {kind: 'run', folder}
+    }
+    return parent !== undefined ? {kind: 'cleaner', parent} : {kind: 'start'}
+}
+
+/** The environment that gives a process its role. */
+function roleEnvironment(variable: string, value: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {...process.env, [BY_VARIABLE]: String(process.pid), [variable]: value}
+    if (variable === RUN_VARIABLE) {
+        delete env[PARENT_VARIABLE]
+    }
+    return env
+}
 
 /** Runs this script again in a process group of its own. */
 function again(script: string, args: readonly string[], stdio: StdioOptions, env: NodeJS.ProcessEnv): ChildProcess {
@@ -35,9 +60,10 @@ function ended(child: ChildProcess): Promise<number> {
     })
 }
 
-/** Kills the run and the programs it started, which are its process group. */
-function stop({pid}: ChildProcess): void {
-    if (pid === undefined) {
+/** Kills the run and the programs it started, which are its process group, if it is still running. */
+function stop({pid, exitCode, signalCode}: ChildProcess): void {
+    // Once it has ended, its number can be another process's.
+    if (pid === undefined || exitCode !== null || signalCode !== null) {
         return
     }
     try {
@@ -52,7 +78,7 @@ function stop({pid}: ChildProcess): void {
 
 /** Has the script run below the parent folder, and returns the code the run ended with. */
 export function runAndCleanUp(parent: string, script: string, args: readonly string[]): Promise<number> {
-    return ended(again(script, args, ['pipe', 'inherit', 'inherit'], {...process.env, [PARENT_VARIABLE]: parent}))
+    return ended(again(script, args, ['pipe', 'inherit', 'inherit'], roleEnvironment(PARENT_VARIABLE, parent)))
 }
 
 /** The cleaner's work. */
@@ -61,8 +87,7 @@ export async function cleanUpAfter(parent: string, script: string, args: readonl
     process.stderr.on('error', () => undefined)
     const folder = realpathSync(mkdtempSync(path.join(parent, 'scale-')))
     try {
-        const env: NodeJS.ProcessEnv = {...process.env, [RUN_VARIABLE]: folder}
-        const run = again(script, args, ['ignore', 'inherit', 'inherit'], env)
+        const run = again(script, args, ['ignore', 'inherit', 'inherit'], roleEnvironment(RUN_VARIABLE, folder))
         process.stdin.on('end', () => stop(run))
         process.stdin.resume()
         return await ended(run)

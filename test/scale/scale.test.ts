@@ -1,8 +1,9 @@
 /** Runs the scale measurement on a very small library, so that the script keeps working. */
-import {spawn} from "node:child_process"
+import {execFile, spawn} from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import {bytesOf, differences, invent, writeInvented} from "./invented"
 
 const root = path.resolve(__dirname, '../..')
 
@@ -19,10 +20,11 @@ interface Run {
 }
 
 /** Runs the script in a process group of its own, which is signalled once the progress says `interruptAt`. */
-function scale(args: readonly string[], interruptAt?: string, signal: NodeJS.Signals = 'SIGINT'): Promise<Run> {
+function scale(args: readonly string[], interruptAt?: string, signal: NodeJS.Signals = 'SIGINT',
+    env: NodeJS.ProcessEnv = {}): Promise<Run> {
     return new Promise((resolve, reject) => {
         const child = spawn('npm', ['run', '--silent', 'scale', '--', ...args, '--dir', dir],
-            {cwd: root, detached: true})
+            {cwd: root, detached: true, env: {...process.env, ...env}})
         let stdout = ''
         let stderr = ''
         let isInterrupted = false
@@ -44,7 +46,7 @@ test('a small run times every step, verifies the folder and removes its files', 
     expect({code, stderr: code === 0 ? '' : stderr}).toEqual({code: 0, stderr: ''})
     const rows = stdout.split('\n').filter(line => line.startsWith('| ')).map(line => line.split('|')[1].trim())
     expect(rows).toEqual(expect.arrayContaining(['init', 'open', 'status, nothing changed', 'list', 'find',
-        'move: plan', 'move: apply', 'undo: plan', 'undo: apply', 'record one edit: plan', 'record one edit: apply',
+        'move: plan', 'move: apply', 'compare after the move', 'undo: plan', 'undo: apply', 'compare after the undo', 'record one edit: plan', 'record one edit: apply',
         'log', 'log of one folder', 'restore to a new folder', 'check', 'compare the folder',
         'compare the restored folder']))
     expect(stdout).toContain('All comparisons passed')
@@ -66,3 +68,76 @@ test('refuses to start without enough free space', async () => {
     expect(stderr).toContain('Not enough free space')
     expect(fs.readdirSync(dir)).toEqual([])
 }, 60000)
+
+test.each([
+    ['an unknown option', () => ['--sise', '3'], 'sise'],
+    ['--dir without a folder', () => ['--dir'], '--dir'],
+    ['--dir naming no folder', () => ['--dir', path.join(dir, 'nowhere')], 'nowhere'],
+])('%s is a usage error', async (_, args, named) => {
+    // Not with scale(), which puts a --dir of its own last, where it wins.
+    const {code, stderr} = await new Promise<{code: unknown; stderr: string}>(resolve => {
+        execFile('npm', ['run', '--silent', 'scale', '--', '--count', '300', ...args()], {cwd: root},
+            (error, _stdout, stderr) => resolve({code: error ? error.code : 0, stderr}))
+    })
+    expect(code).toBe(2)
+    expect(stderr).toContain(named)
+    expect(stderr).not.toMatch(/^\s+at /m)
+}, 60000)
+
+test.each(['SCALE_RUN_FOLDER', 'SCALE_PARENT_FOLDER'])('refuses to start with %s set from outside', async name => {
+    const {code, stderr} = await scale(['--count', '300'], undefined, 'SIGINT', {[name]: dir})
+    expect(code).toBe(2)
+    expect(stderr).toContain(name)
+    expect(fs.readdirSync(dir)).toEqual([])
+}, 60000)
+
+describe('the comparison of a folder', () => {
+    const expected = invent(1, 100)
+    const [first] = expected.keys()
+    let folder: string
+    const at = (name: string): string => path.join(folder, name)
+
+    beforeEach(async () => {
+        folder = path.join(dir, 'Samples')
+        fs.mkdirSync(folder)
+        await writeInvented(folder, 1, expected, () => undefined)
+    })
+
+    const compare = (): Promise<string | null> => differences(folder, 1, expected)
+
+    test('accepts the folder as it was written', async () => {
+        expect(await compare()).toBeNull()
+    })
+
+    test('reports a changed file', async () => {
+        fs.writeFileSync(at(first), bytesOf(1, 1000))
+        expect(await compare()).toContain('other content')
+    })
+
+    test('reports a missing file', async () => {
+        // One of several in its folder, which would otherwise be left empty and reported as that.
+        const shared = [...expected.keys()].find(name => fs.readdirSync(at(path.dirname(name))).length > 1)
+        if (shared === undefined) {
+            throw new Error('No two invented files share a folder')
+        }
+        fs.rmSync(at(shared))
+        expect(await compare()).toContain('not there: 1')
+    })
+
+    test('reports an extra file', async () => {
+        fs.writeFileSync(at('extra.wav'), 'x')
+        expect(await compare()).toContain('not wanted: 1 ["extra.wav"]')
+    })
+
+    test('reports a link to the same bytes', async () => {
+        const moved = path.join(dir, 'elsewhere.wav')
+        fs.renameSync(at(first), moved)
+        fs.symlinkSync(moved, at(first))
+        expect(await compare()).toContain('neither a folder nor a plain file')
+    })
+
+    test('reports a folder that is left empty', async () => {
+        fs.mkdirSync(at('Drum Machines/left over'))
+        expect(await compare()).toContain('empty folder')
+    })
+})
