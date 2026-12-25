@@ -1,6 +1,6 @@
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
 import {mergeSides, Side} from "@/manager/merge/merge"
-import {Field} from "@/manager/merge/types"
+import {ConflictEntry, Field, Shown} from "@/manager/merge/types"
 import {Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {EMPTY, startHistory, State} from "./merge-fixtures"
 import {C1, HIGH, LOW, MIDDLE} from "./show-fixtures"
@@ -189,6 +189,10 @@ describe('sides that contradict each other', () => {
     }
 
     const newest = (field: Field, id: string) => new Map([[S, new Map([[field, id]])]])
+    /** What the state shows, but with other writes of S's content in its entry. */
+    const withContent = ({shown}: State, content: ConflictEntry['content']): Shown => ({
+        ...shown, conflicts: new Map([...shown.conflicts, [S, {...shown.conflicts.get(S), id: S, content}] as const]),
+    })
 
     it('accepts them as they are', () => {
         expect(live(merge(conflicted, edited))['k.wav']).toBe(S)
@@ -219,6 +223,74 @@ describe('sides that contradict each other', () => {
         expectRefused({...sideOf(a, start), newest: new Map()}, sideOf(start, a))
     })
 
+    describe('when neither side is said to have written a field that both have several writes of', () => {
+        const side: Side = {shown: conflicted.shown, own: new Set(), newest: new Map()}
+        const writes = conflicted.shown.conflicts.get(S)?.content ?? []
+        const withWrites = (content: typeof writes): Side => ({...side, shown: withContent(conflicted, content)})
+
+        it('accepts the same writes', () => {
+            expect(writes).toHaveLength(2)
+            expect(mergeSides(side, withWrites(writes))).toEqual(conflicted.shown)
+        })
+
+        it('refuses equal values under different changes', () => {
+            const last = writes[1].change ?? ''
+            // Differs in its last digit only, so that the order stays the same.
+            const other = `${last.slice(0, -1)}${last.endsWith('0') ? '1' : '0'}`
+            expectRefused(side, withWrites([writes[0], {...writes[1], change: other}]))
+        })
+
+        it('refuses one write more', () => {
+            expectRefused(side, withWrites([...writes, {value: LOW, change: 'f'.repeat(40)}]))
+        })
+    })
+
+    describe('when only one side is said to have written a field', () => {
+        const third = make(start, but(start, S, {content: {hash: '7'.repeat(64), size: 1}}))
+        const more = merge(conflicted, third)
+        /** The side of one that has three writes, of which only the last is its own. */
+        const theirs = sideOf(more, conflicted)
+
+        it('accepts older writes that the other has too', () => {
+            expect(mergeSides(sideOf(conflicted, more), theirs)).toEqual(more.shown)
+            // Here the other's only write is the older one.
+            const one = merge(a, b)
+            expect(mergeSides(sideOf(a, one), sideOf(one, a))).toEqual(one.shown)
+        })
+
+        it('refuses an older write that the other lacks, or has with another value', () => {
+            const ours = sideOf(conflicted, more)
+            const content = conflicted.shown.conflicts.get(S)?.content ?? []
+            const altered = [
+                content.map(w => w.change === change(a) ? {...w, change: C1} : w),
+                content.map(w => w.change === change(a) ? {...w, value: LOW} : w),
+            ]
+            for (const given of altered) {
+                expectRefused({...ours, shown: withContent(conflicted, given)}, theirs)
+            }
+        })
+
+        it('refuses two older writes, or one of another value, where the other has a lone write', () => {
+            const none = {own: new Set<string>(), newest: new Map()}
+            expectRefused({...none, shown: a.shown}, theirs)
+            expectRefused({...none, shown: start.shown}, sideOf(conflicted, a))
+        })
+    })
+
+    it('refuses a newest change of a sample that its side does not have', () => {
+        const [ours, theirs] = [sideOf(a, b), sideOf(b, a)]
+        for (const id of [T, COPY]) {
+            const extra = new Map([...ours.newest, [id, new Map([['path' as const, change(a)]])] as const])
+            for (const [x, y] of [[{...ours, newest: extra}, theirs], [theirs, {...ours, newest: extra}]]) {
+                expect(() => mergeSides(x, y)).toThrow(expect.objectContaining({code: 'BAD_RECORD', details: [id]}))
+            }
+        }
+    })
+
+    it('refuses a newest change that its side does not have, also where only that side wrote the field', () => {
+        expectRefused({...sideOf(a, start), newest: newest('content', C1)}, sideOf(start, a))
+    })
+
     it('refuses a sample that only one side has and is not said to have made', () => {
         const [ours, theirs] = [sideOf(start, EMPTY), sideOf(EMPTY, start)]
         expectRefused({...ours, newest: new Map()}, theirs)
@@ -231,9 +303,7 @@ describe('sides that contradict each other', () => {
         const fourth = make(start, but(start, S, {content: {hash: '8'.repeat(64), size: 1}}))
         const [x, y] = [merge(conflicted, third), merge(conflicted, fourth)]
         const [ours, theirs] = [sideOf(x, y), sideOf(y, x)]
-        const entry = y.shown.conflicts.get(S)
-        const altered = entry?.content?.map(w => w.change === change(a) ? {...w, value: LOW} : w)
-        const conflicts = new Map([...y.shown.conflicts, [S, {...entry, id: S, content: altered}] as const])
-        expectRefused(ours, {...theirs, shown: {...y.shown, conflicts}})
+        const altered = y.shown.conflicts.get(S)?.content?.map(w => w.change === change(a) ? {...w, value: LOW} : w)
+        expectRefused(ours, {...theirs, shown: withContent(y, altered)})
     })
 })
