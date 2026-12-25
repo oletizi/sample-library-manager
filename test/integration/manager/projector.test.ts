@@ -108,7 +108,7 @@ test('replaces an edit that was just recorded', async () => {
     await lab.ingest('new!', 'edit')
     lab.write('k.wav', 'edit')
     const records = [record(1, 'k.wav', 'new!'), record(2, 'k (edited copy).wav', 'edit')]
-    const result = await lab.project(HEAD_2, records, state, {recorded: new Set([hashOf('edit')])})
+    const result = await lab.project(HEAD_2, records, state, {recorded: new Map([['k.wav', hashOf('edit')]])})
     expect(result.kept).toEqual([])
     expect(lab.contents()).toEqual({'k.wav': 'new!', 'k (edited copy).wav': 'edit'})
     expect(result.state.entries.get('k.wav')?.hash).toBe(hashOf('new!'))
@@ -117,9 +117,22 @@ test('replaces an edit that was just recorded', async () => {
 test('does not trust a recorded content that the store lacks', async () => {
     const state = await given({'k.wav': 'old!'})
     lab.write('k.wav', 'edit')
-    const result = await lab.project(HEAD_2, [], state, {recorded: new Set([hashOf('edit')])})
+    const result = await lab.project(HEAD_2, [], state, {recorded: new Map([['k.wav', hashOf('edit')]])})
     expect(result.kept).toEqual(['k.wav'])
     expect(lab.read('k.wav')).toBe('edit')
+})
+
+test('what was recorded from one file does not make another one replaceable', async () => {
+    const state = await given({'k.wav': 'old1', 'l.wav': 'old2', 'm.wav': 'old3'})
+    await lab.ingest('edit', 'new!')
+    for (const name of ['k.wav', 'l.wav', 'm.wav']) {
+        lab.write(name, 'edit')
+    }
+    const recorded = new Map([['k.wav', hashOf('edit')], ['m.wav', hashOf('new!')]])
+    const result = await lab.project(HEAD_2, [record(1, 'k.wav', 'new!'), record(2, 'l.wav', 'new!')], state, {recorded})
+    expect([...result.kept].sort()).toEqual(['l.wav', 'm.wav'])
+    expect(lab.contents()).toEqual({'k.wav': 'new!', 'l.wav': 'edit', 'm.wav': 'edit'})
+    expect((await editedPaths(result.state)).sort()).toEqual(['l.wav', 'm.wav'])
 })
 
 test('a moved file carries its unrecorded edit and its base hash', async () => {

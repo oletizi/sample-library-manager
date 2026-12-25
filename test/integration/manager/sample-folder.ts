@@ -8,6 +8,7 @@ import {createCloner, FileCloner} from "@/manager/file-cloner"
 import {FolderEntry, FolderState} from "@/manager/folder-state"
 import {createCommandRunner} from "@/manager/process"
 import {createProjector, Projection, StepListener} from "@/manager/projector"
+import {RecordedFiles} from "@/manager/recorded-files"
 import {ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
 
 export const HEAD_1 = '1'.repeat(40)
@@ -50,7 +51,7 @@ export interface SampleFolder {
     /** Writes and stores the files of the records, and returns the state the tool would have saved. */
     given(records: readonly SampleRecord[], contentOf: Record<LibraryPath, string>): Promise<FolderState>
     project(head: string, records: readonly SampleRecord[], state: FolderState,
-        options?: {onStep?: StepListener; recorded?: ReadonlySet<ContentHash>}): Promise<Projection>
+        options?: {onStep?: StepListener; recorded?: RecordedFiles}): Promise<Projection>
     remove(): void
 }
 

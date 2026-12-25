@@ -49,24 +49,31 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     let state: FolderState = {applied: null, entries: new Map()}
     let head = 0
     let made = 0
-    let recorded = new Set<string>()
+    /** Paths on disk of files whose edits were recorded in this round, with what was recorded from them. */
+    let recorded = new Map<LibraryPath, string>()
+    /** Files over which the owner wrote one content, and where that is not recorded: their inodes, with the content. */
+    const alike = new Map<number, string>()
 
     const randomPath = (): string => path.posix.join(random.pick(FOLDERS), random.pick(NAMES))
     const files = (): string[] => fs.readdirSync(lab.folder, {recursive: true, encoding: 'utf8'})
         .filter(name => fs.lstatSync(path.join(lab.folder, name)).isFile()).sort()
 
     const isFile = (name: string): boolean => lab.has(name) && fs.statSync(path.join(lab.folder, name)).isFile()
+    const inode = (name: string): number => fs.statSync(path.join(lab.folder, name)).ino
 
     /** Changes the journal, unless that would make paths clash. */
-    function journal(...changed: SampleRecord[]): void {
+    function journal(...changed: SampleRecord[]): boolean {
         const next = new Map(records)
         changed.forEach(item => next.set(item.id, item))
-        if (findClashes(next.values()).length === 0) {
-            changed.forEach(item => records.set(item.id, item))
+        if (findClashes(next.values()).length > 0) {
+            return false
         }
+        changed.forEach(item => records.set(item.id, item))
+        return true
     }
 
-    async function changeJournal(): Promise<void> {
+    /** `settled` if no projection is unfinished, without which nothing is ever recorded. */
+    async function changeJournal(settled: boolean): Promise<void> {
         const all = [...records.values()]
         const alive = all.filter(item => !item.deleted)
         const kind = random.below(9)
@@ -91,34 +98,63 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
             const from = random.pick(FOLDERS.filter(name => name !== ''))
             const to = random.pick(FOLDERS.filter(name => name !== ''))
             journal(...alive.filter(item => isUnder(item.path, from)).map(item => ({...item, path: rebase(item.path, from, to)})))
-        } else {
-            await recordAnEdit(alive)
+        } else if (settled) {
+            await recordEdits()
         }
     }
 
-    /** Stores an edit and either makes it the sample's content or a sample beside it. */
-    async function recordAnEdit(alive: readonly SampleRecord[]): Promise<void> {
-        const {edited} = await scanFolder(lab.folder, state, {rehashAll: true})
+    /** Stores some of the edits and makes each either its sample's content or a sample beside it. */
+    async function recordEdits(): Promise<void> {
+        const {edited} = await scanFolder(lab.folder, state)
         const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
         for (const {path: name, base} of edited) {
             const file = located.get(name)
-            const sample = alive.find(item => item.id === base.id)
-            if (!file || !sample) {
+            const sample = records.get(base.id)
+            if (!file || !sample || sample.deleted || recorded.has(file.path) || random.chance(0.4)) {
                 continue
             }
             const content = lab.read(file.name)
-            await lab.ingest(content)
-            contentOf.set(hashOf(content), content)
-            recorded.add(hashOf(content))
-            editOf.delete(content)
-            newAt.delete(content)
             const edit = record(++made, `edited ${made}.wav`, content)
-            journal(random.chance(0.5) ? {...sample, content: edit.content} : edit)
+            if (journal(random.chance(0.5) ? {...sample, content: edit.content} : edit)) {
+                await lab.ingest(content)
+                contentOf.set(hashOf(content), content)
+                recorded.set(file.path, hashOf(content))
+                alike.delete(inode(file.name))
+                editOf.delete(content)
+                newAt.delete(content)
+            }
         }
     }
 
-    function removeByOwner(name: string): void {
+    /** Another program writes the same content over several samples. */
+    async function editAlike(): Promise<void> {
+        const content = `alike ${++made} of seed ${seed}`
+        const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
+        for (const {name} of located.values()) {
+            if (random.chance(0.6)) {
+                await editFile(name, true, content)
+                alike.set(inode(name), content)
+            }
+        }
+        editOf.delete(content)
+    }
+
+    /** Every unrecorded one of several identical edits is still in the very file it was made in. */
+    function checkAlike(): void {
+        const found = new Map(files().map(name => [inode(name), lab.read(name)]))
+        for (const [file, content] of alike) {
+            expect({file, content: found.get(file)}).toEqual({file, content})
+        }
+    }
+
+    /** The owner destroys what a file holds. */
+    function giveUp(name: string): void {
         precious.delete(lab.read(name))
+        alike.delete(inode(name))
+    }
+
+    function removeByOwner(name: string): void {
+        giveUp(name)
         cleared.add(name.toLowerCase())
         // A file differing only by letter case now stands for the removed one.
         newAt.forEach((other, content) => other.toLowerCase() === name.toLowerCase() && newAt.delete(content))
@@ -128,8 +164,12 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     /** What the owner does with other programs. `settled` if no projection is unfinished. */
     async function changeFolder(settled: boolean): Promise<void> {
         const present = files()
-        const kind = random.below(6)
-        if (kind <= 1 && present.length > 0) {
+        const kind = random.below(7)
+        if (kind === 6) {
+            if (settled) {
+                await editAlike()
+            }
+        } else if (kind <= 1 && present.length > 0) {
             await editFile(random.pick(present), settled)
         } else if (kind === 2 && present.length > 0) {
             removeByOwner(random.pick(present))
@@ -139,10 +179,10 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         }
     }
 
-    async function editFile(name: string, settled: boolean): Promise<void> {
-        const secret = random.chance(0.5)
+    async function editFile(name: string, settled: boolean, given?: string): Promise<void> {
+        const secret = given === undefined && random.chance(0.5)
         const old = lab.read(name)
-        const content = secret ? `${++made}`.padStart(old.length, 'e') : `edit ${++made} of seed ${seed}`
+        const content = given ?? (secret ? `${++made}`.padStart(old.length, 'e') : `edit ${++made} of seed ${seed}`)
         if (settled) {
             const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
             const tracked = [...located].find(([, file]) => file.name === name)
@@ -151,7 +191,7 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
                 editOf.set(content, id)
             }
         }
-        precious.delete(old)
+        giveUp(name)
         precious.add(content)
         ownMade.add(content)
         ownAt.add(asOwn(name, content))
@@ -346,6 +386,7 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         const located = locate((await listFolder(lab.folder)).files, entries.keys())
         expect(located.size).toBe(entries.size)
         checkFolder(entries, located)
+        checkAlike()
         result.kept.forEach(name => checkKept(name, entries, located))
         const kept = new Set(result.kept)
         for (const item of records.values()) {
@@ -382,12 +423,12 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         journal(record(++made, randomPath(), random.pick(POOL)))
     }
     for (let round = 0; round < 5; round++) {
-        recorded = new Set()
+        recorded = new Map()
         for (let count = random.below(4); count > 0; count--) {
             await changeFolder(true)
         }
         for (let count = random.below(5); count > 0; count--) {
-            await changeJournal()
+            await changeJournal(true)
         }
         head++
         if (random.chance(0.5)) {
@@ -403,14 +444,17 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
                 break
             }
             if (random.chance(0.15)) {
-                await changeJournal()
+                await changeJournal(false)
                 head++
+                // Files may be elsewhere by now, and what is noted is only about the change before.
+                recorded = new Map()
             }
         }
         const result = await project()
         await check(result)
         const before = lab.contents()
         state = result.state
+        recorded = new Map()
         const again = await project()
         expect(lab.contents()).toEqual(before)
         expect({written: again.written, removed: again.removed}).toEqual({written: 0, removed: 0})

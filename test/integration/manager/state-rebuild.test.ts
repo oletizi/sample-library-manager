@@ -171,7 +171,7 @@ test.each([2, 5, 7, 8, 10])('a change lost while the folder followed it, stopped
 })
 
 describe('lost after a change was recorded but before the folder followed', () => {
-    test('an edited copy just recorded is not taken for an unrecorded edit', async () => {
+    test('an edited copy just recorded stays as an unrecorded edit, since nothing is certain any more', async () => {
         const library = await lab.init(FILES)
         lab.write('Drums/kick.wav', 'kick 2')
         await record(library)
@@ -180,8 +180,8 @@ describe('lost after a change was recorded but before the folder followed', () =
         await carryOut(library, {kind: 'undo', change: id})
         await expect(record(await lab.open(stoppingAt('committed')))).rejects.toThrow('stop')
         fs.rmSync(state)
-        expect(await library.finishPending()).toMatchObject({kept: []})
-        expect(lab.snapshot()).toEqual({...FILES, 'Drums/kick (edited copy).wav': 'mine'})
+        expect(await library.finishPending()).toMatchObject({kept: ['Drums/kick.wav']})
+        expect(lab.snapshot()).toEqual({...FILES, 'Drums/kick.wav': 'mine', 'Drums/kick (edited copy).wav': 'mine'})
     })
 })
 

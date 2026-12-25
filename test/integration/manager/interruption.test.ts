@@ -63,7 +63,9 @@ const CASES: Record<string, Case> = {
     },
 }
 
-const STEPS: readonly ApplyStep[] = ['stored', 'committed', 'projected', 'state-saved']
+const STEPS: readonly ApplyStep[] = ['stored', 'noted', 'committed', 'projected', 'state-saved']
+/** The steps before the change is recorded. */
+const EARLY: readonly ApplyStep[] = ['stored', 'noted']
 
 describe.each(Object.keys(CASES))('%s', name => {
     test.each(STEPS)('stopped at %s, reopening finishes or forgets the change', async step => {
@@ -79,23 +81,24 @@ describe.each(Object.keys(CASES))('%s', name => {
 
         const again = await lab.open()
         const {head: headAfter, pending} = await again.status()
-        expect(headAfter === head).toBe(step === 'stored')
+        const isForgotten = EARLY.includes(step)
+        expect(headAfter === head).toBe(isForgotten)
         expect(pending).toBe(step === 'committed' || step === 'projected')
         const finished = await again.finishPending()
         expect(finished?.change).toBe(pending ? headAfter : undefined)
 
-        expect(lab.snapshot()).toEqual(step === 'stored' ? before : after)
-        expect(await listed(again)).toEqual(step === 'stored' ? samples : hashes(after))
+        expect(lab.snapshot()).toEqual(isForgotten ? before : after)
+        expect(await listed(again)).toEqual(isForgotten ? samples : hashes(after))
         const status = await again.status()
         expect(status.pending).toBe(false)
-        if (step !== 'stored') {
+        if (!isForgotten) {
             expect(status.scan).toEqual({missing: [], edited: [], unknown: [], unsupported: []})
             expect(finished?.kept ?? []).toEqual([])
         }
         expect(await again.finishPending()).toBeNull()
 
         // Forgotten or finished, the library goes on working.
-        if (step === 'stored') {
+        if (isForgotten) {
             await carryOut(again, operation)
             expect(lab.snapshot()).toEqual(after)
         }

@@ -6,7 +6,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {ApplyResult, ApplyStep, SampleLibrary} from "@/manager/sample-library"
-import {ChangeId, Operation} from "@/manager/types"
+import {ChangeId, Operation, Plan} from "@/manager/types"
 import {runAndKill} from "./kill-switch"
 import {Contents, createLibraryLab, filesIn, hashes, LibraryLab, listed, stoppingAt} from "./library-lab"
 import {createRandom} from "./random"
@@ -17,7 +17,7 @@ jest.mock('node:fs/promises', () =>
 
 const FOLDERS = ['', 'A', 'A/B', 'C', 'C/D']
 const NAMES = ['k.wav', 'l.wav', 'm', 'B']
-const STEPS: readonly ApplyStep[] = ['stored', 'committed', 'projected', 'state-saved']
+const STEPS: readonly ApplyStep[] = ['stored', 'noted', 'committed', 'projected', 'state-saved']
 /** What an operation may be refused with; anything else is a failure. */
 const REFUSALS = ['PATH_TAKEN', 'UNRECORDED_EDITS', 'NOTHING_TO_DO', 'NOT_FOUND', 'BAD_PATH', 'STALE_PLAN',
     'MISSING_CONTENT']
@@ -41,6 +41,8 @@ async function unlessRefused<T>(work: () => Promise<T>): Promise<T | null> {
     }
 }
 
+const sourcesOf = (plan: Plan | null): string[] => plan?.ingests.map(({source}) => source.normalize('NFC')) ?? []
+
 async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<void> {
     const random = createRandom(seed)
     let made = 0
@@ -48,7 +50,11 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     const precious = new Set<string>()
     /** Contents the owner wrote without changing size or time: only reading the file shows it, wherever it moves. */
     const secret = new Set<string>()
-    /** Files the owner removed that have not been put back. */
+    /** Files over which the owner wrote one content, and where that is not recorded: their inodes, with the content. */
+    const alike = new Map<number, string>()
+    /** The plan of the last operation, if it was not refused. */
+    let planned: Plan | null = null
+    /** Files the owner removed that no change had a chance to put back. */
     const removed = new Set<string>()
     /** What the last change reported as kept; null if it was stopped too late to report it. */
     let kept: ReadonlySet<string> | null = new Set()
@@ -57,6 +63,8 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
 
     const randomPath = (): string => path.posix.join(random.pick(FOLDERS), random.pick(NAMES))
     const files = (): string[] => Object.keys(lab.snapshot())
+    const inode = (file: string): number => fs.statSync(file).ino
+    const at = (name: string): string => path.join(lab.folder, name)
 
     function hasRoom(name: string): boolean {
         const parents = name.split('/').slice(0, -1).map((_, index, all) => all.slice(0, index + 1).join('/'))
@@ -72,9 +80,18 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
         expect(lost).toEqual([])
     }
 
+    /** Every unrecorded one of several identical edits is still in the very file it was made in. */
+    function checkAlike(): void {
+        const found = new Map(Object.entries(lab.snapshot()).map(([name, content]) => [inode(at(name)), content]))
+        for (const [file, content] of alike) {
+            expect({file, content: found.get(file)}).toEqual({file, content})
+        }
+    }
+
     /** The owner gives up what a file holds. It counts as lost only if it is recorded, or elsewhere. */
     function giveUp(name: string): void {
         const content = lab.read(name)
+        alike.delete(inode(at(name)))
         const elsewhere = Object.entries(lab.snapshot()).some(([other, held]) => other !== name && held === content)
         if (!elsewhere && !lab.isStored(content)) {
             precious.delete(content)
@@ -93,8 +110,16 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
 
     function ownerChanges(): void {
         const present = files()
-        const kind = random.below(10)
-        if (kind < 4 && present.length > 0) {
+        const kind = random.below(12)
+        if (kind >= 10) {
+            const content = `alike ${++made} by the owner`
+            for (const name of present.filter(() => random.chance(0.6))) {
+                giveUp(name)
+                lab.write(name, content)
+                precious.add(content)
+                alike.set(inode(at(name)), content)
+            }
+        } else if (kind < 4 && present.length > 0) {
             const name = random.pick(present)
             const length = lab.read(name).length
             giveUp(name)
@@ -146,7 +171,9 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
             return {kind: 'delete', path: somewhere()}
         }
         if (kind <= 5) {
-            return random.chance(0.7) ? {kind: 'record'} : {kind: 'record', paths: [somewhere()]}
+            const present = files()
+            const one = random.chance(0.7) && present.length > 0 ? random.pick(present) : somewhere()
+            return random.chance(0.5) ? {kind: 'record'} : {kind: 'record', paths: [one]}
         }
         const change = random.pick(changes).id
         const at = random.chance(0.2) ? {path: somewhere()} : {}
@@ -156,6 +183,7 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     /** Applies, perhaps with an interruption, and lets another program finish it. */
     async function applyOne(library: SampleLibrary, operation: Operation): Promise<ApplyResult | null> {
         const plan = await unlessRefused(() => library.plan(operation))
+        planned = plan
         if (!plan) {
             tally.refused++
             return null
@@ -270,16 +298,20 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
             loseStored()
         }
         const {head} = await library.status()
+        const removedBefore = [...removed]
+        removed.clear()
+        const recordable = files().map(name => [at(name), inode(at(name))] as const)
         const result = await applyOne(library, await randomOperation(library))
-        const hasFollowed = (await library.status()).head !== head
-        if (hasFollowed) {
+        if ((await library.status()).head !== head) {
+            // Those removed before it are to be back; those removed since may wait for the next change.
             kept = result && new Set(result.kept)
+            const sources = new Set(sourcesOf(planned))
+            recordable.filter(([file]) => sources.has(file)).forEach(([, file]) => alike.delete(file))
+        } else {
+            removedBefore.forEach(name => removed.add(name))
         }
+        checkAlike()
         await check(library)
-        if (hasFollowed) {
-            // Those removed after the folder had followed are put back by the next change.
-            [...removed].filter(name => lab.has(name)).forEach(name => removed.delete(name))
-        }
     }
     await undoEverything(library, original)
 }

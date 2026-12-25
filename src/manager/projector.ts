@@ -14,6 +14,7 @@ import {
 } from "@/manager/projection-manifest"
 import {Add, makePlan, Move, Plan, settleBlocked, Target} from "@/manager/projection-planner"
 import {describeFolder, giveBack, recover, StepListener, StoredCheck} from "@/manager/projection-recovery"
+import {NOTHING_RECORDED, RecordedFiles} from "@/manager/recorded-files"
 import {ChangeId, ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
 
 export type {StepListener} from "@/manager/projection-recovery"
@@ -36,12 +37,12 @@ export interface Projection {
 export interface Projector {
     /**
      * Makes the sample folder hold the live records. A file whose content is neither what the state says nor
-     * in `recorded`, the contents just added to the journal, is never replaced or removed. If this is
+     * what `recorded` says was just recorded from that very file is never replaced or removed. If this is
      * interrupted or throws, running it again with the same saved state finishes the work. The caller must
      * hold the library's lock.
      */
     project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
-        recorded?: ReadonlySet<ContentHash>): Promise<Projection>
+        recorded?: RecordedFiles): Promise<Projection>
 }
 
 /** An added file, ready to be placed. */
@@ -117,7 +118,7 @@ export function createProjector(deps: {
 
     /** Carries out the plan and returns how many files were written and removed. */
     async function carryOut(current: Aside, {moves, removals, kept, staying}: Plan, staged: readonly Staged[],
-        writer: FolderWriter, isStored: StoredCheck, recorded: ReadonlySet<ContentHash>): Promise<Counts> {
+        writer: FolderWriter, isStored: StoredCheck): Promise<Counts> {
         const {dir, manifest: {files, emptied}} = current
         /** So that after a power cut no note is on the disk without the moves made before it. */
         const flushMoves = async (): Promise<void> => {
@@ -153,7 +154,7 @@ export function createProjector(deps: {
                 dropAdd(here)
                 await current.note({index, goes: 'back', name, line: {...here.line, size, mtimeMs}})
                 await giveBack(current, index, writer, isStored)
-            } else if (!isWanted && (hash === line.hash || recorded.has(hash)) && await isStored(hash)) {
+            } else if (!isWanted && hash === line.hash && await isStored(hash)) {
                 await unlink(asideFile(dir, index))
                 removed++
             } else {
@@ -221,7 +222,7 @@ export function createProjector(deps: {
     }
 
     async function project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
-        recorded: ReadonlySet<ContentHash> = new Set()): Promise<Projection> {
+        recorded: RecordedFiles = NOTHING_RECORDED): Promise<Projection> {
         await requireFolder(folder)
         await clearStaging()
         const writer = createFolderWriter(folder)
@@ -236,7 +237,9 @@ export function createProjector(deps: {
             await writer.flush()
         }
         const before = unfinished ? await describeFolder(unfinished, state.entries) : {entries: state.entries, beside: []}
-        const plan = await makePlan(folder, records, before.entries, recorded, store.holds)
+        // The notes of a projection to this head have it in their entries, and files may have moved since.
+        const news = unfinished?.manifest.head === head ? NOTHING_RECORDED : recorded
+        const plan = await makePlan(folder, records, before.entries, news, store.holds)
         const {moves, removals, adds, kept, missing} = plan
         const others = changesBetween(state.entries, plan.entries)
         const emptied = new Set([
@@ -285,7 +288,7 @@ export function createProjector(deps: {
         if (unfinished) {
             await discardAside(unfinished.dir)
         }
-        const counts = await carryOut(current, plan, staged, writer, isStored, recorded)
+        const counts = await carryOut(current, plan, staged, writer, isStored)
         const {entries, beside, released} = await describeFolder(current, state.entries)
         return result(entries, [...beside, ...released], counts)
     }

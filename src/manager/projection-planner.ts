@@ -6,6 +6,7 @@ import {FolderEntry, isEdited, markEdited} from "@/manager/folder-state"
 import {foldersAbove} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
 import {Placement} from "@/manager/projection-manifest"
+import {RecordedFiles} from "@/manager/recorded-files"
 import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 export interface Target {
@@ -142,7 +143,7 @@ export type HeldCheck = (content: Content) => Promise<boolean>
 
 /** Decides about every file in the state, from its content where the size or time has changed. */
 async function classify(folder: string, records: Iterable<SampleRecord>, before: ReadonlyMap<LibraryPath, FolderEntry>,
-    recorded: ReadonlySet<ContentHash>, listing: FolderListing,
+    recorded: RecordedFiles, listing: FolderListing,
     tracked: ReadonlyMap<LibraryPath, DiskFile>, isHeld: HeldCheck):
     Promise<Plan & {readonly lacking: ReadonlySet<ContentHash>}> {
     const live = new Map<SampleId, SampleRecord>()
@@ -198,25 +199,27 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
     const removals: Outgoing[] = []
     const done = new Set<SampleId>()
 
-    for (const [name, entry] of before) {
+    for (const [name, last] of before) {
         const file = tracked.get(name)
         if (!file) {
             continue
         }
-        const hash = hashes.get(file) ?? entry.hash
+        const hash = hashes.get(file) ?? last.hash
         const {size, mtimeMs} = file
+        // A file whose edit has been recorded is no longer edited, and its entry says so from here on.
+        const entry = hash !== last.hash && recorded.get(file.path) === hash ? {id: last.id, hash, size, mtimeMs} : last
         const outgoing = {name: file.name, line: {path: name, ...entry}}
         const now = hash === entry.hash ? {...entry, size, mtimeMs} : markEdited(entry)
         const record = mainPath.get(entry.id) === name ? live.get(entry.id) : undefined
         const wanted = record?.content.hash
-        const replaceable = hash === entry.hash || recorded.has(hash)
+        const replaceable = hash === entry.hash
         const other = wantedAt.get(name)
-        if (hash !== entry.hash && hash !== wanted && other?.content.hash === hash) {
+        if (hash !== last.hash && hash !== wanted && other?.content.hash === hash) {
             done.add(other.id)
             entries.set(name, {id: other.id, hash, size, mtimeMs})
         } else if (record && (hash === wanted || !replaceable || lacking.has(record.content.hash))) {
             // The right content, or an unrecorded edit, which goes where its sample goes. New content waits.
-            // So does an older version if there is no new content to put in its place.
+            // So does what is recorded already if there is no new content to put in its place.
             if (hash !== wanted && replaceable) {
                 missing.add(record.path)
             } else if (hash !== wanted && entry.hash !== wanted) {
@@ -247,7 +250,7 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
  * store lacks is left out and reported as missing.
  */
 export async function makePlan(folder: string, records: Iterable<SampleRecord>, before: ReadonlyMap<LibraryPath, FolderEntry>,
-    recorded: ReadonlySet<ContentHash>, isHeld: HeldCheck): Promise<Plan> {
+    recorded: RecordedFiles, isHeld: HeldCheck): Promise<Plan> {
     const listing = await listFolder(folder)
     const tracked = locate(listing.files, before.keys())
     const plan = await classify(folder, records, before, recorded, listing, tracked, isHeld)

@@ -13,6 +13,8 @@ export interface Layout {
     readonly staging: string
     readonly aside: string
     readonly state: string
+    /** The note of the files that the change now being made records. */
+    readonly recorded: string
     readonly lock: string
     /** The file that holds this machine's id and name. */
     readonly machine: string
@@ -27,6 +29,7 @@ export function dataLayout(data: string): Omit<Layout, 'folder'> {
         staging: path.join(data, 'staging'),
         aside: path.join(data, 'aside'),
         state: path.join(data, 'folder-state'),
+        recorded: path.join(data, 'recorded-files'),
         lock: path.join(data, 'lock'),
         machine: path.join(data, 'machine.json'),
     }

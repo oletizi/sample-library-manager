@@ -20,11 +20,12 @@ import {pathTaken, planAdd, planDelete, PlanInput, planMove} from "@/manager/pla
 import {CommandRunner} from "@/manager/process"
 import {checkOnce, createProjector, Projection} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
+import {dropNote, NOTHING_RECORDED, readNote, RecordedFiles, recordedFrom, writeNote} from "@/manager/recorded-files"
 import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
 import {abandonLostNotes, rebuildState, recoverRemains} from "@/manager/state-rebuild"
 import {
-    Change, ChangeId, ContentHash, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
+    Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
 } from "@/manager/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
 
@@ -85,7 +86,7 @@ export interface ApplyResult {
     readonly missing: readonly LibraryPath[]
 }
 
-export type ApplyStep = 'stored' | 'committed' | 'projected' | 'state-saved'
+export type ApplyStep = 'stored' | 'noted' | 'committed' | 'projected' | 'state-saved'
 
 export interface LibraryDeps {
     readonly runner: CommandRunner
@@ -136,12 +137,6 @@ async function readState(file: string): Promise<{state: FolderState | null; isDa
     }
 }
 
-/** The contents that a change of kind 'edit' brought in. */
-function broughtIn(deltas: readonly RecordDelta[]): ContentHash[] {
-    return deltas.filter(({before, after}) => before?.content.hash !== after.content.hash)
-        .map(({after}) => after.content.hash)
-}
-
 function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     const {layout, machine, journal, store, cloner, project} = parts
     const {folder} = layout
@@ -176,31 +171,27 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         return rebuilt
     }
 
-    /** What the changes after `applied` concern, or only the last change if that is not in the history. */
-    async function changesSince(applied: ChangeId | null): Promise<{affected: number; recorded: Set<ContentHash>}> {
+    /** What the changes after `applied` concern, if that is in the history. */
+    async function changesSince(applied: ChangeId | null): Promise<{affected: number; recorded: RecordedFiles}> {
         const changes = await journal.changes()
         const index = changes.findIndex(({id}) => id === applied)
         const affected = new Set<SampleId>()
-        const recorded = new Set<ContentHash>()
-        for (const {id, kind} of changes.slice(0, index === -1 ? 1 : index)) {
-            const deltas = await journal.deltas(id)
-            if (index !== -1) {
-                deltas.forEach(({after}) => affected.add(after.id))
-            }
-            if (kind === 'edit') {
-                broughtIn(deltas).forEach(hash => recorded.add(hash))
-            }
+        for (const {id} of changes.slice(0, Math.max(index, 0))) {
+            (await journal.deltas(id)).forEach(({after}) => affected.add(after.id))
         }
+        // The note is about the one change that follows its head.
+        const recorded = applied !== null && index === 1 ? await readNote(layout.recorded, applied) : NOTHING_RECORDED
         return {affected: affected.size, recorded}
     }
 
     /** Brings the folder up to date with the head. */
     async function followHead(head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>, state: FolderState,
-        recorded: ReadonlySet<ContentHash>): Promise<Projection> {
+        recorded: RecordedFiles): Promise<Projection> {
         const projection = await project(head, records.values(), state, recorded)
         deps.onStep('projected')
         await saveState(layout.state, projection.state)
         deps.onStep('state-saved')
+        await dropNote(layout.recorded)
         return projection
     }
 
@@ -208,6 +199,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         const head = await journal.head()
         const state = await currentState(head)
         if (state.applied === head) {
+            // Left by a change that was never committed, or that the folder has followed.
+            await dropNote(layout.recorded)
             return {head, state, finished: null}
         }
         const {affected, recorded} = await changesSince(state.applied)
@@ -304,13 +297,16 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
     }
 
-    /** Stores what the plan brings in and returns the records for it. */
-    async function takeIn({ingests}: Plan): Promise<SampleRecord[]> {
+    /** Stores what the plan brings in. Returns the records for it, and which files of the folder it was. */
+    async function takeIn({ingests}: Plan): Promise<{added: SampleRecord[]; recorded: RecordedFiles}> {
         await requireUnchanged(ingests)
         const contents = await store.ingest(ingests.map(({source}) => source))
         // Again, since a file may have been half written when it was copied.
         await requireUnchanged(ingests)
-        return ingests.map(({record}, index) => ({...record, content: contents[index]}))
+        return {
+            added: ingests.map(({record}, index) => ({...record, content: contents[index]})),
+            recorded: recordedFrom(folder, ingests, contents),
+        }
     }
 
     async function applyLocked(plan: Plan): Promise<ApplyResult> {
@@ -328,15 +324,18 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         requireNoClashes(records, plan)
         await requireContent(records, deltas)
         await sweepStaging()
-        const changed = [...deltas.map(({after}) => after), ...await takeIn(plan)]
+        const {added, recorded} = await takeIn(plan)
+        const changed = [...deltas.map(({after}) => after), ...added]
         deps.onStep('stored')
+        // Until the folder has followed, this alone tells which of its files the change recorded.
+        await writeNote(layout.recorded, head, recorded)
+        deps.onStep('noted')
 
         const change = await journal.commit(head, meta, changed)
         deps.onStep('committed')
 
         const result = new Map(records)
         changed.forEach(record => result.set(record.id, record))
-        const recorded = new Set(meta.kind === 'edit' ? changed.map(record => record.content.hash) : [])
         const {kept, missing} = await followHead(change, result, state, recorded)
         return {
             change, affected: changed.length, skipped,
