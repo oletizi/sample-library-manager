@@ -18,6 +18,20 @@ function contradiction(id: SampleId, field: Field, problem: string): ManagerErro
     return new ManagerError('BAD_RECORD', `The two sides of the merge disagree about the ${field} of ${id}: ${problem}`, [id])
 }
 
+/** Refuses a side said to have written what it does not have, or in a change that it does not have alone. */
+function checkNewest({own, newest}: Side, samples: ReadonlyMap<SampleId, SampleWrites>): void {
+    for (const [id, changes] of newest) {
+        for (const [field, change] of changes) {
+            if (!samples.has(id)) {
+                throw contradiction(id, field, 'one is said to have written it, but does not have the sample')
+            }
+            if (!own.has(change)) {
+                throw contradiction(id, field, `${change} is said to be the newest change of a side that does not have it alone`)
+            }
+        }
+    }
+}
+
 /** Refuses a side whose entries name changes that do not fit what the two sides are said to have written. */
 function checkEntries({shown, own, newest}: Side, other: Side): void {
     for (const [id, entry] of shown.conflicts) {
@@ -39,20 +53,36 @@ function checkEntries({shown, own, newest}: Side, other: Side): void {
  * Writes of a field that the side has written, by their changes. A lone one has replaced all others, so it was made
  * by the newest change.
  */
-function byChange<T>(id: SampleId, field: Field, writes: readonly Write<T>[], newest: ChangeId,
-                     {own}: Side): ReadonlyMap<ChangeId, Write<T>> {
-    if (!own.has(newest)) {
-        throw contradiction(id, field, `${newest} is said to be the newest change of a side that does not have it alone`)
-    }
+function byChange<T>(writes: readonly Write<T>[], newest: ChangeId): ReadonlyMap<ChangeId, Write<T>> {
     return new Map(writes.map(({value, change}) => {
         const known = change ?? newest
         return [known, {value, change: known}]
     }))
 }
 
+function isSameWrite<T>(a: Write<T>, b: Write<T>): boolean {
+    return a.change === b.change && (a.value === b.value || isDeepStrictEqual(a.value, b.value))
+}
+
 function isSame<T>(a: readonly Write<T>[], b: readonly Write<T>[]): boolean {
-    return a.length === b.length && a.every(({value, change}, n) =>
-        change === b[n].change && (value === b[n].value || isDeepStrictEqual(value, b[n].value)))
+    return a.length === b.length && a.every((write, n) => isSameWrite(write, b[n]))
+}
+
+/**
+ * Refuses writes of a side if some that are not its own are unknown to the other, which has not written the field
+ * since the histories parted and so must still have them all.
+ */
+function checkOlder<T>(id: SampleId, field: Field, writes: readonly Write<T>[], {own}: Side,
+                       others: readonly Write<T>[]): void {
+    // A lone write without its change is the side's own, as it has written the field.
+    const older = writes.filter(({change}) => change !== null && !own.has(change))
+    const isKnown = others.length === 1
+        // The change of a lone write is not told, so only its value can be compared.
+        ? older.length <= 1 && older.every(({value}) => isDeepStrictEqual(value, others[0].value))
+        : older.every(write => others.some(other => isSameWrite(write, other)))
+    if (!isKnown) {
+        throw contradiction(id, field, 'one has older writes that the other lacks, but is not said to have replaced')
+    }
 }
 
 /** Refuses a sample that only this side has, unless it was made since the histories parted. */
@@ -73,13 +103,17 @@ function mergeField<T>(id: SampleId, field: Field, ours: Side, a: readonly Write
         if (newestOfTheirs === undefined && !isSame(a, b)) {
             throw contradiction(id, field, 'it differs, but neither is said to have written it')
         }
+        if (newestOfTheirs !== undefined) {
+            checkOlder(id, field, b, theirs, a)
+        }
         return b
     }
     if (newestOfTheirs === undefined) {
+        checkOlder(id, field, a, ours, b)
         return a
     }
-    const mine = byChange(id, field, a, newestOfOurs, ours)
-    const others = byChange(id, field, b, newestOfTheirs, theirs)
+    const mine = byChange(a, newestOfOurs)
+    const others = byChange(b, newestOfTheirs)
     const kept: Write<T>[] = []
     for (const [change, write] of mine) {
         const same = others.get(change)
@@ -106,6 +140,8 @@ export function mergeSides(ours: Side, theirs: Side): Shown {
     checkEntries(ours, theirs)
     checkEntries(theirs, ours)
     const [mine, others] = [readWrites(ours.shown), readWrites(theirs.shown)]
+    checkNewest(ours, mine)
+    checkNewest(theirs, others)
     const merged = new Map<SampleId, SampleWrites>()
     for (const [id, a] of mine) {
         const b = others.get(id)

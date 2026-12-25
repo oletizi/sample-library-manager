@@ -1,12 +1,13 @@
 import {isDeepStrictEqual} from "node:util"
 import {ancestors, findClashes, isUnder, pathKey, rebase} from "@/manager/paths"
-import {Content, LibraryPath, SampleRecord} from "@/manager/types"
+import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {EMPTY, startHistory, State} from "./merge-fixtures"
 import {generator, pick, Random} from "./random-library"
+import {seedsFrom} from "./seeds"
 import {HIGH, LOW, MIDDLE} from "./show-fixtures"
 
 /** MERGE_SEEDS=first:count runs others. */
-const [FIRST, RUNS] = (process.env.MERGE_SEEDS ?? '1:400').split(':').map(Number)
+const [FIRST, RUNS] = seedsFrom('MERGE_SEEDS', '1:600')
 
 // Some differ only in case, accents or how the accent is spelled; some are files where others need a folder.
 const PATHS: readonly LibraryPath[] = ['a.wav', 'A.wav', 'é.wav', 'É.wav', 'D', 'D/a.wav', 'd/A.wav', 'D/b.wav',
@@ -17,10 +18,38 @@ const CONTENTS: readonly Content[] = [LOW, MIDDLE, HIGH, {hash: HIGH.hash.replac
 
 const KINDS = ['added', 'edited', 'moved', 'folder moved', 'deleted', 'brought back', 'version chosen', 'settled as shown',
     'edited twice', 'edited and deleted', 'moved to two places', 'contested name', 'identical at one path',
-    'names that differ only in spelling', 'one copy settled twice', 'machine away for most of the run',
-    'both sides have changes', 'nothing new to merge']
+    'names that differ only in spelling', 'one content written twice', 'one copy settled twice',
+    'machine away for most of the run', 'both sides have changes', 'nothing new to merge', 'criss-cross merge',
+    'copy dropped by a merge']
 
 type History = ReturnType<typeof startHistory>
+
+/** Which changes made a sample of its own out of a conflict copy, by the ID of the copy. */
+type Settled = Map<SampleId, Set<ChangeId>>
+
+function noteSettled(settled: Settled, before: State, after: State): void {
+    const [change] = [...after.seen].filter(id => !before.seen.has(id))
+    for (const [id, {copyOf}] of before.shown.conflicts) {
+        if (copyOf !== undefined && after.shown.conflicts.get(id)?.copyOf === undefined) {
+            settled.set(id, new Set([...settled.get(id) ?? [], change]))
+        }
+    }
+}
+
+/** The states that machines have been in, each with those it came from, as git would keep them. */
+function startGraph() {
+    const before = new Map<State, ReadonlySet<State>>()
+    const of = (state: State) => before.get(state) ?? new Set([state])
+    return {
+        add: (state: State, ...parents: readonly State[]) =>
+            void before.set(state, new Set([state, ...parents.flatMap(parent => [...of(parent)])])),
+        /** Whether two states parted at more than one point. */
+        isCrissCross(a: State, b: State): boolean {
+            const shared = [...of(a)].filter(state => of(b).has(state))
+            return shared.filter(x => !shared.some(y => y !== x && of(y).has(x))).length > 1
+        },
+    }
+}
 
 /** What the owner asks for on one machine, or nothing if it cannot be done there. */
 function randomChange(random: Random, {shown}: State, number: number): {kind: string, wanted: SampleRecord[]} | null {
@@ -62,7 +91,7 @@ function randomChange(random: Random, {shown}: State, number: number): {kind: st
 }
 
 /** No two samples in one place, and no audio of a live sample out of sight. */
-function check(history: History, state: State, kinds: Set<string>): void {
+function check(history: History, state: State, settled: Settled, kinds: Set<string>): void {
     const {records, conflicts} = state.shown
     const live = [...records.values()].filter(({deleted}) => !deleted)
     const clashes = findClashes(live)
@@ -81,7 +110,9 @@ function check(history: History, state: State, kinds: Set<string>): void {
         }
         const contents = new Set(content.map(({value}) => value.hash))
         if (contents.size > 1) kinds.add('edited twice')
-        if (content.length > contents.size) kinds.add('one copy settled twice')
+        if (content.length > contents.size) kinds.add('one content written twice')
+        const settlements = settled.get(id)
+        if (content.filter(({change}) => settlements?.has(change ?? '')).length > 1) kinds.add('one copy settled twice')
         if (states.some(({value}) => value === 'deleted')) kinds.add('edited and deleted')
         if (new Set(path.map(({value}) => value)).size > 1) kinds.add('moved to two places')
         if (conflicts.get(id)?.sameAs !== undefined) kinds.add('identical at one path')
@@ -95,6 +126,8 @@ function check(history: History, state: State, kinds: Set<string>): void {
 function run(seed: number, kinds: Set<string>): void {
     const random = generator(seed)
     const history = startHistory(`${seed}`)
+    const settled: Settled = new Map()
+    const graph = startGraph()
     // Mostly the machines begin with the same samples, which they then change apart.
     const start = random(4) === 0 ? EMPTY : history.change(EMPTY, ...['a.wav', 'D/b.wav'].map((path, n) => (
         {id: `${n}9999999-0000-4000-8000-000000000000`, path, content: pick(random, CONTENTS), deleted: false})))
@@ -106,9 +139,17 @@ function run(seed: number, kinds: Set<string>): void {
 
     function merge(a: State, b: State): State {
         const [ours, theirs] = [history.sideOf(a, b).own.size, history.sideOf(b, a).own.size]
-        kinds.add(ours > 0 && theirs > 0 ? 'both sides have changes' : 'nothing new to merge')
+        const isMerge = ours > 0 && theirs > 0
+        kinds.add(isMerge ? 'both sides have changes' : 'nothing new to merge')
+        if (isMerge && graph.isCrissCross(a, b)) kinds.add('criss-cross merge')
         const merged = history.merge(a, b)
-        check(history, merged, kinds)
+        if ([...a.shown.records.keys()].some(id => !merged.shown.records.has(id))) kinds.add('copy dropped by a merge')
+        check(history, merged, settled, kinds)
+        if (!isMerge) {
+            // In git no change is made then: one of the two has everything.
+            return theirs === 0 ? a : b
+        }
+        graph.add(merged, a, b)
         return merged
     }
 
@@ -135,7 +176,9 @@ function run(seed: number, kinds: Set<string>): void {
             machines[at] = history.change(machine, ...change.wanted)
             kinds.add(change.kind)
         }
-        check(history, machines[at], kinds)
+        graph.add(machines[at], machine)
+        noteSettled(settled, machine, machines[at])
+        check(history, machines[at], settled, kinds)
     }
 
     const results: State[] = []
@@ -169,7 +212,7 @@ it('shows the same library for the same changes, whatever the order of merging, 
         kinds.forEach(kind => found.set(kind, (found.get(kind) ?? 0) + 1))
     }
     // The test is worth something only if it reaches every kind of change and conflict.
-    if (RUNS >= 400) {
+    if (RUNS >= 600) {
         expect([...found].filter(([, count]) => count < 20)).toEqual([])
     }
     expect(found.size).toBe(KINDS.length)
