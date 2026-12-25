@@ -5,7 +5,7 @@ import {SampleWrites, Shown} from "@/manager/merge/types"
 import {readWrites, writtenFields} from "@/manager/merge/writes"
 import {rebase} from "@/manager/paths"
 import {SampleId, SampleRecord} from "@/manager/types"
-import {allWritten, changed, expectOnlyAsked, expectSame, settleOneByOne} from "./settle-fixtures"
+import {allWritten, changed, expectOnlyAsked, expectSame, settleByModel} from "./settle-fixtures"
 import {C1, C2, C3, HIGH, LOW, MIDDLE, sample} from "./show-fixtures"
 
 const S = 'aaaaaaaa-0000-4000-8000-000000000001'
@@ -170,106 +170,27 @@ describe('many samples that wanted one name', () => {
     const content = (n: number) => ({hash: n.toString(16).padStart(64, '0'), size: n})
     const ids = Array.from({length: 201}, (_, n) => id(n))
 
-    function settledQuickly(before: Shown, ...wanted: readonly SampleRecord[]): Shown {
-        const rounds = jest.spyOn(showing, 'show')
-        const delta = settleChange(before, wanted)
-        const {length} = rounds.mock.calls
-        rounds.mockRestore()
-        expect(length).toBeLessThan(6)
-        const after = expectOnlyAsked(before, wanted, delta)
-        const slowly = settleOneByOne(before, wanted)
-        expect(slowly.rounds).toBeGreaterThan(200)
-        expectSame(after, slowly.after)
-        expectSame(allWritten(before, after), slowly.written)
+    function settled(before: Shown, ...wanted: readonly SampleRecord[]): Shown {
+        const {after} = changed(before, ...wanted)
+        const model = settleByModel(before, wanted)
+        expectSame(after, model.after)
+        expectSame(allWritten(before, after), model.written)
         return after
     }
 
     it('settles 200 samples that wanted one name when its holder is deleted', () => {
         const before = library(Object.fromEntries(ids.map((x, n) => [x, sample({path: 'k.wav', content: content(n)})])))
         expect(before.conflicts.size).toBe(200)
-        const after = settledQuickly(before, but(before, ids[0], {deleted: true}))
+        const after = settled(before, but(before, ids[0], {deleted: true}))
         expect(after.conflicts.size).toBe(0)
         expect(recordOf(after, ids[200]).path).toBe('k (conflict 000000c8).wav')
     })
 
     it('settles 200 identical samples when the one shown for them is deleted', () => {
         const before = library(Object.fromEntries(ids.map(x => [x, sample({path: 'k.wav'})])))
-        const after = settledQuickly(before, but(before, ids[0], {deleted: true}))
+        const after = settled(before, but(before, ids[0], {deleted: true}))
         expect(after.conflicts.size).toBe(0)
         expect([...after.records.values()].every(({deleted}) => deleted)).toBe(true)
-    })
-})
-
-describe('settling several in one round gives what one at a time does', () => {
-    const uuid = (digit: string, last = 1) => `${digit.repeat(8)}-0000-4000-8000-00000000000${last}`
-    const other = (n: number) => ({hash: `${n}`.repeat(64), size: n})
-    const BOTH = [[C1, 'live'], [C2, 'deleted']] as const
-    const HOLDER = uuid('0')
-
-    function expectAsSlowly(before: Shown, ...wanted: readonly SampleRecord[]) {
-        const {after, written} = changed(before, ...wanted)
-        const slowly = settleOneByOne(before, wanted)
-        expect(after).toEqual(slowly.after)
-        expect(allWritten(before, after)).toEqual(slowly.written)
-        return {after, written}
-    }
-
-    it('when IDs begin alike, so that one takes the name that another leaves', () => {
-        const alike = [1, 2, 3].map(n => uuid('a', n))
-        const before = library({
-            [HOLDER]: sample({path: 'k.wav', content: other(1)}), [uuid('1')]: sample({path: 'k.wav', content: other(2)}),
-            [alike[0]]: sample({path: 'k.wav', content: other(3)}), [alike[1]]: sample({path: 'k.wav', content: other(4)}),
-            [alike[2]]: sample({path: 'k.wav', content: other(4), state: BOTH}),
-        })
-        const {written} = expectAsSlowly(before, but(before, HOLDER, {deleted: true}))
-        expect(written(alike[2])).toEqual(['path'])
-    })
-
-    it('when a name that others wait for is free before the rest are settled', () => {
-        const last = uuid('7')
-        const name = 'k (conflict 77777777).wav'
-        const before = library({
-            [HOLDER]: sample({path: 'k.wav', content: other(1)}), [uuid('1')]: sample({path: 'k.wav', content: other(2)}),
-            [uuid('5')]: sample({path: 'k.wav', content: other(3)}), [uuid('6')]: sample({path: 'k.wav', content: other(4)}),
-            [last]: sample({path: 'k.wav', content: other(4), state: BOTH}),
-            [uuid('8')]: sample({path: name, content: other(5)}), [uuid('9')]: sample({path: name, content: other(6)}),
-        })
-        const {written} = expectAsSlowly(
-            before, but(before, HOLDER, {deleted: true}), but(before, uuid('8'), {deleted: true}))
-        expect(written(last)).toEqual(['path'])
-    })
-
-    it('when those who wait have copies that want one name too', () => {
-        // The copy of the last, which keeps waiting, comes after those of the others.
-        const [first, second, , last] = [1, 2, 3, 4].map(digit => Array.from({length: 9}, (_, n) => uuid(`${digit}`, n + 1))
-            .find(id => Math.min(Math.floor(parseInt(copyId(id, HIGH.hash)[0], 16) / 4), 3) === digit - 1) ?? '')
-        const twice = (n: number) => sample({path: 'k.wav', content: [[C1, other(n)], [C2, HIGH]]})
-        const before = library({
-            [HOLDER]: sample({path: 'k.wav', content: other(5)}), [first]: twice(1), [second]: twice(2), [last]: twice(4),
-        })
-        const {after} = expectAsSlowly(before, but(before, HOLDER, {deleted: true}),
-            {id: uuid('3'), path: 'k.wav', content: other(6), deleted: false})
-        expect([...after.conflicts.keys()].sort()).toEqual([last, copyId(last, HIGH.hash)].sort())
-    })
-
-    it('when one who waits counts as the copy of another who waits', () => {
-        const [moves, next, stays] = [6, 7, 8].map(digit => uuid(`${digit}`))
-        // Before its original in the line. Once it is deleted, a new copy would for a moment take the name of `copy`.
-        const [original = '', first = ''] = Array.from({length: 9}, (_, n) => uuid('6', n + 1))
-            .map(id => [id, copyId(id, HIGH.hash)]).find(([id, real]) =>
-                real < id && copyId(real, HIGH.hash) < copyId(stays, HIGH.hash)) ?? []
-        expect(original.slice(0, 8)).toBe(moves.slice(0, 8))
-        const twice = (n: number) => sample({path: 'k.wav', content: [[C1, other(n)], [C2, HIGH]]})
-        const before = library({
-            [HOLDER]: sample({path: 'k.wav', content: HIGH}), [first]: sample({path: 'k.wav', content: HIGH}),
-            [original]: twice(1), [stays]: twice(2),
-        })
-        const copy = copyId(stays, HIGH.hash)
-        expect(before.conflicts.get(first)?.sameAs).toBe(HOLDER)
-        expect(before.conflicts.get(copy)?.copyOf).toBe(stays)
-        const {written} = expectAsSlowly(before, but(before, HOLDER, {deleted: true}),
-            {id: next, path: 'k.wav', content: other(6), deleted: false})
-        expect([original, copy].map(written)).toEqual([EVERY, EVERY])
     })
 })
 

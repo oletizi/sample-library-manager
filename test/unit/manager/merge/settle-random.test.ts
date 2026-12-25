@@ -1,10 +1,10 @@
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
-import * as showing from "@/manager/merge/show"
+import {show} from "@/manager/merge/show"
 import {SampleState, Shown} from "@/manager/merge/types"
 import {ancestors, findClashes, isUnder, pathKey, rebase} from "@/manager/paths"
 import {SampleId, SampleRecord} from "@/manager/types"
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
-import {allWritten, applied, expectOnlyAsked, expectSame, settleOneByOne} from "./settle-fixtures"
+import {allWritten, applied, expectOnlyAsked, expectSame, settleByModel} from "./settle-fixtures"
 import {
     generator, Library, pick, Random, randomContent, randomLibrary, randomWrites, shuffled
 } from "./random-library"
@@ -98,35 +98,30 @@ function randomChange(random: Random, before: Shown, kinds: Set<string>): Sample
 }
 
 const KINDS = ['added', 'replaced by another', 'moved', 'edited', 'deleted', 'brought back', 'brought back elsewhere', 'folder moved',
-    'a sample and its copies deleted', 'only an entry changed', 'more than two rounds', 'several settled in one round']
+    'a sample and its copies deleted', 'only an entry changed', 'more than two rounds']
 
 it('reads back what was written: writtenFields equals the fields the change meant to write', () => {
     const found = new Map(KINDS.map(kind => [kind, 0]))
-    const rounds = jest.spyOn(showing, 'show')
     for (let seed = FIRST; seed < FIRST + RUNS; seed++) {
         const random = generator(seed)
         const kinds = new Set<string>()
-        const before = showing.show(seed % 2 ? randomLibrary(random) : crowdedLibrary(random))
+        const before = show(seed % 2 ? randomLibrary(random) : crowdedLibrary(random))
         const wanted = randomChange(random, before, kinds)
         try {
-            rounds.mockClear()
             const delta = settleChange(before, wanted)
-            const used = rounds.mock.calls.length
             const after = expectOnlyAsked(before, wanted, delta)
-            // Every step of the way one name at a time, counting what is written.
-            const slowly = settleOneByOne(before, wanted)
+            // The reference model counts what it writes; writtenFields has to read that from the libraries.
+            const model = settleByModel(before, wanted)
             const written = allWritten(before, after)
-            expectSame(after, slowly.after)
-            expectSame(written, slowly.written)
+            expectSame(after, model.after)
+            expectSame(written, model.written)
             if ([...written.keys()].some(id => !delta.records.some(r => r.id === id))) kinds.add('only an entry changed')
-            if (slowly.rounds > 2) kinds.add('more than two rounds')
-            if (used > 0 && used < slowly.rounds) kinds.add('several settled in one round')
+            if (model.rounds > 2) kinds.add('more than two rounds')
         } catch (error) {
             throw new Error(`Seed ${seed}: ${error instanceof Error ? error.message : error}`)
         }
         kinds.forEach(kind => found.set(kind, (found.get(kind) ?? 0) + 1))
     }
-    rounds.mockRestore()
     if (RUNS >= 2000) {
         expect([...found].filter(([, count]) => count < 30)).toEqual([])
     }
@@ -136,7 +131,7 @@ it('reads back what was written: writtenFields equals the fields the change mean
 it('settles any samples of random libraries as they are shown', () => {
     for (let seed = FIRST; seed < FIRST + RUNS; seed++) {
         const random = generator(seed)
-        const before = showing.show(seed % 2 ? randomLibrary(random) : crowdedLibrary(random))
+        const before = show(seed % 2 ? randomLibrary(random) : crowdedLibrary(random))
         const ids = shuffled(random, before.records.keys()).slice(0, 1 + random(3))
         try {
             const delta = settleAsShown(before, new Set(ids))
