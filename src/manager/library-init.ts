@@ -85,7 +85,8 @@ async function build(folder: string, partial: string, files: readonly DiskFile[]
             entries.set(name, {id, hash, size, mtimeMs})
         })
         head = await journal.commit(head,
-            {version: 1, kind: 'init', machine: machine.id, summary: `Import ${samples(files.length)}`}, records)
+            {version: 1, kind: 'init', machine: machine.id, summary: `Import ${samples(files.length)}`},
+            {records, conflicts: new Map()})
     }
     await saveState(at.state, {applied: head, entries})
     await flushTree(at.journal)

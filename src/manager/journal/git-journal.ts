@@ -1,14 +1,16 @@
 import {randomUUID} from "node:crypto"
 import {access} from "node:fs/promises"
 import path from "node:path"
+import {conflictFile, serializeConflict} from "@/manager/conflict-record"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
-import {importStream, Machine, signature} from "@/manager/import-stream"
+import {FileChange, importStream, Machine, signature} from "@/manager/import-stream"
 import {commitMessage} from "@/manager/journal/change-meta"
 import {batchObjects, createGit, Git, runGit} from "@/manager/journal/git"
 import {BRANCH, entriesOf, JournalReader} from "@/manager/journal/journal-reader"
+import {ConflictEntry, ShownDelta} from "@/manager/merge/types"
 import {CommandRunner} from "@/manager/process"
-import {journalFile, parseRecord, serializeRecord} from "@/manager/record"
+import {journalFile, parseRecord, serializeRecord, UUID} from "@/manager/record"
 import {Change, ChangeId, ChangeMeta, ContentHash, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
 
 export interface Journal {
@@ -16,12 +18,18 @@ export interface Journal {
 
     records(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>>
 
-    /** Records every given record as one change, or nothing. */
-    commit(expectedHead: ChangeId, meta: ChangeMeta, records: Iterable<SampleRecord>): Promise<ChangeId>
+    conflicts(at?: ChangeId): Promise<ReadonlyMap<SampleId, ConflictEntry>>
+
+    /**
+     * Records everything given as one change, or nothing. With `mergedWith` the change has that as its second
+     * parent, and `changed` is what differs from `expectedHead`. Only such a merge may drop records.
+     */
+    commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta, mergedWith?: ChangeId): Promise<ChangeId>
 
     /** Newest first. */
     changes(): Promise<readonly Change[]>
 
+    /** Compared with the first parent. Only a merge can give a delta without `after`. */
     deltas(change: ChangeId): Promise<readonly RecordDelta[]>
 
     /** Every content in any version, with its size. */
@@ -31,23 +39,45 @@ export interface Journal {
     problems(): Promise<readonly string[]>
 }
 
-const FORMAT = '1\n'
+const FORMAT = '2\n'
+const EARLIER_FORMAT = '1\n'
 const NO_COMMIT = '0'.repeat(40)
 
-function* recordFiles(records: Iterable<SampleRecord>): Generator<readonly [string, string]> {
+function* changedFiles({records, conflicts, dropped = []}: ShownDelta): Generator<FileChange> {
     const seen = new Set<SampleId>()
+    const see = (id: SampleId) => {
+        if (seen.has(id)) {
+            throw new ManagerError('BAD_RECORD', `Two records have the id ${id}`, [id])
+        }
+        seen.add(id)
+    }
+    // An ID becomes part of a file name.
+    const requireId = (id: SampleId) => {
+        if (!UUID.test(id)) {
+            throw new ManagerError('BAD_RECORD', `Not the ID of a sample: ${JSON.stringify(id)}`, [id])
+        }
+    }
     for (const record of records) {
         const text = serializeRecord(record)
         parseRecord(record.id, text)
-        if (seen.has(record.id)) {
-            throw new ManagerError('BAD_RECORD', `Two records have the id ${record.id}`, [record.id])
-        }
-        seen.add(record.id)
+        see(record.id)
         yield [journalFile(record.id), text]
+    }
+    for (const id of dropped) {
+        requireId(id)
+        see(id)
+        yield [journalFile(id), null]
+    }
+    for (const [id, entry] of conflicts) {
+        requireId(id)
+        if (entry !== null && entry.id !== id) {
+            throw new ManagerError('BAD_RECORD', `The conflict entry of ${entry.id} is given for ${id}`, [id])
+        }
+        yield [conflictFile(id), entry === null ? null : serializeConflict(entry)]
     }
 }
 
-/** A journal kept in a bare git repository: one file per record and one commit per change. */
+/** A journal kept in a bare git repository: one file per record or conflict entry, and one commit per change. */
 export class GitJournal implements Journal {
     private readonly git: Git
     private readonly reader: JournalReader
@@ -66,6 +96,10 @@ export class GitJournal implements Journal {
         return this.reader.records(at)
     }
 
+    conflicts(at?: ChangeId): Promise<ReadonlyMap<SampleId, ConflictEntry>> {
+        return this.reader.conflicts(at)
+    }
+
     changes(): Promise<readonly Change[]> {
         return this.reader.changes()
     }
@@ -82,13 +116,22 @@ export class GitJournal implements Journal {
         return this.reader.problems()
     }
 
-    async commit(expectedHead: ChangeId, meta: ChangeMeta, records: Iterable<SampleRecord>): Promise<ChangeId> {
+    async commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta,
+                 mergedWith?: ChangeId): Promise<ChangeId> {
         const message = commitMessage(meta)
+        const {dropped = []} = changed
+        if (mergedWith === undefined && dropped.length > 0) {
+            throw new ManagerError('BAD_RECORD', 'Only a merge can remove records', dropped)
+        }
         if (await this.head() !== expectedHead) {
             await this.reader.resolve(expectedHead)
             throw this.stale(expectedHead)
         }
-        return this.write(expectedHead, message, recordFiles(records))
+        if (mergedWith === undefined) {
+            return this.write([expectedHead], message, changedFiles(changed))
+        }
+        await this.reader.requireChange(mergedWith)
+        return this.write([expectedHead, mergedWith], message, changedFiles(changed))
     }
 
     static async create(runner: CommandRunner, dir: string, machine: Machine, now: () => Date): Promise<GitJournal> {
@@ -101,17 +144,18 @@ export class GitJournal implements Journal {
         const journal = new GitJournal(runner, dir, machine, now)
         const message = commitMessage(
             {version: 1, kind: 'init', machine: machine.id, summary: 'Create the journal'})
-        await journal.write(null, message, [['format', FORMAT]])
+        await journal.write([], message, [['format', FORMAT]])
         return journal
     }
 
-    /** Commits files on a temporary ref, then moves the branch only if it is still where expected. */
-    private async write(from: ChangeId | null, message: string,
-                files: Iterable<readonly [string, string]>): Promise<ChangeId> {
+    /** Commits files on a temporary ref, then moves the branch only if it is still at the first parent. */
+    private async write(parents: readonly ChangeId[], message: string,
+                files: Iterable<FileChange>): Promise<ChangeId> {
+        const from = parents.length > 0 ? parents[0] : null
         const ref = `refs/tmp/${randomUUID()}`
         let id: ChangeId | undefined
         try {
-            const input = importStream(ref, from, signature(this.machine, this.now()), message, files)
+            const input = importStream(ref, parents, signature(this.machine, this.now()), message, files)
             await this.git.run(['fast-import', '--quiet', '--done'], input)
             id = (await this.git.text(['rev-parse', '--verify', ref])).trim()
             await this.git.run(['update-ref', '--stdin'],
@@ -203,8 +247,12 @@ export async function openJournal(
             + 'a change. Its history may be recoverable, so do not delete it.', [dir, ...e.details])
     }
     const [format] = batchObjects(await runGit(runner, dir, ['cat-file', '--batch'], [`${BRANCH}:format\n`]))
+    if (format?.toString() === EARLIER_FORMAT) {
+        throw new ManagerError('BAD_RECORD', `The journal at ${dir} was made by an earlier version of this program, `
+            + 'in format 1, which this version does not read. Nothing was changed.', ['format'])
+    }
     if (format?.toString() !== FORMAT) {
-        throw new ManagerError('BAD_RECORD', `The journal at ${dir} is not in format 1`, ['format'])
+        throw new ManagerError('BAD_RECORD', `The journal at ${dir} is not in format 2`, ['format'])
     }
     return new GitJournal(runner, dir, machine, now)
 }

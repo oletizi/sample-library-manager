@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import {createJournal, GitJournal, openJournal} from "@/manager/journal/git-journal"
 import {ManagerError} from "@/manager/errors"
+import {ShownDelta} from "@/manager/merge/types"
 import {CommandRunner, createCommandRunner} from "@/manager/process"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {ChangeMeta, SampleRecord} from "@/manager/types"
@@ -39,6 +40,11 @@ async function git(args: string[], input?: string): Promise<string> {
     return out.toString().trim()
 }
 
+/** An ordinary change of these records. */
+function records(...changed: SampleRecord[]): ShownDelta {
+    return {records: changed, conflicts: new Map()}
+}
+
 /** Puts a commit with the given files and message on main, bypassing the journal's checks. */
 async function commitRaw(files: Record<string, string>, message: string): Promise<string> {
     const head = await journal.head()
@@ -64,7 +70,7 @@ describe('a new journal', () => {
         expect(changes[0]).toMatchObject({kind: 'init', version: 1, machine: machine.id, id: await journal.head()})
         expect((await journal.records()).size).toBe(0)
         expect(await journal.deltas(changes[0].id)).toEqual([])
-        expect(await git(['cat-file', 'blob', 'main:format'])).toBe('1')
+        expect(await git(['cat-file', 'blob', 'main:format'])).toBe('2')
         expect(await git(['config', 'core.fsync'])).toBe('committed,reference')
         expect(await git(['config', 'core.fsyncMethod'])).toBe('fsync')
         expect(await journal.problems()).toEqual([])
@@ -82,7 +88,7 @@ describe('a new journal', () => {
         }
         const made = await createJournal(sha256, path.join(root, 'sha'), machine, () => new Date())
         expect(await made.head()).toMatch(/^[0-9a-f]{40}$/)
-        await made.commit(await made.head(), meta, [a])
+        await made.commit(await made.head(), meta, records(a))
         expect((await made.records()).size).toBe(1)
     })
 
@@ -99,7 +105,7 @@ describe('a new journal', () => {
 
 describe('openJournal', () => {
     test('opens an existing journal', async () => {
-        await journal.commit(await journal.head(), meta, [a])
+        await journal.commit(await journal.head(), meta, records(a))
         const opened = await openJournal(runner, dir, machine, () => new Date())
         expect((await opened.records()).get(a.id)).toEqual(a)
     })
@@ -126,7 +132,7 @@ describe('openJournal', () => {
         })
     })
 
-    test.each(['2\n', '1', '1\n\n'])('throws BAD_RECORD for the format %j', async format => {
+    test.each(['3\n', '2', '2\n\n', '1'])('throws BAD_RECORD for the format %j', async format => {
         await commitRaw({format}, goodMessage)
         await expect(openJournal(runner, dir, machine, () => new Date())).rejects.toMatchObject({code: 'BAD_RECORD'})
     })
@@ -134,33 +140,33 @@ describe('openJournal', () => {
 
 describe('records', () => {
     test('round-trips 3 records', async () => {
-        await journal.commit(await journal.head(), meta, [a, b, c])
+        await journal.commit(await journal.head(), meta, records(a, b, c))
         expect(await journal.records()).toEqual(new Map([a, b, c].map(r => [r.id, r])))
         expect(await git(['cat-file', 'blob', `main:${journalFile(c.id)}`])).toBe(serializeRecord(c).trim())
         expect(await tmpRefs()).toBe('')
     })
 
     test('records(at) shows an earlier state', async () => {
-        const first = await journal.commit(await journal.head(), meta, [a])
-        await journal.commit(first, meta, [{...a, path: 'moved.wav'}, b])
+        const first = await journal.commit(await journal.head(), meta, records(a))
+        await journal.commit(first, meta, records({...a, path: 'moved.wav'}, b))
         expect(await journal.records(first)).toEqual(new Map([[a.id, a]]))
         expect((await journal.records()).get(a.id)?.path).toBe('moved.wav')
     })
 
     test('deltas reports before and after for add, move and delete', async () => {
-        const added = await journal.commit(await journal.head(), meta, [a])
+        const added = await journal.commit(await journal.head(), meta, records(a))
         const moved = {...a, path: 'moved.wav'}
-        const movedIn = await journal.commit(added, meta, [moved])
+        const movedIn = await journal.commit(added, meta, records(moved))
         const deleted = {...moved, deleted: true}
-        const deletedIn = await journal.commit(movedIn, meta, [deleted])
+        const deletedIn = await journal.commit(movedIn, meta, records(deleted))
         expect(await journal.deltas(added)).toEqual([{before: null, after: a}])
         expect(await journal.deltas(movedIn)).toEqual([{before: a, after: moved}])
         expect(await journal.deltas(deletedIn)).toEqual([{before: moved, after: deleted}])
     })
 
     test('contents lists every content in any version', async () => {
-        const first = await journal.commit(await journal.head(), meta, [a, b])
-        await journal.commit(first, meta, [{...a, content: c.content}])
+        const first = await journal.commit(await journal.head(), meta, records(a, b))
+        await journal.commit(first, meta, records({...a, content: c.content}))
         expect(await journal.contents())
             .toEqual(new Map([a, b, c].map(r => [r.content.hash, r.content.size])))
     })
@@ -177,7 +183,7 @@ describe('records', () => {
 
     test('problems() still reports a malformed record that was since repaired', async () => {
         await commitRaw({[journalFile(a.id)]: 'nonsense\n'}, goodMessage)
-        await journal.commit(await journal.head(), meta, [a])
+        await journal.commit(await journal.head(), meta, records(a))
         expect((await journal.records()).size).toBe(1)
         expect((await journal.problems()).join('\n')).toContain(a.id)
     })
@@ -186,8 +192,8 @@ describe('records', () => {
 describe('commit', () => {
     test('refuses to commit on a stale head', async () => {
         const h = await journal.head()
-        await journal.commit(h, meta, [a])
-        await expect(journal.commit(h, meta, [b])).rejects.toMatchObject({code: 'STALE_PLAN'})
+        await journal.commit(h, meta, records(a))
+        await expect(journal.commit(h, meta, records(b))).rejects.toMatchObject({code: 'STALE_PLAN'})
         expect((await journal.records()).size).toBe(1)
         expect(await tmpRefs()).toBe('')
     })
@@ -199,13 +205,13 @@ describe('commit', () => {
             async run(command, args, options) {
                 if (!moved && args.includes('fast-import')) {
                     moved = true
-                    await journal.commit(h, meta, [a])
+                    await journal.commit(h, meta, records(a))
                 }
                 return runner.run(command, args, options)
             },
         }
         const second = await openJournal(racing, dir, machine, () => new Date())
-        await expect(second.commit(h, meta, [b])).rejects.toMatchObject({code: 'STALE_PLAN'})
+        await expect(second.commit(h, meta, records(b))).rejects.toMatchObject({code: 'STALE_PLAN'})
         expect([...(await journal.records()).keys()]).toEqual([a.id])
         expect(await tmpRefs()).toBe('')
     })
@@ -213,7 +219,7 @@ describe('commit', () => {
     test('another failure to move the head is COMMAND_FAILED', async () => {
         const h = await journal.head()
         fs.writeFileSync(path.join(dir, 'refs', 'heads', 'main.lock'), '')
-        await expect(journal.commit(h, meta, [a])).rejects.toMatchObject({code: 'COMMAND_FAILED'})
+        await expect(journal.commit(h, meta, records(a))).rejects.toMatchObject({code: 'COMMAND_FAILED'})
         expect(await journal.head()).toBe(h)
         expect(await tmpRefs()).toBe('')
     })
@@ -239,10 +245,10 @@ describe('commit', () => {
         const h = await journal.head()
         const late = failingAfterUpdate(async () => {
             if (followed) {
-                await journal.commit(await journal.head(), meta, [b])
+                await journal.commit(await journal.head(), meta, records(b))
             }
         })
-        const id = await (await openJournal(late, dir, machine, () => new Date())).commit(h, meta, [a])
+        const id = await (await openJournal(late, dir, machine, () => new Date())).commit(h, meta, records(a))
         expect(await journal.records(id)).toEqual(new Map([[a.id, a]]))
         expect(await journal.head() === id).toBe(!followed)
         expect(await tmpRefs()).toBe('')
@@ -265,13 +271,13 @@ describe('commit', () => {
         }
         const h = await journal.head()
         const opened = await openJournal(broken, dir, machine, () => new Date())
-        await expect(opened.commit(h, meta, [a])).rejects.toBe(first)
+        await expect(opened.commit(h, meta, records(a))).rejects.toBe(first)
         expect(await tmpRefs()).toBe('')
     })
 
     test('writes nothing when two records have the same ID', async () => {
         const h = await journal.head()
-        await expect(journal.commit(h, meta, [a, {...a, path: 'other.wav'}]))
+        await expect(journal.commit(h, meta, records(a, {...a, path: 'other.wav'})))
             .rejects.toMatchObject({code: 'BAD_RECORD', details: [a.id]})
         expect(await journal.head()).toBe(h)
         expect(await tmpRefs()).toBe('')
@@ -280,12 +286,13 @@ describe('commit', () => {
     test('writes nothing when the records cannot all be read', async () => {
         const h = await journal.head()
 
-        function* failing(): Generator<SampleRecord> {
-            yield a
-            throw new Error('lost')
+        const failing: SampleRecord = {
+            ...b,
+            get path(): string {
+                throw new Error('lost')
+            },
         }
-
-        await expect(journal.commit(h, meta, failing())).rejects.toThrow('lost')
+        await expect(journal.commit(h, meta, records(a, failing))).rejects.toThrow('lost')
         expect(await journal.head()).toBe(h)
         expect(await tmpRefs()).toBe('')
     })
@@ -295,13 +302,13 @@ describe('commit', () => {
         ['id', {...b, id: 'x\nD format'}],
     ])('writes nothing when a record has a bad %s', async (_, bad) => {
         const h = await journal.head()
-        await expect(journal.commit(h, meta, [a, bad])).rejects.toMatchObject({code: 'BAD_RECORD'})
+        await expect(journal.commit(h, meta, records(a, bad))).rejects.toMatchObject({code: 'BAD_RECORD'})
         expect(await journal.head()).toBe(h)
         expect(await tmpRefs()).toBe('')
     })
 
     test('signs with the machine', async () => {
-        await journal.commit(await journal.head(), meta, [a])
+        await journal.commit(await journal.head(), meta, records(a))
         const line = 'test machine <00000000-0000-4000-8000-000000000001@machine.invalid>'
         expect(await git(['log', '-1', '--format=%an <%ae>%n%cn <%ce>'])).toBe(`${line}\n${line}`)
     })
@@ -309,23 +316,24 @@ describe('commit', () => {
 
 describe('changes', () => {
     test('changes returns meta unchanged, including a summary with quotes and accents', async () => {
+        const parent = await journal.head()
         const full: ChangeMeta = {
             version: 1, kind: 'undo', machine: machine.id, summary: 'undo "Déplacé" \\ \'été\'',
-            target: await journal.head(), path: 'Basse électrique',
+            target: parent, path: 'Basse électrique',
         }
-        const id = await journal.commit(await journal.head(), full, [a])
+        const id = await journal.commit(await journal.head(), full, records(a))
         const [newest, oldest] = await journal.changes()
         const {id: newestId, at, ...rest} = newest
         expect(newestId).toBe(id)
-        expect(rest).toEqual({...full, machineName: machine.name})
+        expect(rest).toEqual({...full, machineName: machine.name, parents: [parent]})
         expect(Math.abs(at.getTime() - Date.now())).toBeLessThan(60_000)
-        expect(oldest.kind).toBe('init')
+        expect(oldest).toMatchObject({kind: 'init', parents: []})
         expect(await git(['log', '-1', '--format=%B'])).toBe(`${full.summary}\n\n${JSON.stringify(full)}`)
     })
 
     test.each(['two\nlines', 'ends in newlines\n\n', '\n\n{"version":1}', 'a\0b\r\u2028c', ''])(
         'keeps the summary %j', async summary => {
-            await journal.commit(await journal.head(), {...meta, summary}, [a])
+            await journal.commit(await journal.head(), {...meta, summary}, records(a))
             expect((await journal.changes())[0].summary).toBe(summary)
         })
 
@@ -350,7 +358,7 @@ describe('change IDs', () => {
         for (const id of ['0'.repeat(40), unreachable, tree, 'main', '--all', (await journal.head()).slice(0, 12)]) {
             await expect(journal.records(id)).rejects.toMatchObject({code: 'NOT_FOUND'})
             await expect(journal.deltas(id)).rejects.toMatchObject({code: 'NOT_FOUND'})
-            await expect(journal.commit(id, meta, [a])).rejects.toMatchObject({code: 'NOT_FOUND'})
+            await expect(journal.commit(id, meta, records(a))).rejects.toMatchObject({code: 'NOT_FOUND'})
         }
     })
 })
@@ -366,7 +374,7 @@ describe('git settings and hooks', () => {
         const saved = process.env.HOME
         process.env.HOME = home
         try {
-            await journal.commit(await journal.head(), meta, [a])
+            await journal.commit(await journal.head(), meta, records(a))
         } finally {
             process.env.HOME = saved
         }
@@ -381,7 +389,7 @@ describe('git settings and hooks', () => {
         fs.writeFileSync(path.join(hooks, 'reference-transaction'), `#!/bin/sh\ntouch '${marker}'\n`, {mode: 0o755})
         fs.appendFileSync(path.join(dir, 'config'), `[core]\n\thooksPath = ${hooks}\n`)
         const opened = await openJournal(runner, dir, machine, () => new Date())
-        await opened.commit(await opened.head(), meta, [a])
+        await opened.commit(await opened.head(), meta, records(a))
         expect(await opened.problems()).toEqual([expect.stringContaining(hooks)])
         expect(fs.existsSync(marker)).toBe(false)
     })
@@ -399,7 +407,7 @@ describe('git settings and hooks', () => {
     })
 
     test('problems() reports what fsck finds', async () => {
-        await journal.commit(await journal.head(), meta, [a])
+        await journal.commit(await journal.head(), meta, records(a))
         const blob = await git(['rev-parse', `main:${journalFile(a.id)}`])
         fs.rmSync(path.join(dir, 'objects', blob.slice(0, 2), blob.slice(2)))
         expect((await journal.problems()).join('\n')).toContain(blob)

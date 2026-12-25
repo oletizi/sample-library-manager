@@ -1,3 +1,4 @@
+import {isDeltaUnder, lastSeen} from "@/manager/deltas"
 import {ManagerError} from "@/manager/errors"
 import {isUnder} from "@/manager/paths"
 import {Change, ChangeId, LibraryPath, RecordDelta} from "@/manager/types"
@@ -39,8 +40,8 @@ export async function findUndo(change: Change, path: LibraryPath | undefined, ch
         return candidates[0]
     }
 
-    const idsAt = (deltas: readonly RecordDelta[]): string[] => deltas.filter(({before, after}) =>
-        isUnder(after.path, path) || (before !== null && isUnder(before.path, path))).map(({after}) => after.id)
+    const idsAt = (deltas: readonly RecordDelta[]): string[] => deltas.filter(delta => isDeltaUnder(delta, path))
+        .map(delta => lastSeen(delta).id)
     const wanted = candidates.length > 0 ? idsAt(await deltasOf(change.id)) : []
     for (const undo of candidates) {
         const undone = new Set(idsAt(await deltasOf(undo.id)))

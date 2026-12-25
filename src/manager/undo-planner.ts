@@ -1,8 +1,9 @@
+import {isDeltaUnder} from "@/manager/deltas"
 import {ManagerError} from "@/manager/errors"
 import {Occupancy} from "@/manager/occupancy"
-import {isUnder, toLibraryPath} from "@/manager/paths"
+import {toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
-import {Change, ChangeId, LibraryPath, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {Change, ChangeId, LibraryPath, RecordDelta, SampleDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
 
 /** A sample with one change reversed, as far as it can be. */
@@ -21,7 +22,7 @@ function isSame(a: SampleRecord, b: SampleRecord): boolean {
 }
 
 /** Takes back each field the change set, unless the field has changed again since. An addition is deleted. */
-function reverse(current: SampleRecord, {before, after}: RecordDelta): Reversal {
+function reverse(current: SampleRecord, {before, after}: SampleDelta): Reversal {
     if (before === null) {
         const untouched = isSame(current, after)
         return {current, wanted: untouched ? {...current, deleted: true} : current, changedSince: !untouched}
@@ -135,8 +136,7 @@ interface Reversing {
 function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: PlanInput, reversing: Reversing): DraftPlan {
     const {kind, target, deltas} = reversing
     const folder = op.path === undefined ? undefined : toLibraryPath(op.path)
-    const selected = folder === undefined ? deltas : deltas.filter(({before, after}) =>
-        isUnder(after.path, folder) || (before !== null && isUnder(before.path, folder)))
+    const selected = folder === undefined ? deltas : deltas.filter(delta => isDeltaUnder(delta, folder))
     if (folder !== undefined && selected.length === 0) {
         throw new ManagerError('NOT_FOUND',
             `Change ${target} has no sample at ${JSON.stringify(folder)}`, [folder])
@@ -144,6 +144,10 @@ function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: Plan
 
     const reversals = new Map<SampleId, Reversal>()
     for (const delta of selected) {
+        if (delta.after === null) {
+            // A dropped copy was never a sample of its own, so there is nothing to take back.
+            continue
+        }
         const current = input.records.get(delta.after.id)
         if (!current) {
             throw new ManagerError('BAD_RECORD',
@@ -155,7 +159,7 @@ function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: Plan
     requireNoEdits(input.scan, new Set([...reversals.values()]
         .filter(({current, wanted}) => !current.deleted && wanted.deleted).map(({current}) => current.id)))
     const stopped = blocked(input.records, reversals, new UnrecordedFiles(input.scan))
-    const changes: RecordDelta[] = []
+    const changes: SampleDelta[] = []
     const skipped: Skip[] = []
     for (const [id, {current, wanted, changedSince}] of reversals) {
         if (stopped.has(id)) {

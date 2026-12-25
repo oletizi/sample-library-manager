@@ -204,7 +204,7 @@ test('undoing the latest change restores the earlier library, and redo the later
             const back = apply(later.records, undo, content)
             expect({seed, step, set: liveSet(back.records), skipped: undo.skipped})
                 .toEqual({seed, step, set: liveSet(records), skipped: []})
-            const undone: Change = {...undo.meta, id: 'c'.repeat(40), at: new Date(0), machineName: 'studio'}
+            const undone: Change = {...undo.meta, id: 'c'.repeat(40), at: new Date(0), machineName: 'studio', parents: []}
             const redo = planRedo({kind: 'redo', change: CHANGE},
                 inputOf([...back.records.values()]), {change: undone, deltas: back.deltas})
             const forward = apply(back.records, redo, content)
