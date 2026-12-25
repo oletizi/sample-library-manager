@@ -4,77 +4,16 @@
  */
 import fs from "node:fs"
 import path from "node:path"
-import {FileCloner} from "@/manager/file-cloner"
-import {listFolder, locate, scanFolder} from "@/manager/folder-scanner"
+import {DiskFile, listFolder, locate, scanFolder} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
-import {findClashes, isUnder, rebase} from "@/manager/paths"
+import {findClashes, isUnder, pathKey, rebase} from "@/manager/paths"
 import {Projection} from "@/manager/projector"
-import {SampleId, SampleRecord} from "@/manager/types"
+import {LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {killableCloner, OperationKind, runAndKill} from "./kill-switch"
 import {createSampleFolder, hashOf, record, SampleFolder} from "./sample-folder"
 
-/** Counts file operations while armed. Once the last one is reached, every later one fails, as after a kill. */
-const mockKill = {
-    armed: false, left: 0, afterwards: false, dead: false,
-    async gate<R>(work: () => Promise<R>): Promise<R> {
-        if (!mockKill.armed) {
-            return work()
-        }
-        if (mockKill.dead) {
-            throw new Error('killed')
-        }
-        if (--mockKill.left > 0) {
-            return work()
-        }
-        mockKill.dead = true
-        if (mockKill.afterwards) {
-            await work()
-        }
-        throw new Error('killed')
-    },
-}
-
-jest.mock('node:fs/promises', () => {
-    const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
-    const gated = <A extends unknown[], R>(work: (...args: A) => Promise<R>) =>
-        (...args: A): Promise<R> => mockKill.gate(() => work(...args))
-    return {
-        ...actual,
-        chmod: gated(actual.chmod), link: gated(actual.link), mkdir: gated(actual.mkdir),
-        rename: gated(actual.rename), rm: gated(actual.rm), rmdir: gated(actual.rmdir), unlink: gated(actual.unlink),
-        // Flushing takes most of the time and shows nothing here, since no power is cut.
-        open: async (file: string, flags?: string) => {
-            const opened: import('node:fs/promises').FileHandle[] = []
-            try {
-                return await mockKill.gate(async () => {
-                    const handle = await actual.open(file, flags)
-                    opened.push(handle)
-                    handle.sync = async () => undefined
-                    return handle
-                })
-            } catch (e) {
-                await opened[0]?.close()
-                throw e
-            }
-        },
-    }
-})
-
-const MADE_AT = new Date('2026-01-01T00:00:00Z')
-
-/** Copies without starting programs. All copies get one time, so that edits can keep it. */
-const cloner: FileCloner = {
-    sharesBlocks: false,
-    clone: async pairs => {
-        for (const {from, to} of pairs) {
-            await mockKill.gate(async () => {
-                fs.mkdirSync(path.dirname(to), {recursive: true})
-                fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
-                fs.chmodSync(to, 0o644)
-                fs.utimesSync(to, MADE_AT, MADE_AT)
-            })
-        }
-    },
-}
+jest.mock('node:fs/promises', () =>
+    jest.requireActual<typeof import('./kill-switch')>('./kill-switch').killableFilePromises())
 
 interface Random {
     /** A whole number from 0 up to the limit, without it. */
@@ -99,6 +38,9 @@ const FOLDERS = ['', '', 'A', 'a', 'A/B', 'C', 'C/D']
 const NAMES = ['k.wav', 'K.wav', 'l.wav', 'm', 'B']
 const POOL = ['c-one', 'c-two', 'c-six', 'longer one']
 
+/** The first renames write the manifest and take files out; links and unlinks return and remove them. */
+const EARLY: readonly (readonly OperationKind[])[] = [['rename'], ['link'], ['unlink'], ['link', 'unlink']]
+
 class Lost extends Error {
 }
 
@@ -111,6 +53,11 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     const precious = new Set<string>()
     /** What the owner ever wrote to the folder, copies of known content too. */
     const ownMade = new Set<string>()
+    /** What the owner wrote at each path. A case-sensitive disk can hold several files with one key. */
+    const ownAt = new Set<string>()
+    const asOwn = (name: string, content: string): string => JSON.stringify([pathKey(name), content])
+    /** Contents whose stored copy is damaged. */
+    const damaged = new Set<string>()
     /** Edits made when it was certain which sample's file it was. */
     const editOf = new Map<string, SampleId>()
     /** Files that are certainly new and nobody's edit, which must stay where the owner put them. */
@@ -125,6 +72,8 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     const randomPath = (): string => path.posix.join(random.pick(FOLDERS), random.pick(NAMES))
     const files = (): string[] => fs.readdirSync(lab.folder, {recursive: true, encoding: 'utf8'})
         .filter(name => fs.lstatSync(path.join(lab.folder, name)).isFile()).sort()
+
+    const isFile = (name: string): boolean => lab.has(name) && fs.statSync(path.join(lab.folder, name)).isFile()
 
     /** Changes the journal, unless that would make paths clash. */
     function journal(...changed: SampleRecord[]): void {
@@ -199,42 +148,123 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         const present = files()
         const kind = random.below(6)
         if (kind <= 1 && present.length > 0) {
-            const name = random.pick(present)
-            const secret = random.chance(0.5)
-            const old = lab.read(name)
-            const content = secret ? `${++made}`.padStart(old.length, 'e') : `edit ${++made} of seed ${seed}`
-            if (settled) {
-                const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
-                const tracked = [...located].find(([, file]) => file.name === name)
-                const id = tracked && state.entries.get(tracked[0])?.id
-                if (id !== undefined) {
-                    editOf.set(content, id)
-                }
-            }
-            precious.delete(old)
-            precious.add(content)
-            ownMade.add(content)
-            if (secret) {
-                lab.editSecretly(name, content)
-            } else {
-                lab.write(name, content)
-            }
+            await editFile(random.pick(present), settled)
         } else if (kind === 2 && present.length > 0) {
             removeByOwner(random.pick(present))
         } else if (kind >= 3) {
             const name = randomPath()
-            const target = path.join(lab.folder, name)
-            const parents = name.split('/').slice(0, -1).map((_, index, all) => all.slice(0, index + 1).join('/'))
-            if (!fs.existsSync(target) && parents.every(dir => !lab.has(dir) || fs.statSync(path.join(lab.folder, dir)).isDirectory())) {
-                const content = random.chance(0.2) ? random.pick(POOL) : `new ${++made} of seed ${seed}`
-                if (!POOL.includes(content)) {
-                    precious.add(content)
-                    if (!cleared.has(name.toLowerCase())) {
-                        newAt.set(content, name)
-                    }
+            writeNew(name, random.chance(0.2) ? random.pick(POOL) : null)
+        }
+    }
+
+    async function editFile(name: string, settled: boolean): Promise<void> {
+        const secret = random.chance(0.5)
+        const old = lab.read(name)
+        const content = secret ? `${++made}`.padStart(old.length, 'e') : `edit ${++made} of seed ${seed}`
+        if (settled) {
+            const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
+            const tracked = [...located].find(([, file]) => file.name === name)
+            const id = tracked && state.entries.get(tracked[0])?.id
+            if (id !== undefined) {
+                editOf.set(content, id)
+            }
+        }
+        precious.delete(old)
+        precious.add(content)
+        ownMade.add(content)
+        ownAt.add(asOwn(name, content))
+        if (secret) {
+            lab.editSecretly(name, content)
+        } else {
+            lab.write(name, content)
+        }
+    }
+
+    /** Writes a new file, with content of its own unless some is given, if its path is free. */
+    function writeNew(name: string, copied: string | null): void {
+        const target = path.join(lab.folder, name)
+        const parents = name.split('/').slice(0, -1).map((_, index, all) => all.slice(0, index + 1).join('/'))
+        if (!fs.existsSync(target) && parents.every(dir => !lab.has(dir) || fs.statSync(path.join(lab.folder, dir)).isDirectory())) {
+            const content = copied ?? `new ${++made} of seed ${seed}`
+            if (copied === null) {
+                precious.add(content)
+                // Of two names that differ by letter case, either may stand for the sample.
+                if (!cleared.has(name.toLowerCase()) && !files().some(other => pathKey(other) === pathKey(name))) {
+                    newAt.set(content, name)
                 }
-                ownMade.add(content)
-                lab.write(name, content)
+            }
+            ownMade.add(content)
+            ownAt.add(asOwn(name, content))
+            lab.write(name, content)
+        }
+    }
+
+    /** Paths of the state whose sample the journal has elsewhere, with other content or not at all. */
+    function changedPaths(): LibraryPath[] {
+        return [...state.entries].filter(([name, {id, hash}]) => {
+            const item = records.get(id)
+            return !item || item.deleted || item.path !== name || item.content.hash !== hash
+        }).map(([name]) => name)
+    }
+
+    /** Edits a file that the projection was about to take, or writes a new one where it took one. */
+    async function strike(aim: LibraryPath | undefined): Promise<void> {
+        const paths = changedPaths()
+        if (paths.length === 0) {
+            return
+        }
+        const name = aim !== undefined && random.chance(0.7) ? aim : random.pick(paths)
+        if (isFile(name)) {
+            await editFile(name, false)
+        } else {
+            writeNew(name, null)
+        }
+    }
+
+    /** Has the journal change one sample that is in the folder; returns its path there. */
+    function changeOne(): LibraryPath | undefined {
+        const present = [...state.entries].filter(([name, {id}]) => isFile(name) && records.get(id)?.deleted === false)
+        if (present.length === 0) {
+            return undefined
+        }
+        const [name, {id}] = random.pick(present)
+        const item = records.get(id)
+        if (item) {
+            journal(random.chance(0.7) ? {...item, path: `moved ${++made}.wav`}
+                : random.chance(0.5) ? {...item, deleted: true}
+                    : {...item, content: record(0, 'x', random.pick(POOL)).content})
+        }
+        return name
+    }
+
+    /** Killed early, then the owner is quick, and killed early again. */
+    async function killEarly(): Promise<void> {
+        const aim = changeOne()
+        const before = random.below(3)
+        if (before === 0) {
+            copyAhead()
+        } else if (before === 1 && aim !== undefined && isFile(aim)) {
+            await editFile(aim, true)
+        }
+        for (let count = 1 + random.below(3), first = true; count > 0; count--, first = false) {
+            if (first && before === 0) {
+                // About when the plan is written and the first file is taken.
+                await projectAndKill(1 + random.below(3), 'rename')
+            } else {
+                await projectAndKill(1 + random.below(4), ...random.pick(EARLY))
+            }
+            checkNothingLost()
+            await strike(aim)
+        }
+    }
+
+    /** Puts a copy of a sample where the journal is about to move it. */
+    function copyAhead(): void {
+        for (const [name, {id, hash}] of state.entries) {
+            const item = records.get(id)
+            const content = contentOf.get(hash)
+            if (item && !item.deleted && item.path !== name && content !== undefined && random.chance(0.8)) {
+                writeNew(item.path, content)
             }
         }
     }
@@ -243,19 +273,8 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     const project = (): Promise<Projection> => lab.project(headName(), [...records.values()], state, {recorded})
 
     /** True if it was killed before it was done. */
-    async function projectAndKill(): Promise<boolean> {
-        Object.assign(mockKill, {armed: true, dead: false, left: 1 + random.below(40), afterwards: random.chance(0.5)})
-        try {
-            await project()
-        } catch (e) {
-            if (!mockKill.dead) {
-                throw e
-            }
-        } finally {
-            mockKill.armed = false
-        }
-        return mockKill.dead
-    }
+    const projectAndKill = (left = 1 + random.below(40), ...only: OperationKind[]): Promise<boolean> =>
+        runAndKill({left, only, afterwards: random.chance(0.5)}, project)
 
     function checkNothingLost(): void {
         const kept = new Set([...Object.values(lab.contents()), ...lab.asideFiles().map(file => fs.readFileSync(file, 'utf8')),
@@ -267,6 +286,75 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         }
     }
 
+    /** Nothing is in the folder but the samples' files, what the owner put there, and recovered copies. */
+    function checkFolder(entries: FolderState['entries'], located: ReadonlyMap<LibraryPath, DiskFile>): void {
+        const tracked = new Set([...located.values()].map(file => file.name))
+        for (const name of files().filter(name => !tracked.has(name) && !name.includes('(recovered'))) {
+            const content = lab.read(name)
+            expect({name, content, isOwn: ownAt.has(asOwn(name, content))}).toEqual({name, content, isOwn: true})
+        }
+        for (const [name, {id, hash}] of entries) {
+            const file = located.get(name)
+            if (file && (records.get(id)?.deleted ?? true)) {
+                // Only an edit may remain of a deleted sample, or what the store has lost.
+                const content = lab.read(file.name)
+                expect({name, content, mayStay: hashOf(content) !== hash || damaged.has(content)})
+                    .toEqual({name, content, mayStay: true})
+            }
+        }
+    }
+
+    /** A path is reported only if it does not hold what the journal wants, for a reason. */
+    function checkKept(
+        name: LibraryPath, entries: FolderState['entries'], located: ReadonlyMap<LibraryPath, DiskFile>): void {
+        if (name.includes('(recovered')) {
+            // Unless the owner has removed it since.
+            expect({name, known: lab.has(name) || cleared.has(name.toLowerCase())}).toEqual({name, known: true})
+            return
+        }
+        const item = [...records.values()].find(each => !each.deleted && each.path === name)
+        const entry = entries.get(name)
+        if (item && entry?.id === item.id) {
+            // The sample's own file, but of an older version, and edited or not to be replaced.
+            const content = lab.read(located.get(name)?.name ?? name)
+            expect({name, content, isOld: entry.hash !== item.content.hash}).toEqual({name, content, isOld: true})
+            expect({name, content, mayStay: hashOf(content) !== entry.hash || damaged.has(content)})
+                .toEqual({name, content, mayStay: true})
+            return
+        }
+        const key = pathKey(name)
+        // An empty folder of the owner's stays too.
+        const inTheWay = lab.has(name) || files().map(pathKey)
+            .some(other => other === key || other.startsWith(`${key}/`) || key.startsWith(`${other}/`))
+        expect({name, inTheWay}).toEqual({name, inTheWay: true})
+    }
+
+    /** Damages a stored content and has the journal replace or delete all its samples: every file must stay. */
+    async function checkDamage(): Promise<void> {
+        const contents = [...state.entries].filter(([name, {hash}]) => isFile(name) && hashOf(lab.read(name)) === hash)
+            .map(([name]) => lab.read(name))
+        if (contents.length === 0) {
+            return
+        }
+        const content = random.pick(contents)
+        const stored = lab.store.pathOf(hashOf(content))
+        fs.chmodSync(stored, 0o644)
+        fs.writeFileSync(stored, random.chance(0.5) ? content.slice(1) : `${content.slice(1)}~`)
+        damaged.add(content)
+        const others = POOL.filter(other => other !== content)
+        for (const item of [...records.values()].filter(({content: {hash}}) => hash === hashOf(content))) {
+            const size = record(0, 'x', random.pick(others)).content
+            records.set(item.id, random.chance(0.5) ? {...item, deleted: true} : {...item, content: size})
+        }
+        const copies = (): number => Object.values(lab.contents()).filter(each => each === content).length
+        const before = copies()
+        head++
+        await projectAndKill(1 + random.below(4), 'rename', 'link', 'unlink')
+        const result = await project()
+        expect({content, copies: copies()}).toEqual({content, copies: before})
+        await check(result)
+    }
+
     async function check(result: Projection): Promise<void> {
         checkNothingLost()
         expect(lab.asideFiles()).toEqual([])
@@ -275,6 +363,8 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         expect(new Set(ids).size).toBe(ids.length)
         const located = locate((await listFolder(lab.folder)).files, entries.keys())
         expect(located.size).toBe(entries.size)
+        checkFolder(entries, located)
+        result.kept.forEach(name => checkKept(name, entries, located))
         const kept = new Set(result.kept)
         for (const item of records.values()) {
             const file = located.get(item.path)
@@ -296,6 +386,8 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
             }
         }
         for (const [name, file] of located) {
+            const content = lab.read(file.name)
+            expect({name, content, isNew: newAt.has(content)}).toEqual({name, content, isNew: false})
             const id = editOf.get(lab.read(file.name))
             if (id !== undefined) {
                 expect({name, id: entries.get(name)?.id}).toEqual({name, id})
@@ -316,6 +408,9 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
             await changeJournal()
         }
         head++
+        if (random.chance(0.5)) {
+            await killEarly()
+        }
         for (let count = random.below(4); count > 0; count--) {
             const killed = await projectAndKill()
             checkNothingLost()
@@ -341,13 +436,16 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         state = again.state
         cleared.clear()
     }
+    if (random.chance(0.4)) {
+        await checkDamage()
+    }
 }
 
 const [first, count] = (process.env.PROJECTOR_SEEDS ?? '1:150').split(':').map(Number)
 
 test(`nothing is lost or misplaced, whatever happens (${count} seeds from ${first})`, async () => {
     for (let seed = first; seed < first + count; seed++) {
-        const lab = createSampleFolder(cloner)
+        const lab = createSampleFolder(killableCloner)
         try {
             await live(seed, lab)
         } catch (e) {
