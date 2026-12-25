@@ -4,7 +4,7 @@ import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
 import {
-    ChangeId, ChangeMeta, Ingest, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
+    ChangeId, ChangeMeta, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
 } from "@/manager/types"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -28,7 +28,7 @@ export type OperationOf<K extends Operation['kind']> = Extract<Operation, {kind:
 export interface PlanParts {
     readonly kind: ChangeMeta['kind']
     readonly summary: string
-    readonly deltas?: readonly RecordDelta[]
+    readonly deltas?: readonly SampleDelta[]
     readonly ingests?: readonly DraftIngest[]
     readonly skipped?: readonly Skip[]
     readonly target?: ChangeId

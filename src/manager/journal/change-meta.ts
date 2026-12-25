@@ -2,7 +2,7 @@ import {ManagerError} from "@/manager/errors"
 import {ChangeId, ChangeKind, ChangeMeta} from "@/manager/types"
 
 export const CHANGE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-const KINDS: readonly ChangeKind[] = ['init', 'add', 'edit', 'move', 'delete', 'undo', 'redo']
+const KINDS: readonly ChangeKind[] = ['init', 'add', 'edit', 'move', 'delete', 'undo', 'redo', 'merge', 'resolve']
 
 function isKind(value: unknown): value is ChangeKind {
     return KINDS.some(kind => kind === value)

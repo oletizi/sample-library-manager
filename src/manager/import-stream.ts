@@ -18,12 +18,19 @@ function data(text: string): string {
     return `data ${Buffer.byteLength(text)}\n${text}\n`
 }
 
-/** The fast-import commands for one commit. A record that could not be read back stops the stream. */
-export function* importStream(ref: string, from: ChangeId | null, who: string, message: string,
-                       files: Iterable<readonly [string, string]>): Generator<string> {
-    let chunk = `commit ${ref}\nauthor ${who}\ncommitter ${who}\n${data(message)}${from ? `from ${from}\n` : ''}`
+/** A file of the journal and its new text; null removes it. */
+export type FileChange = readonly [file: string, text: string | null]
+
+/**
+ * The fast-import commands for one commit. It begins with the files of its first parent, whatever others it has.
+ * A record that could not be read back stops the stream.
+ */
+export function* importStream(ref: string, parents: readonly ChangeId[], who: string, message: string,
+                       files: Iterable<FileChange>): Generator<string> {
+    let chunk = `commit ${ref}\nauthor ${who}\ncommitter ${who}\n${data(message)}`
+        + parents.map((parent, index) => `${index === 0 ? 'from' : 'merge'} ${parent}\n`).join('')
     for (const [file, text] of files) {
-        chunk += `M 100644 inline ${file}\n${data(text)}`
+        chunk += text === null ? `D ${file}\n` : `M 100644 inline ${file}\n${data(text)}`
         if (chunk.length >= CHUNK) {
             yield chunk
             chunk = ''

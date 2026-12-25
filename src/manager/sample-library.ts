@@ -3,6 +3,7 @@ import {link} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {CheckReport, checkLibrary} from "@/manager/check"
+import {isDeltaUnder, lastSeen} from "@/manager/deltas"
 import {ManagerError} from "@/manager/errors"
 import {createCloner, createSourceCloner, FileCloner, FreeBytes, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
@@ -25,7 +26,7 @@ import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
 import {abandonLostNotes, rebuildState, recoverRemains} from "@/manager/state-rebuild"
 import {
-    Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Seen, Skip,
+    Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen, Skip,
 } from "@/manager/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
 
@@ -193,7 +194,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         const index = changes.findIndex(({id}) => id === applied)
         const affected = new Set<SampleId>()
         for (const {id} of changes.slice(0, Math.max(index, 0))) {
-            (await journal.deltas(id)).forEach(({after}) => affected.add(after.id))
+            (await journal.deltas(id)).forEach(delta => affected.add(lastSeen(delta).id))
         }
         // The note is about the one change that follows its head.
         const recorded = applied !== null && index === 1 ? await readNote(layout.recorded, applied) : NOTHING_RECORDED
@@ -283,7 +284,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     }
 
     /** Refuses a record without sound audio, which is read for that. */
-    async function requireContent(records: ReadonlyMap<SampleId, SampleRecord>, deltas: readonly RecordDelta[]): Promise<void> {
+    async function requireContent(records: ReadonlyMap<SampleId, SampleRecord>, deltas: readonly SampleDelta[]): Promise<void> {
         const needed = deltas.map(({after}) => after).filter(({id, content, deleted}) => {
             const current = records.get(id)
             return !current || current.content.hash !== content.hash || (current.deleted && !deleted)
@@ -333,7 +334,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         await writeNote(layout.recorded, head, recorded)
         deps.onStep('noted')
 
-        const change = await journal.commit(head, meta, changed)
+        const change = await journal.commit(head, meta, {records: changed, conflicts: new Map()})
         onRecorded(change)
         deps.onStep('committed')
 
@@ -401,8 +402,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 && !isSameName(change.machineName, wantedMachine)) {
                 continue
             }
-            if (wanted === undefined || (await journal.deltas(change.id)).some(({before, after}) =>
-                isUnder(after.path, wanted) || (before !== null && isUnder(before.path, wanted)))) {
+            if (wanted === undefined || (await journal.deltas(change.id)).some(delta => isDeltaUnder(delta, wanted))) {
                 found.push(change)
             }
         }

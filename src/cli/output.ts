@@ -1,6 +1,7 @@
 /** How results are put into words, or into JSON. */
 import path from "node:path"
 import {CheckReport} from "@/manager/check"
+import {lastSeen} from "@/manager/deltas"
 import {LibraryStatus} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
 import {ApplyResult} from "@/manager/sample-library"
@@ -58,9 +59,12 @@ function sorted<T>(items: readonly T[], pathOf: (item: T) => LibraryPath): T[] {
 }
 
 /** Where the sample of a delta was, which is where the owner knows it. */
-const wasAt = ({before, after}: RecordDelta): LibraryPath => before?.path ?? after.path
+const wasAt = (delta: RecordDelta): LibraryPath => (delta.before ?? lastSeen(delta)).path
 
 export function deltaLine({before, after}: RecordDelta): string {
+    if (after === null) {
+        return `drop the conflict copy ${before.path}`
+    }
     if (before === null) {
         return `add ${after.path}`
     }

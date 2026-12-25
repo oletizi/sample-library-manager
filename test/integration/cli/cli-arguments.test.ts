@@ -85,7 +85,7 @@ test('a day without a time is local midnight, and --until with one includes it',
 
 test('a change is named by any unique start of its ID', () => {
     const change = (id: string): Change =>
-        ({id, at: new Date(), version: 1, kind: 'add', machine: 'm', machineName: 'studio', summary: `change ${id}`})
+        ({id, at: new Date(), version: 1, kind: 'add', machine: 'm', machineName: 'studio', parents: [], summary: `change ${id}`})
     const changes = [change('abcdef0111'), change('abcdef0222')]
     expect(matchChange('ABCDEF02', changes)).toBe('abcdef0222')
     expect(() => matchChange('abcdef0', changes)).toThrow(expect.objectContaining(

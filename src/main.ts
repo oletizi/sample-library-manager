@@ -30,5 +30,5 @@ export type {
 } from "@/manager/sample-library"
 export type {
   Change, ChangeId, ChangeKind, ChangeMeta, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,
-  SampleId, SampleRecord, Seen, Skip
+  DroppedCopy, SampleDelta, SampleId, SampleRecord, Seen, Skip
 } from "@/manager/types"

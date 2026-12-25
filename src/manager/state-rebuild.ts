@@ -15,7 +15,7 @@ async function versionsOf(journal: Journal, ids: ReadonlySet<SampleId>): Promise
     const versions = new Map<SampleId, Content[]>([...ids].map(id => [id, []]))
     for (const {id} of await journal.changes()) {
         for (const {after} of await journal.deltas(id)) {
-            const known = versions.get(after.id)
+            const known = after && versions.get(after.id)
             if (known && !known.some(({hash}) => hash === after.content.hash)) {
                 known.push(after.content)
             }
