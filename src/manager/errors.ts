@@ -12,6 +12,8 @@ export type ErrorCode =
     | 'NO_BLOCK_SHARING'
     | 'UNRECORDED_EDITS'
     | 'UNSUPPORTED_FILE'
+    /** What is asked for needs the content of a file that cannot be read, or a folder of which nobody can tell what is in it. */
+    | 'UNREADABLE_FILE'
     | 'NOT_FOUND'
     | 'NOTHING_TO_DO'
     | 'MISSING_CONTENT'

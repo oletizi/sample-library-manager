@@ -3,16 +3,16 @@ import path from "node:path"
 import {BlobStore, ContentCondition} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {FreeBytes, probeBlockSharing} from "@/manager/file-cloner"
-import {mapLimited} from "@/manager/files"
-import {listFolder, locate, OnUnreadable, scanFolder, tolerantHash, UNREADABLE_HASH} from "@/manager/folder-scanner"
+import {errorCode, mapLimited} from "@/manager/files"
+import {listFolder, locate, scanFolder} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {findWaiting, Unfollowed} from "@/manager/library-status"
 import {findMisshown} from "@/manager/merge/show"
-import {isUnder} from "@/manager/paths"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {hashIfReadable, hiddenBy} from "@/manager/unreadable"
 
 export interface CheckReport {
     /**
@@ -53,38 +53,46 @@ export interface CheckDeps {
     readonly sharesBlocks: boolean
     readonly freeBytes?: FreeBytes
     /** What the tool last wrote to the folder, worked out without writing anything. */
-    readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>,
-        onUnreadable: OnUnreadable) => Promise<FolderState>
+    readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>
 }
 
 const FILES_AT_ONCE = 8
 
-interface Comparison extends Pick<CheckReport, 'edited' | 'absent'> {
+interface Comparison extends Pick<CheckReport, 'edited' | 'absent' | 'unreadable'> {
     /** Finds the samples that are waiting, once it is known which contents the store lacks. */
     readonly waitingWithout: (bad: ReadonlySet<ContentHash>) => Promise<Unfollowed>
 }
 
+/** The hash of a file, null if it cannot be read, or '' if it is gone. */
+async function look(file: string): Promise<ContentHash | null> {
+    try {
+        return await hashIfReadable(file)
+    } catch (e) {
+        if (errorCode(e) === 'ENOENT') {
+            return ''
+        }
+        throw e
+    }
+}
+
 /** The samples whose file differs from what the tool wrote, and the live samples that have no file. */
-async function compare({layout: {folder}, journal, readState}: CheckDeps,
-    unreadable: Set<string>): Promise<Comparison> {
-    const onUnreadable: OnUnreadable = name => unreadable.add(name)
-    const look = tolerantHash(folder, onUnreadable)
+async function compare({layout: {folder}, journal, readState}: CheckDeps): Promise<Comparison> {
     const read = async () => {
         const head = await journal.head()
         const records = await journal.records(head)
-        return {records, state: await readState(head, records, onUnreadable)}
+        return {records, state: await readState(head, records)}
     }
     const {state} = await read()
-    const {edited} = await scanFolder(folder, state, {rehashAll: true, hash: look, onUnreadable})
+    const {edited, unjudged, unreadable} = await scanFolder(folder, state, {rehashAll: true, hash: look})
     // Reading everything takes long, and the tool may have written some of these files meanwhile.
     const now = await read()
-    const listing = await listFolder(folder, onUnreadable)
+    const listing = await listFolder(folder)
     const files = locate(listing.files, now.state.entries.keys())
     const live = [...now.records.values()].filter(record => !record.deleted)
     const recorded = new Map(live.map(record => [record.path, record.content.hash]))
     const present = locate(listing.files, recorded.keys())
-    const isHidden = (name: LibraryPath): boolean =>
-        [...unreadable].some(closed => closed === '.' || isUnder(name, closed))
+    const closed = [...unreadable, ...listing.unreadable]
+    const isHidden = hiddenBy(closed)
     const absent = [...recorded.keys()].filter(name => !present.has(name) && !isHidden(name)).sort()
     const differs = await mapLimited(edited, FILES_AT_ONCE, async ({path: name}) => {
         const entry = now.state.entries.get(name)
@@ -93,12 +101,13 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps,
             return false
         }
         const hash = await look(path.join(folder, file.name))
-        return hash !== '' && hash !== UNREADABLE_HASH && hash !== entry.hash && hash !== recorded.get(name)
+        return hash !== '' && hash !== null && hash !== entry.hash && hash !== recorded.get(name)
     })
-    const changed = new Set([...edited.map(edit => edit.path),
-        ...[...now.state.entries.keys()].filter(name => !files.has(name))])
+    const changed = new Set([...edited, ...unjudged].map(({path: name}) => name).concat(
+        [...now.state.entries.keys()].filter(name => !files.has(name))))
     return {
         edited: edited.filter((_, index) => differs[index]).map(edit => edit.path).sort(), absent,
+        unreadable: [...new Set(closed.map(each => each.path))].sort(),
         waitingWithout: bad => findWaiting(folder, now.records, now.state, changed, async ({hash}) => !bad.has(hash)),
     }
 }
@@ -153,9 +162,8 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
         mapLimited(hashes, FILES_AT_ONCE, hash => store.condition(hash))
     const first = await conditions(contents)
     const suspects = contents.filter((_, index) => first[index] !== 'sound')
-    const unreadable = new Set<string>()
-    const {edited, absent, waitingWithout} = await unlessReported(() => compare(deps, unreadable),
-        {edited: [], absent: [], waitingWithout: async () => ({waiting: [], tooLong: [], lastCopies: []})})
+    const {edited, absent, unreadable, waitingWithout} = await unlessReported(() => compare(deps),
+        {edited: [], absent: [], unreadable: [], waitingWithout: async () => ({waiting: [], tooLong: [], lastCopies: []})})
     // Once more: a good copy may have come in meanwhile.
     const second = await conditions(suspects)
 
@@ -165,10 +173,10 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const damaged = found('damaged')
     const bad = new Set([...missing, ...damaged])
     return {
-        ok: bad.size === 0 && unreadable.size === 0 && problems.length + contradictions.length + mismatched.length === 0
+        ok: bad.size === 0 && unreadable.length === 0 && problems.length + contradictions.length + mismatched.length === 0
             && (sharesBlocks || !deps.sharesBlocks),
         missing, damaged, journal: [...problems, ...contradictions], mismatched,
-        edited, absent, unreadable: [...unreadable].sort(), sharesBlocks,
+        edited, absent, unreadable, sharesBlocks,
         ...await waitingWithout(bad),
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
     }

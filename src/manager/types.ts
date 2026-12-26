@@ -44,7 +44,8 @@ export type Operation =
   | { kind: 'redo'; change: ChangeId; path?: LibraryPath }
   | { kind: 'resolve'; path: LibraryPath }     // accepts what is shown there; '' means the whole library
 
-export interface Skip { readonly path: LibraryPath; readonly reason: 'changed-since' | 'path-taken' | 'still-changing' }
+export type SkipReason = 'changed-since' | 'path-taken' | 'still-changing' | 'unreadable'
+export interface Skip { readonly path: LibraryPath; readonly reason: SkipReason }
 /** How a file looked when it was planned; if it looks different when the plan is applied, it is refused. */
 export interface Seen { readonly size: number; readonly mtimeMs: number }
 export interface Ingest {

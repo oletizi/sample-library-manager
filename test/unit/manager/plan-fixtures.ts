@@ -19,7 +19,7 @@ export function sample(n: number, path: LibraryPath, content = n, deleted = fals
 }
 
 export function scanOf(parts: Partial<FolderScan> = {}): FolderScan {
-    return {missing: [], edited: [], unknown: [], unsupported: [], ...parts}
+    return {missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: [], ...parts}
 }
 
 /** An edit found in the folder at `path`, made from content number `base` of sample number `n`. */

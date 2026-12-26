@@ -15,6 +15,7 @@ import {findClashes, hasTooLongName} from "@/manager/paths"
 import {samples} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {LibraryPath, SampleRecord} from "@/manager/types"
+import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
 export interface InitOptions {
     readonly machineName: string
@@ -42,6 +43,10 @@ async function filesToImport(folder: string): Promise<readonly DiskFile[]> {
     if (unsupported.length > 0) {
         throw new ManagerError('UNSUPPORTED_FILE', 'Links, special files and names that cannot be stored must be '
             + `removed or renamed first: ${unsupported.map(name => JSON.stringify(name)).join(', ')}`, unsupported)
+    }
+    const unreadable = [...listing.unreadable, ...await findUnreadable(folder, files.map(({name}) => name))]
+    if (unreadable.length > 0) {
+        throw cannotRead(unreadable, 'move it out of this folder')
     }
     const nowhere: SampleRecord['content'] = {hash: '', size: 0}
     const clashes = findClashes(files.map(file => ({id: '', path: file.path, content: nowhere, deleted: false})))

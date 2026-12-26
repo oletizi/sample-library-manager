@@ -12,6 +12,7 @@ import {isUnder} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
 import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
+import {hiddenBy, Unreadable} from "@/manager/unreadable"
 
 const PREVIEWED = 20
 
@@ -102,6 +103,7 @@ export function planLines({deltas, ingests, operation}: Plan, known: ReadonlySet
 const REASONS: Record<Skip['reason'], string> = {
     'changed-since': 'a later change altered it, so that part was left as it is now',
     'path-taken': 'another file is in the way',
+    unreadable: 'it cannot be read, or is in a folder that cannot; make that readable',
     'still-changing': 'it was written moments ago and may still be being written; try again shortly',
 }
 
@@ -119,8 +121,8 @@ export function resultLines({change, affected, skipped, kept, missing}: ApplyRes
         settled > 0 ? `Done: change ${short(change)}, ${conflictCount(settled)} settled.`
             : affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
         ...group('Left out', skipLines(skipped)),
-        ...group('Left as they were in the folder: another file or an edit is there, the file is locked or in a '
-            + 'read-only folder, or the path is too long for this disk (see status)', kept),
+        ...group('Left as they were in the folder: another file or an edit is there, the file is locked, in a '
+            + 'read-only folder or cannot be read, or the path is too long for this disk (see status)', kept),
         ...group('The stored audio is missing, so these were not written (see check)', missing),
     ]
 }
@@ -130,7 +132,7 @@ const ABSENT = 'Missing from the folder; they are still in the library, and the 
     + '(to delete one, use sample-library rm)'
 
 const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
-    + 'its folder read-only (unlock it), or the audio is missing (run: sample-library check). The next change '
+    + 'its folder read-only (unlock it), its file cannot be read, or the audio is missing (run: sample-library check). The next change '
     + 'tries again'
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
@@ -138,6 +140,24 @@ const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so 
 const TOO_LONG = 'Their path is too long for this disk, so these samples are in the library, but not in the folder under that '
     + 'path; a file that a sample already had stays where it was. Give them shorter paths, or move the library folder to a '
     + 'place with a shorter path'
+
+const CLOSED_FILES = 'Cannot be read, so nobody can tell whether they were edited; make them readable or move them out of the '
+    + 'library folder. Until then nothing touches them, and their samples cannot be deleted or replaced'
+const CLOSED_FOLDERS = 'Folders that cannot be read, so it is not known which files are in them; make them readable. Until then '
+    + 'nothing touches what may be in them, and the samples there cannot be deleted or replaced'
+const OUT_OF_REACH = 'Cannot be read, as their whole path is too long for this disk; give the folders that they are in shorter '
+    + 'names, or move the library folder to a place with a shorter path. Until then nothing touches them, and their samples '
+    + 'cannot be deleted or replaced'
+
+function unreadableGroups(unreadable: readonly Unreadable[]): string[] {
+    const named = (isWanted: (each: Unreadable) => boolean): string[] =>
+        unreadable.filter(isWanted).map(each => each.path === '.' ? '. (the library folder itself)' : each.path)
+    return [
+        ...group(CLOSED_FILES, named(({kind, isTooLong}) => kind === 'file' && !isTooLong), true),
+        ...group(CLOSED_FOLDERS, named(({kind, isTooLong}) => kind === 'folder' && !isTooLong), true),
+        ...group(OUT_OF_REACH, named(({isTooLong}) => isTooLong), true),
+    ]
+}
 
 /** Samples whose path the disk cannot hold, and what to type about one. */
 function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) => string): string[] {
@@ -152,13 +172,16 @@ function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) 
 /** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
 export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
-    const {samples, bytes, pending, waiting, tooLong, lastCopies, conflicts, scan: {edited, unknown, missing, unsupported}} = status
+    const {samples, bytes, pending, waiting, tooLong, lastCopies, conflicts, scan} = status
+    const {edited, unknown, missing, unsupported, unreadable} = scan
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
     const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
     const explained = [...changed, ...unknown, ...gone, ...unsupported]
+    const isHidden = hiddenBy(unreadable)
     const isTooLong = new Set(tooLong)
-    const behind = waiting.filter(name => !isTooLong.has(name) && !explained.some(other => isUnder(name, other)))
+    const behind = waiting.filter(name => !isTooLong.has(name) && !isHidden(name)
+        && !explained.some(other => isUnder(name, other)))
     const found = [
         ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
         ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain)),
@@ -167,6 +190,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files, or names that are too long or unusable); rename or remove them',
             unsupported, true),
+        ...unreadableGroups(unreadable),
         ...tooLongGroup(tooLong, typed),
         ...group(WAITING, behind, true),
         ...group(LAST_COPIES, lastCopies, true),
@@ -177,7 +201,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo, redo '
         + 'or resolve finishes it.'] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
-        ...conflictGroups(conflicts, {...around, scan: status.scan}, typed),
+        ...conflictGroups(conflicts, {...around, scan}, typed),
     ]
 }
 
@@ -205,7 +229,7 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Samples affected by that', affected),
         ...group('Problems in the history', journal),
         ...group('Samples that are not shown as the history says they should be', mismatched),
-        ...group('Could not be read in the folder', unreadable),
+        ...group('Could not be read in the folder, so nobody can tell whether they were edited (see status)', unreadable),
         ...group(ABSENT, gone, true),
         ...group(EDITED, edited, true),
         ...tooLongGroup(tooLong, quoted),

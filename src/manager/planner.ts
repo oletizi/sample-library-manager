@@ -8,6 +8,7 @@ import {isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
 import {
     ChangeId, ChangeMeta, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
 } from "@/manager/types"
+import {cannotRead} from "@/manager/unreadable"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
 
 export interface PlanInput {
@@ -100,8 +101,13 @@ function requireRoom(input: PlanInput, changed: readonly Position[]): void {
     const occupancy = occupancyOf(result.values())
     const unrecorded = new UnrecordedFiles(input.scan)
     const moving = new Set(changed.map(r => r.id))
+    const isBlocked = ({path: at}: Position): boolean => unrecorded.blocks(at, id => moving.has(id))
+    const hidden = changed.filter(r => !r.deleted && isBlocked(r)).flatMap(r => unrecorded.hiddenBy(r.path) ?? [])
+    if (hidden.length > 0) {
+        throw cannotRead([...new Set(hidden)])
+    }
     const taken = changed.filter(r => !r.deleted
-        && (!occupancy.isFree(r.path, r.id) || unrecorded.blocks(r.path, id => moving.has(id)))).map(r => r.path)
+        && (!occupancy.isFree(r.path, r.id) || isBlocked(r))).map(r => r.path)
     if (taken.length > 0) {
         throw pathTaken([...new Set(taken)])
     }

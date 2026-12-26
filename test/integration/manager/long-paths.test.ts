@@ -4,7 +4,7 @@ import path from "node:path"
 import {ApplyStep, openLibrary, SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
 import {runAndKill} from "./kill-switch"
-import {carryOut, createLibraryLab, depsWith, filesIn, hashes, LibraryLab, listed, stoppingAt, stopped} from "./library-lab"
+import {carryOut, createLibraryLab, depsWith, filesIn, hashes, LibraryLab, listed, refusal, stoppingAt, stopped} from "./library-lab"
 import {CLEAN, createTwin, edit, expectBoth, journalOf, machineOf, pull} from "./twin-lab"
 
 jest.mock('node:fs/promises', () =>
@@ -123,6 +123,27 @@ it('a path that one machine can hold and the other cannot is used by the one', a
     await carryOut(library, {kind: 'move', from: 'pad.wav', to: 'Pads/pad.wav'})
     expect(ours.read(name)).toBe('kick')
     expect(await library.status()).toMatchObject({waiting: [], scan: CLEAN})
+})
+
+it('files that are out of reach since the library folder was moved are left alone, and are there again afterwards', async () => {
+    const name = pathOf(LONGEST - Buffer.byteLength(ours.folder) - 1)
+    await carryOut(library, {kind: 'move', from: 'kick.wav', to: name})
+    ours.write(name, 'own')
+    const deep = path.join(ours.root, 'A longer way', 'Samples')
+    fs.mkdirSync(path.dirname(deep))
+    fs.renameSync(ours.folder, deep)
+    fs.renameSync(ours.data, `${deep}.library-data`)
+
+    const there = await openLibrary(deep, depsWith())
+    expect((await there.status()).scan).toMatchObject({missing: [], edited: [], unreadable: [{path: name, kind: 'file', isTooLong: true}]})
+    expect(await refusal(there.plan({kind: 'delete', path: name}))).toMatchObject({
+        code: 'UNREADABLE_FILE', details: [name], message: expect.stringContaining('too long for this disk'),
+    })
+    await carryOut(there, {kind: 'move', from: 'pad.wav', to: 'Pads/pad.wav'})
+    fs.renameSync(deep, ours.folder)
+    fs.renameSync(`${deep}.library-data`, ours.data)
+    expect(ours.read(name)).toBe('own')
+    expect((await library.status()).scan).toMatchObject({missing: [], edited: [{path: name}], unreadable: []})
 })
 
 describe('a merge that brings such a path and is stopped', () => {

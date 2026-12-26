@@ -9,6 +9,7 @@ import {pathKey} from "@/manager/paths"
 import {Placement} from "@/manager/projection-manifest"
 import {RecordedFiles} from "@/manager/recorded-files"
 import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {asUnreadable, hiddenBy} from "@/manager/unreadable"
 
 export interface Target {
     readonly path: LibraryPath
@@ -104,6 +105,7 @@ export function diskNames(folders: readonly string[]): (to: LibraryPath) => Targ
 /** Finds what is in the way of targets that no file of ours is leaving. */
 function obstacles(folder: string, listing: FolderListing, trackedKeys: ReadonlySet<string>): (to: Target) => Promise<boolean> {
     const unsupported = new Set(listing.unsupported.map(name => name.normalize('NFC')))
+    const isHidden = hiddenBy(listing.unreadable)
     const kinds = new Map<string, Promise<'folder' | 'file' | 'other' | 'none'>>()
 
     async function look(name: string): Promise<'folder' | 'file' | 'other' | 'none'> {
@@ -114,12 +116,15 @@ function obstacles(folder: string, listing: FolderListing, trackedKeys: Readonly
             if (errorCode(e) === 'ENOENT' || errorCode(e) === 'ENOTDIR') {
                 return 'none'
             }
+            if (asUnreadable(e, name, 'file')) {
+                return 'other'
+            }
             throw e
         }
     }
 
     return async to => {
-        if (!await canHold(folder, to.name)) {
+        if (isHidden(to.path) || !await canHold(folder, to.name)) {
             return true
         }
         if ([to.path, ...foldersAbove(to.path)].some(name => unsupported.has(name))) {
@@ -145,7 +150,10 @@ function obstacles(folder: string, listing: FolderListing, trackedKeys: Readonly
 /** Whether the store has a content to place. */
 export type HeldCheck = (content: Content) => Promise<boolean>
 
-/** Decides about every file in the state, from its content where the size or time has changed. */
+/**
+ * Decides about every file in the state, from its content where the size or time has changed. One that cannot be read, or
+ * that is in a folder that cannot, may hold an edit: it stays as it is, and so does its entry, and its sample waits.
+ */
 async function classify(folder: string, records: Iterable<SampleRecord>, before: ReadonlyMap<LibraryPath, FolderEntry>,
     recorded: RecordedFiles, listing: FolderListing,
     tracked: ReadonlyMap<LibraryPath, DiskFile>, isHeld: HeldCheck):
@@ -156,9 +164,12 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
             live.set(record.id, record)
         }
     }
+    const isHidden = hiddenBy(listing.unreadable)
+    /** The files that may be there though they were not seen. */
+    const hidden = [...before.keys()].filter(name => !tracked.has(name) && isHidden(name))
     /** A sample can have a second file, an edit that was kept. The one at the sample's path counts. */
     const mainPath = new Map<SampleId, LibraryPath>()
-    for (const name of tracked.keys()) {
+    for (const name of [...tracked.keys(), ...hidden]) {
         const id = before.get(name)?.id
         if (id !== undefined && (!mainPath.has(id) || live.get(id)?.path === name)) {
             mainPath.set(id, name)
@@ -172,7 +183,17 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
         }
     }
     const read = await hashDiskFiles(folder, doubtful)
-    const hashes = new Map(doubtful.map((file, index) => [file, read[index]]))
+    const hashes = new Map<DiskFile, ContentHash>()
+    const unread = new Set<DiskFile>()
+    doubtful.forEach((file, index) => {
+        const hash = read[index]
+        if (hash === null) {
+            unread.add(file)
+        } else {
+            hashes.set(file, hash)
+        }
+    })
+    const unjudged = new Set([...hidden, ...[...tracked].filter(([, file]) => unread.has(file)).map(([name]) => name)])
 
     /** The sample without a file whose content the journal wants at this path, if this is that content. */
     const wantedAt = new Map<LibraryPath, SampleRecord>()
@@ -204,6 +225,18 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
     const done = new Set<SampleId>()
 
     for (const [name, last] of before) {
+        if (unjudged.has(name)) {
+            const own = mainPath.get(last.id) === name ? live.get(last.id) : undefined
+            entries.set(name, last)
+            staying.add(pathKey(name))
+            if (own) {
+                done.add(own.id)
+            }
+            if (own?.path !== name || own.content.hash !== last.hash) {
+                kept.add(own?.path ?? name)
+            }
+            continue
+        }
         const file = tracked.get(name)
         if (!file) {
             continue
@@ -275,9 +308,9 @@ export async function makePlan(folder: string, records: Iterable<SampleRecord>, 
     async function fateOf(to: Target, {id, hash}: {id: SampleId; hash: ContentHash | null}):
         Promise<'free' | 'adopted' | 'blocked'> {
         const other = occupant.get(to.path)
-        if (other && other.hash === hash) {
+        if (other && hash !== null && other.hash === hash) {
             const {size, mtimeMs} = other.file
-            entries.set(to.path, {id, hash: other.hash, size, mtimeMs})
+            entries.set(to.path, {id, hash, size, mtimeMs})
             return 'adopted'
         }
         return other || await isObstructed(to) ? 'blocked' : 'free'

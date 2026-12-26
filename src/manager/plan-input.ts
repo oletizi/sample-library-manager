@@ -1,5 +1,7 @@
+import {Stats} from "node:fs"
 import {lstat, realpath} from "node:fs/promises"
 import path from "node:path"
+import {isUnreadable} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {identity, mapLimited} from "@/manager/files"
 import {DiskFile, FolderListing, FolderScan, listFolder, locate, scanListing} from "@/manager/folder-scanner"
@@ -8,6 +10,7 @@ import {Layout, statsIfAny} from "@/manager/layout"
 import {DraftPlan} from "@/manager/planner"
 import {isRecordablePath} from "@/manager/record"
 import {Ingest, LibraryPath, Plan, Seen} from "@/manager/types"
+import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
 const FILES_AT_ONCE = 8
 
@@ -53,10 +56,35 @@ async function requireOutside(sources: readonly string[], {folder, data}: Layout
     }
 }
 
+/** Refuses if there are some that cannot even be asked about, as they are in a folder that is closed. */
+async function statsOfAll(sources: readonly string[]): Promise<readonly (Stats | null)[]> {
+    const closed: string[] = []
+    const stats = await mapLimited(sources, FILES_AT_ONCE, async source => {
+        try {
+            return await statsIfAny(lstat, source)
+        } catch (e) {
+            if (!isUnreadable(e)) {
+                throw e
+            }
+            closed.push(source)
+            return null
+        }
+    })
+    requireNone(closed)
+    return stats
+}
+
+/** Refuses files that cannot be read, by the names that they have for the owner. */
+function requireNone(closed: readonly string[]): void {
+    if (closed.length > 0) {
+        throw cannotRead([...closed].sort().map(name => ({path: name, isTooLong: false})), 'leave it out')
+    }
+}
+
 /** Finds the files of an `add`. A folder is added under its own name. Links are never followed. */
 export async function findNewFiles(sources: readonly string[], layout: Layout): Promise<readonly NewFile[]> {
     const given = sources.map(source => path.resolve(source))
-    const stats = await mapLimited(given, FILES_AT_ONCE, source => statsIfAny(lstat, source))
+    const stats = await statsOfAll(given)
     const missing = sources.filter((_, index) => stats[index] === null)
     if (missing.length > 0) {
         throw new ManagerError('NOT_FOUND', `There is nothing at ${quoted(missing)}`, missing)
@@ -69,6 +97,7 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     await requireOutside(real, layout)
 
     const files: NewFile[] = []
+    const closed: string[] = []
     for (const source of real) {
         const name = path.basename(source)
         const found = await lstat(source)
@@ -81,6 +110,7 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
             files.push({source, relative: name, seen: {size: found.size, mtimeMs: found.mtimeMs}})
         } else {
             const listing = await listFolder(source)
+            listing.unreadable.forEach(({path: child}) => closed.push(path.join(source, child)))
             listing.unsupported.forEach(child => unsupported.push(path.join(source, child)))
             listing.files.forEach(({name: child, path: relative, size, mtimeMs}) =>
                 files.push({source: path.join(source, child), relative: `${name}/${relative}`, seen: {size, mtimeMs}}))
@@ -90,6 +120,8 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
         throw new ManagerError('UNSUPPORTED_FILE',
             `Links, special files and names that cannot be stored cannot be added: ${quoted(unsupported)}`, unsupported)
     }
+    const unread = await findUnreadable('/', files.map(({source}) => source))
+    requireNone([...closed, ...unread.map(each => each.path)])
     return files
 }
 
@@ -140,10 +172,12 @@ export function withSeen(plan: DraftPlan, seenAt: ReadonlyMap<string, Seen>): Pl
     }
 }
 
-/** Refuses if a source is not as it was planned. */
+/** Refuses if a source is not as it was planned, or cannot be read any more. */
 export async function requireUnchanged(ingests: readonly Ingest[]): Promise<void> {
-    const same = await mapLimited(ingests, FILES_AT_ONCE, async ({source, seen}) => {
-        const found = await statsIfAny(lstat, source)
+    const stats = await statsOfAll(ingests.map(({source}) => source))
+    requireNone((await findUnreadable('/', ingests.map(({source}) => source))).map(each => each.path))
+    const same = ingests.map(({seen}, index) => {
+        const found = stats[index]
         // A plan can come from outside as JSON, without what the type promises.
         return seen !== undefined && found !== null && found.isFile()
             && found.size === seen.size && found.mtimeMs === seen.mtimeMs

@@ -36,7 +36,7 @@ test('puts back a missing file', async () => {
     expect(lab.contents()).toEqual({'Drums/k.wav': 'one', 'b.wav': 'two'})
     expect(fs.statSync(at('Drums/k.wav')).mode & 0o777).toBe(0o644)
     expect(result).toMatchObject({written: 1, removed: 0, kept: [], state: {applied: HEAD_2}})
-    expect(await scanFolder(lab.folder, result.state)).toEqual({missing: [], edited: [], unknown: [], unsupported: []})
+    expect(await scanFolder(lab.folder, result.state)).toEqual({missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []})
     expect(fs.readdirSync(lab.staging)).toEqual([])
 })
 

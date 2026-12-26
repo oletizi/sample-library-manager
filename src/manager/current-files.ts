@@ -1,4 +1,4 @@
-import {DiskFile, hashDiskFiles, listFolder, locate, looksUnchanged, OnUnreadable, tolerantHash} from "@/manager/folder-scanner"
+import {DiskFile, hashDiskFiles, listFolder, locate, looksUnchanged} from "@/manager/folder-scanner"
 import {asFound, FolderEntry, FolderState} from "@/manager/folder-state"
 import {ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
@@ -8,11 +8,10 @@ import {ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
  * Only the file that counts as the sample's own is looked at. A second one is still something to be told of.
  *
  * Returns the state itself if there is no such file. Writes nothing. Reads only files that are not as the state has
- * them, and whose size is right. One that cannot be read is not taken for the current version, and stops nothing here:
- * whoever needs its content finds that out.
+ * them, and whose size is right. One that cannot be read is not taken for the current version, and stops nothing.
  */
-export async function withCurrentFiles(folder: string, state: FolderState, records: ReadonlyMap<SampleId, SampleRecord>,
-    onUnreadable?: OnUnreadable): Promise<FolderState> {
+export async function withCurrentFiles(folder: string, state: FolderState, records: ReadonlyMap<SampleId, SampleRecord>):
+    Promise<FolderState> {
     const currentOf = ({id}: FolderEntry): SampleRecord | undefined => {
         const record = records.get(id)
         return record?.deleted === false ? record : undefined
@@ -25,7 +24,7 @@ export async function withCurrentFiles(folder: string, state: FolderState, recor
     if (![...state.entries.values()].some(isOther)) {
         return state
     }
-    const located = locate((await listFolder(folder, onUnreadable)).files, state.entries.keys())
+    const located = locate((await listFolder(folder)).files, state.entries.keys())
     const own = new Map<SampleId, LibraryPath>()
     for (const [name, entry] of state.entries) {
         if (located.has(name) && (!own.has(entry.id) || currentOf(entry)?.path === name)) {
@@ -40,8 +39,7 @@ export async function withCurrentFiles(folder: string, state: FolderState, recor
             likely.push({name, file, id: entry.id, hash: record.content.hash})
         }
     }
-    const hashes = await hashDiskFiles(folder, likely.map(({file}) => file),
-        tolerantHash(folder, onUnreadable ?? (() => undefined)))
+    const hashes = await hashDiskFiles(folder, likely.map(({file}) => file))
     const found = likely.filter(({hash}, index) => hashes[index] === hash)
     if (found.length === 0) {
         return state

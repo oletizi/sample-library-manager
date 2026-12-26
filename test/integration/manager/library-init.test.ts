@@ -43,7 +43,7 @@ test('records every file and leaves the folder as it was', async () => {
     Object.values(files).forEach(content => expect(lab.isStored(content)).toBe(true))
     expect(await library.status()).toMatchObject({
         samples: 6, bytes: 4 + 4 + 6 + 2 + 7, pending: false,
-        scan: {missing: [], edited: [], unknown: [], unsupported: []},
+        scan: {missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []},
     })
     expect((await library.log()).map(({kind}) => kind)).toEqual(['init', 'init'])
     expect(lab.traces()).toEqual(['Samples.library-data'])

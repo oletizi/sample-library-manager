@@ -1,8 +1,10 @@
 /** What the words on the command line mean. Reading them uses no library. */
+import {Stats} from "node:fs"
 import {realpath, stat} from "node:fs/promises"
 import path from "node:path"
 import yargs, {Options} from "yargs"
 import {ManagerError} from "@/manager/errors"
+import {isDenied} from "@/manager/files"
 import {statsIfAny} from "@/manager/layout"
 import {Change, ChangeId, LibraryPath} from "@/manager/types"
 
@@ -251,8 +253,20 @@ export function matchChange(start: string, changes: readonly Change[]): ChangeId
         found.map(({id}) => id))
 }
 
+/** Null also for what is in a folder that is closed: what a word means can be told without it. */
+export async function statsIfAllowed(file: string): Promise<Stats | null> {
+    try {
+        return await statsIfAny(stat, file)
+    } catch (e) {
+        if (isDenied(e)) {
+            return null
+        }
+        throw e
+    }
+}
+
 async function identityOf(file: string): Promise<string | null> {
-    const found = await statsIfAny(stat, file)
+    const found = await statsIfAllowed(file)
     return found ? `${found.dev}:${found.ino}` : null
 }
 
@@ -274,7 +288,7 @@ async function namesBelow(folder: string, file: string): Promise<string[] | null
 
 /** The real name of the part of a path that exists, followed by the rest. */
 async function realName(file: string): Promise<string> {
-    if (await statsIfAny(stat, file)) {
+    if (await statsIfAllowed(file)) {
         return realpath(file)
     }
     const above = path.dirname(file)

@@ -101,6 +101,10 @@ to type if one is something else, and `record` asks before it takes one for an e
 A file that is locked, or in a read-only folder, stays where it is when the library would move or delete it. The
 rest of the change is carried out, `status` lists the file as not up to date, and the next change tries it again.
 
+A file or folder that cannot be read is left exactly as it is, since nobody can tell whether it holds an edit. `status`
+lists it, and everything else goes on. Until it can be read again, or a file is moved out of the library folder, its
+samples cannot be deleted or get other audio, and nothing is put into such a folder.
+
 A file or folder name can have up to 255 plain letters, fewer with accents or in other scripts. A file whose name is
 longer is left alone and listed by `status`. Each system also limits how long a whole path may be, counted from the top of
 the disk. A sample whose path is too long for one machine's disk stays in the library: `status` lists it there, its old file
@@ -146,7 +150,7 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, or has too long a path for this disk), or are missing; or something failed before the folder was up to date, which the next change finishes |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it |
 
 ## For programs
 

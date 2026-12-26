@@ -1,11 +1,10 @@
 import {lstat, unlink} from "node:fs/promises"
-import {hashFile} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
-import {isDenied} from "@/manager/files"
 import {FolderEntry} from "@/manager/folder-state"
 import {FolderWriter} from "@/manager/folder-writer"
 import {addedFile, addsIn, Aside, asideFile, filesIn} from "@/manager/projection-manifest"
 import {ContentHash, LibraryPath, SampleId} from "@/manager/types"
+import {hashIfReadable} from "@/manager/unreadable"
 
 /** Called after every single file operation of its phase; tests throw from it. */
 export type StepListener = (step: 'staged' | 'moved' | 'removed' | 'placed') => void
@@ -69,18 +68,6 @@ export async function describeFolder(
     return {entries, beside, released}
 }
 
-/** The hash of a file, or null if it may not be read. */
-export async function hashIfAllowed(file: string): Promise<ContentHash | null> {
-    try {
-        return (await hashFile(file)).hash
-    } catch (e) {
-        if (isDenied(e)) {
-            return null
-        }
-        throw e
-    }
-}
-
 /**
  * Returns a file from aside to its old name. If that is taken or closed, the file is removed if it is unedited
  * and stored, or else placed beside. What will happen is noted first.
@@ -92,7 +79,7 @@ export async function giveBack(
     if (await writer.place(from, name)) {
         return 'placed'
     }
-    const hash = await hashIfAllowed(from)
+    const hash = await hashIfReadable(from)
     if (hash !== null && hash === line.hash && await isStored(hash)) {
         await aside.note({index, goes: 'nowhere'})
         await unlink(from)

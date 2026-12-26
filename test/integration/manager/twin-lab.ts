@@ -70,7 +70,7 @@ export function copyName(name: string, content: string): string {
     return conflictName(name, hashOf(content).slice(0, 8))
 }
 
-export const CLEAN = {missing: [], edited: [], unknown: [], unsupported: []}
+export const CLEAN = {missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []}
 
 /** Each folder holds what its library lists, which is this, and nothing is left to do. */
 export async function expectBoth(labs: readonly LibraryLab[], files: Contents): Promise<void> {

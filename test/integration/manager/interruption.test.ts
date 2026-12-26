@@ -154,7 +154,7 @@ describe.each(Object.keys(CASES))('%s', name => {
         const status = await again.status()
         expect(status.pending).toBe(false)
         if (!isForgotten) {
-            expect(status.scan).toEqual({missing: [], edited: [], unknown: [], unsupported: []})
+            expect(status.scan).toEqual({missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []})
             expect(finished?.kept ?? []).toEqual([])
         }
         expect(await again.finishPending()).toBeNull()

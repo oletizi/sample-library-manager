@@ -5,7 +5,6 @@ import {BlobStore} from "@/manager/blob-store"
 import {withCurrentFiles} from "@/manager/current-files"
 import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
-import {OnUnreadable} from "@/manager/folder-scanner"
 import {FolderState, loadState, saveState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
@@ -52,7 +51,7 @@ export interface PendingChanges {
     /** Brings the folder up to date with the head, which has just moved there from what the state applies. */
     followHead(head: ChangeId, records: Records, state: FolderState, recorded: RecordedFiles): Promise<Projection>
     /** What the tool last wrote to the folder, for reading only: a lost note is rebuilt but not saved. */
-    peekState(head: ChangeId, records: Records, onUnreadable?: OnUnreadable): Promise<FolderState>
+    peekState(head: ChangeId, records: Records): Promise<FolderState>
 }
 
 export interface PendingDeps {
@@ -179,11 +178,11 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         return next
     }
 
-    async function peekState(head: ChangeId, records: Records, onUnreadable?: OnUnreadable): Promise<FolderState> {
-        return withCurrentFiles(folder, await peekWritten(head, records, onUnreadable), records, onUnreadable)
+    async function peekState(head: ChangeId, records: Records): Promise<FolderState> {
+        return withCurrentFiles(folder, await peekWritten(head, records), records)
     }
 
-    async function peekWritten(head: ChangeId, records: Records, onUnreadable?: OnUnreadable): Promise<FolderState> {
+    async function peekWritten(head: ChangeId, records: Records): Promise<FolderState> {
         const {state} = await readState(layout.state)
         const history = new Set((await journal.changes()).map(({id}) => id))
         const isLate = isBehind(state, history)
@@ -193,7 +192,7 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         // The same hints that settling will have, so that both come to the same.
         const {known, pending} = await peekRemains(layout.aside, head, history)
         const hints = isLate ? {} : {pending, from: await notedHead(head, history)}
-        return rebuildState(folder, journal, records, {known, onUnreadable, ...hints})
+        return rebuildState(folder, journal, records, {known, ...hints})
     }
 
     return {settle, noteCurrent, followHead, peekState}

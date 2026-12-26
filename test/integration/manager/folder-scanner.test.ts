@@ -14,7 +14,7 @@ beforeEach(() => {
 
 afterEach(() => lab.remove())
 
-const NOTHING = {missing: [], edited: [], unknown: [], unsupported: []}
+const NOTHING = {missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []}
 
 function given(files: Record<LibraryPath, string>): Promise<FolderState> {
     return lab.given(Object.entries(files).map(([name, content], index) => record(index, name, content)), files)

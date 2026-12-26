@@ -110,7 +110,11 @@ export function choicesFor(conflict: Conflict, around: Surroundings): readonly C
         const sample = command === 'rm' ? around.samples.find(record => pathKey(record.path) === pathKey(path)) : undefined
         return sample === undefined ? [] : unrecorded.editsOf(sample.id)
     }
-    const choices = allChoices(conflict, around)
+    /** Whether it would delete a sample whose file may have an edit that nobody can see, which is refused. */
+    const isRefused = ({command, path}: Step): boolean => command === 'rm' && around.scan.unjudged.some(({base}) =>
+        around.samples.some(record => record.id === base.id && pathKey(record.path) === pathKey(path)))
+    // Status tells of those files in a group of their own.
+    const choices = allChoices(conflict, around).filter(({steps}) => !steps.some(isRefused))
     const edited = new Set(choices.flatMap(({steps}) => steps.flatMap(editsIn)))
     return [
         ...choices.filter(({steps}) => steps.every(step => editsIn(step).length === 0)),

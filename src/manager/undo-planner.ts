@@ -4,7 +4,7 @@ import {Occupancy} from "@/manager/occupancy"
 import {toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
 import {Change, ChangeId, LibraryPath, RecordDelta, SampleDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
-import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
+import {requireNoEdits, requireReadable, UnrecordedFiles} from "@/manager/unrecorded"
 
 /** A sample with one change reversed, as far as it can be. */
 interface Reversal {
@@ -158,12 +158,15 @@ function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: Plan
 
     requireNoEdits(input.scan, new Set([...reversals.values()]
         .filter(({current, wanted}) => !current.deleted && wanted.deleted).map(({current}) => current.id)))
-    const stopped = blocked(input.records, reversals, new UnrecordedFiles(input.scan))
+    requireReadable(input.scan, new Set([...reversals.values()]
+        .filter(({current, wanted}) => !current.deleted && !sameContent(current, wanted)).map(({current}) => current.id)))
+    const unrecorded = new UnrecordedFiles(input.scan)
+    const stopped = blocked(input.records, reversals, unrecorded)
     const changes: SampleDelta[] = []
     const skipped: Skip[] = []
     for (const [id, {current, wanted, changedSince}] of reversals) {
         if (stopped.has(id)) {
-            skipped.push({path: current.path, reason: 'path-taken'})
+            skipped.push({path: current.path, reason: unrecorded.hiddenBy(wanted.path) ? 'unreadable' : 'path-taken'})
             continue
         }
         if (changedSince) {

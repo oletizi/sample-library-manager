@@ -1,10 +1,10 @@
 /** The commands of `sample-library`. What they do to a library is all the manager's doing. */
-import {lstat, readFile, stat} from "node:fs/promises"
+import {lstat, readFile} from "node:fs/promises"
 import {hostname} from "node:os"
 import path from "node:path"
 import {
     Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
-    requireChangeForm, typedFrom, UsageError, wantsJson,
+    requireChangeForm, statsIfAllowed, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
@@ -71,7 +71,7 @@ async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
 }
 
 async function isSameFolder(one: string, other: string): Promise<boolean> {
-    const [a, b] = [await statsIfAny(stat, one), await statsIfAny(stat, other)]
+    const [a, b] = [await statsIfAllowed(one), await statsIfAllowed(other)]
     return one === other || (a !== null && b !== null && a.dev === b.dev && a.ino === b.ino)
 }
 
@@ -190,7 +190,7 @@ async function requireNewPath({args}: Context, library: SampleLibrary, from: Lib
     if (!isIntoNew && to !== '' && isUnder(to, from)) {
         return
     }
-    const isFolder = isIntoNew || to === '' || (await statsIfAny(stat, path.join(library.folder, to)))?.isDirectory()
+    const isFolder = isIntoNew || to === '' || (await statsIfAllowed(path.join(library.folder, to)))?.isDirectory()
         || (await library.list(to)).some(record => isUnder(record.path, to) && pathKey(record.path) !== pathKey(to))
     if (isFolder) {
         // The name of a sample with a slash after it can only mean that name.
@@ -283,7 +283,7 @@ async function surroundings(library: SampleLibrary, conflicts: readonly Conflict
     }
     const folders = new Set<LibraryPath>()
     for (const place of conflicts.flatMap(conflict => conflict.kind === 'moved-twice' ? conflict.others : [])) {
-        if ((await statsIfAny(stat, path.join(library.folder, place)))?.isDirectory()) {
+        if ((await statsIfAllowed(path.join(library.folder, place)))?.isDirectory()) {
             folders.add(place)
         }
     }

@@ -22,7 +22,7 @@ export interface LibraryStatus {
     readonly pending: boolean
     /**
      * Live samples whose current content the tool has not put at their path: another file or an edit of an
-     * older version is in the way, the content is missing, or the system does not allow it. Also files of
+     * older version is in the way, its file cannot be read, the content is missing, or the system does not allow it. Also files of
      * deleted samples that could not be removed. A file the owner removed is in `scan` instead.
      */
     readonly waiting: readonly LibraryPath[]
@@ -47,8 +47,8 @@ function isLive(records: ReadonlyMap<SampleId, SampleRecord>, id: SampleId): boo
 export type Unfollowed = Pick<LibraryStatus, 'waiting' | 'tooLong' | 'lastCopies'>
 
 /**
- * What `waiting`, `tooLong` and `lastCopies` say, for `status` and `check`. `changed` are the files that are gone or no
- * longer as the tool wrote them.
+ * What `waiting`, `tooLong` and `lastCopies` say, for `status` and `check`. `changed` are the files that are gone, or not
+ * as the tool wrote them as far as can be told.
  */
 export async function findWaiting(folder: string, records: ReadonlyMap<SampleId, SampleRecord>, {entries}: FolderState,
     changed: ReadonlySet<LibraryPath>, isStored: (content: Content) => Promise<boolean>): Promise<Unfollowed> {
@@ -103,7 +103,7 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
                 return entry !== undefined && isLive(records, entry.id)
             })
             const scan = {...found, missing}
-            const changed = new Set([...found.missing, ...found.edited.map(edit => edit.path)])
+            const changed = new Set([...found.missing, ...[...found.edited, ...found.unjudged].map(file => file.path)])
             const waiting = await findWaiting(folder, records, state, changed, store.holds)
             if (!await hasChanged()) {
                 const live = [...records.values()].filter(record => !record.deleted)

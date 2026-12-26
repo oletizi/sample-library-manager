@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto"
-import {link, lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
+import {access, constants, link, lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
 import {canHold, isTooLong} from "@/manager/disk-names"
 import {ManagerError} from "@/manager/errors"
@@ -96,7 +96,7 @@ export function createFolderWriter(folder: string): FolderWriter {
         real.add('.')
     }
 
-    /** Whether the name is a folder reached without any link. */
+    /** Whether the name is a folder reached without any link. Throws if it, or one above it, may not be read. */
     async function isRealFolder(name: string, create: boolean): Promise<boolean> {
         for (const dir of [...foldersAbove(path.join(name, 'x'))].reverse()) {
             if (real.has(dir)) {
@@ -116,6 +116,8 @@ export function createFolderWriter(folder: string): FolderWriter {
                 await mkdir(path.join(folder, dir))
                 changed.add(path.dirname(dir))
             }
+            // Nobody could tell afterwards what is in it, and it could not be flushed either.
+            await access(path.join(folder, dir), constants.R_OK | constants.X_OK)
             real.add(dir)
         }
         return true

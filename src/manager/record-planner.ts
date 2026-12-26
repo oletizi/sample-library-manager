@@ -4,6 +4,7 @@ import {Occupancy} from "@/manager/occupancy"
 import {cutToBytes, NAME_BYTES, nameBytes, pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
 import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {cannotRead, hiddenBy} from "@/manager/unreadable"
 import {UnrecordedFiles} from "@/manager/unrecorded"
 
 type Edit = FolderScan['edited'][number]
@@ -27,6 +28,15 @@ function refuseUnsupported(names: readonly string[], input: PlanInput): void {
     }
 }
 
+/** Refuses a name that cannot be read, or is in a folder that cannot. */
+function refuseUnreadable(names: readonly LibraryPath[], {scan: {unreadable}}: PlanInput): void {
+    const find = hiddenBy(unreadable)
+    const found = new Set(names.flatMap(name => find(name) ?? []))
+    if (found.size > 0) {
+        throw cannotRead([...found])
+    }
+}
+
 /**
  * Refuses a name that matches nothing in the folder or the library. Returns a test for whether a file is
  * named, or lies in a named folder; without names, all are.
@@ -41,9 +51,10 @@ function matcher(paths: readonly LibraryPath[] | undefined, input: PlanInput): (
         const parts = pathKey(p).split('/')
         return parts.map((_, i) => parts.slice(0, i + 1).join('/')).filter(key => named.has(key))
     }
-    const {edited, unknown, missing, unsupported} = input.scan
+    const {edited, unknown, missing, unsupported, unreadable, unjudged} = input.scan
     const live = [...input.records.values()].filter(r => !r.deleted).map(r => r.path)
-    for (const list of [edited.map(e => e.path), unknown, missing, unsupported, live]) {
+    const hidden = [...unreadable, ...unjudged].map(each => each.path)
+    for (const list of [edited.map(e => e.path), hidden, unknown, missing, unsupported, live]) {
         list.forEach(p => namesOf(p).forEach(key => unmatched.delete(key)))
     }
     if (unmatched.size > 0) {
@@ -76,6 +87,7 @@ function waiting(input: PlanInput, settling: ReadonlySet<LibraryPath>): (edit: E
 
 function select(op: OperationOf<'record'>, input: PlanInput, settling: ReadonlySet<LibraryPath>): Selected {
     refuseUnsupported(op.paths ?? [], input)
+    refuseUnreadable(op.paths ?? [], input)
     const isSelected = matcher(op.paths, input)
     const exactly = new Set((op.paths ?? []).map(pathKey))
     const skipped: Skip[] = []
@@ -98,6 +110,8 @@ function select(op: OperationOf<'record'>, input: PlanInput, settling: ReadonlyS
             unknown.push(file)
         }
     }
+    input.scan.unreadable.filter(each => isSelected(each.path))
+        .forEach(({path}) => skipped.push({path, reason: 'unreadable'}))
     return {edited, unknown, skipped, isNamed: file => exactly.has(pathKey(file))}
 }
 
@@ -201,7 +215,7 @@ class Recording {
         if (this.library.isFree(file)) {
             this.create(file, file)
         } else {
-            this.taken(file)
+            this.taken(file, file)
         }
     }
 
@@ -217,7 +231,7 @@ class Recording {
         }
         const name = this.copies.find(live?.path ?? file, file)
         if (name === null) {
-            this.taken(file)
+            this.taken(file, live?.path ?? file)
         } else {
             this.note(edit)
             this.create(file, name)
@@ -230,11 +244,12 @@ class Recording {
         }
     }
 
-    private taken(file: LibraryPath): void {
+    /** There is no room for the file at `wanted`, or beside it. */
+    private taken(file: LibraryPath, wanted: LibraryPath): void {
         if (this.selected.isNamed(file)) {
             this.refused.push(file)
         } else {
-            this.selected.skipped.push({path: file, reason: 'path-taken'})
+            this.selected.skipped.push({path: file, reason: this.disk.hiddenBy(wanted) ? 'unreadable' : 'path-taken'})
         }
     }
 

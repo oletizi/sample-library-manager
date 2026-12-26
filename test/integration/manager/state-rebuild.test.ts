@@ -20,7 +20,7 @@ beforeEach(() => {
 afterEach(() => lab.cleanUp())
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
-const CLEAN = {missing: [], edited: [], unknown: [], unsupported: []}
+const CLEAN = {missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []}
 
 const record = (library: SampleLibrary): Promise<unknown> => carryOut(library, {kind: 'record'})
 

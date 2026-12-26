@@ -92,9 +92,10 @@ describe('an edited file that cannot be read, though it has the size of the new 
     notRoot('does not keep a merge from being recorded, and is kept', async () => {
         lock()
         await edit(theirs, 'Bass/sub.wav', 'a lower sub')
-        await expect(pull(ours, theirs)).rejects.toMatchObject({code: 'RECORDED_NOT_APPLIED'})
+        expect(await pull(ours, theirs)).toMatchObject({merged: 'forwarded', kept: [KICK]})
+        expect(await library.status()).toMatchObject({pending: false, waiting: [KICK], scan: {edited: [], unreadable: [{path: KICK}]}})
         unlock()
-        expect(await library.finishPending()).toMatchObject({kept: [KICK]})
+        expect((await library.status()).scan).toMatchObject({edited: [{path: KICK}], unreadable: []})
         expect(ours.snapshot()).toEqual({...FILES, [KICK]: 'own', 'Bass/sub.wav': 'a lower sub'})
     })
 
