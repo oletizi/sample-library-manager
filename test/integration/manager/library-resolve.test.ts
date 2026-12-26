@@ -128,7 +128,11 @@ describe('resolve', () => {
         const plan = await library.plan(resolve(KICK))
         const {head} = await library.status()
         const told: Conflict = {kind: 'same-sample', path: KICK}
-        await expect(library.apply({...plan, meta: {...plan.meta, settled: [told]}})).rejects.toMatchObject({code: 'STALE_PLAN'})
+        for (const wrong of [
+            {...plan, meta: {...plan.meta, settled: [told]}}, {...plan, settles: [told]}, {...plan, settles: []},
+        ]) {
+            await expect(library.apply(wrong)).rejects.toMatchObject({code: 'STALE_PLAN'})
+        }
         expect(await library.status()).toMatchObject({head, conflicts: [TWICE], pending: false})
     })
 

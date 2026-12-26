@@ -51,7 +51,7 @@ export const COMMANDS: readonly Command[] = [
     command('mv <from> <to>', 'Move or rename; <to> is the whole new path', 2, 2),
     command('rm <path>', 'Delete a sample or a folder', 1, 1),
     command('record [paths..]', 'Record files edited or created in the library folder', 0, Infinity),
-    command('status', 'Show what is not recorded, and anything wrong', 0, 0),
+    command('status', 'Show what is not recorded, conflicts between machines, and anything wrong', 0, 0),
     command('ls [path]', 'List samples', 0, 1),
     command('find <text>', 'List samples whose path contains the text', 1, 1),
     command('log [path]', 'Show the history, newest first', 0, 1, 'since', 'until', 'limit', 'machine'),

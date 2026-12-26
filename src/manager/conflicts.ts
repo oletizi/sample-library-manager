@@ -113,11 +113,12 @@ function findConflicts(shown: Shown): readonly Found[] {
             tell({kind: 'edited-twice', path, copies: [...contents].map(hash => placeOfContent(id, hash)).sort(compare)})
         }
         // The place that it was to have, if it is not there, is told of as a name that is taken.
-        const others = new Set(writes.path.map(({value}) => value))
-        others.delete(wanted)
-        others.delete(record.path)
-        if (others.size > 0) {
-            tell({kind: 'moved-twice', path, others: [...others].sort(compare)})
+        // A sample that is shown as another one is at the place of that one, however it is spelled.
+        const isHere = (place: LibraryPath): boolean => place === wanted || place === record.path
+            || (sameAs !== undefined && pathKey(place) === pathKey(path))
+        const others = [...new Set(writes.path.map(({value}) => value))].filter(place => !isHere(place))
+        if (others.length > 0) {
+            tell({kind: 'moved-twice', path, others: others.sort(compare)})
         }
         if (isRenamed(sample)) {
             const holder = holders.get(pathKey(wanted))

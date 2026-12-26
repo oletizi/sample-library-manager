@@ -7,7 +7,7 @@ import {LibraryStatus} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
-import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
+import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
 
 const PREVIEWED = 20
 
@@ -131,8 +131,9 @@ const WAITING = 'Not up to date in the folder. Another file is in the way (recor
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
-/** `typed` gives a path as it is to be typed after a command. */
-export function statusLines(folder: string, status: LibraryStatus, typed: (file: LibraryPath) => string): string[] {
+/** `live` are the live samples, and `typed` gives a path as it is to be typed after a command. */
+export function statusLines(folder: string, status: LibraryStatus, live: readonly SampleRecord[],
+    typed: (file: LibraryPath) => string): string[] {
     const {samples, bytes, pending, waiting, lastCopies, conflicts, scan: {edited, unknown, missing, unsupported}} = status
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
@@ -155,7 +156,7 @@ export function statusLines(folder: string, status: LibraryStatus, typed: (file:
         ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo, redo '
         + 'or resolve finishes it.'] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
-        ...conflictGroups(conflicts, typed),
+        ...conflictGroups(conflicts, {samples: live, scan: status.scan}, typed),
     ]
 }
 

@@ -1,4 +1,5 @@
 /** How conflicts between machines are put into words. */
+import {Choice, choicesFor, Step, Surroundings} from "@/cli/conflict-choices"
 import {plain} from "@/cli/plain"
 import {Conflict, LibraryPath} from "@/manager/types"
 
@@ -34,26 +35,13 @@ export function conflictLines(conflicts: readonly Conflict[]): string[] {
     return conflicts.map(conflictLine)
 }
 
-/** What the owner can type about a conflict, each with what it is for. */
-function choices(conflict: Conflict, typed: (file: LibraryPath) => string): string[] {
-    const at = typed(conflict.path)
-    const resolve = `sample-library resolve ${at}`
-    switch (conflict.kind) {
-        case 'edited-twice':
-            return [`to keep every version: ${resolve}`, ...conflict.copies.map(typed).flatMap(copy => [
-                `to delete the other version: sample-library rm ${copy}`,
-                `to use the other version instead: sample-library rm ${at}`, `  and then: sample-library mv ${copy} ${at}`,
-            ])]
-        case 'moved-twice':
-            return [`to leave it here: ${resolve}`,
-                ...conflict.others.map(other => `to move it to the other place: sample-library mv ${at} ${typed(other)}`)]
-        case 'name-taken':
-            return [`to keep this name: ${resolve}`, `to give it another: sample-library mv ${at} <new path>`]
-        case 'same-sample':
-            return [`to take this off the list: ${resolve}`]
-        case 'edited-and-deleted':
-            return [`to keep it: ${resolve}`, `to delete it: sample-library rm ${at}`]
-    }
+function commandOf(step: Step, typed: (file: LibraryPath) => string): string {
+    const to = step.command !== 'mv' ? '' : step.to === null ? ' <new path>' : ` ${typed(step.to)}`
+    return `sample-library ${step.command} ${typed(step.path)}${to}`
+}
+
+function choiceLines({label, steps}: Choice, typed: (file: LibraryPath) => string): string[] {
+    return steps.map((step, n) => `${n === 0 ? label : '  and then'}: ${commandOf(step, typed)}`)
 }
 
 const TITLES: Record<Conflict['kind'], string> = {
@@ -66,19 +54,31 @@ const TITLES: Record<Conflict['kind'], string> = {
 
 const KINDS: readonly Conflict['kind'][] = ['edited-twice', 'moved-twice', 'name-taken', 'same-sample', 'edited-and-deleted']
 
+/** What to type about the first conflict for which that can be printed. */
+function exampleLines(found: readonly Conflict[], choicesOf: (conflict: Conflict) => readonly Choice[],
+    typed: (file: LibraryPath) => string): string[] {
+    // One at a time, as working out the choices goes through the whole library.
+    for (const conflict of found) {
+        const lines = choicesOf(conflict).flatMap(choice => choiceLines(choice, typed))
+        // A name with control characters is not printed as it is, so a command with it would name something else.
+        if (lines.every(line => plain(line) === line)) {
+            return [`    For ${conflict.path}, type`, ...lines.map(line => `      ${line}`)]
+        }
+    }
+    return []
+}
+
 /** One group for each kind there is, with every conflict of it, and what to type about the first. */
-export function conflictGroups(conflicts: readonly Conflict[], typed: (file: LibraryPath) => string): string[] {
+export function conflictGroups(conflicts: readonly Conflict[], around: Surroundings,
+    typed: (file: LibraryPath) => string): string[] {
     if (conflicts.length === 0) {
         return []
     }
     const groups = KINDS.flatMap(kind => {
         const found = conflicts.filter(conflict => conflict.kind === kind)
-        // A name with control characters is not printed as it is, so a command with it would name something else.
-        const example = found.map(conflict => ({path: conflict.path, lines: choices(conflict, typed)}))
-            .find(({lines}) => lines.every(line => plain(line) === line))
         return found.length === 0 ? [] : [
             `${TITLES[kind]} (${found.length}):`, ...conflictLines(found).map(line => `  ${line}`),
-            ...example === undefined ? [] : [`    For ${example.path}, type`, ...example.lines.map(line => `      ${line}`)],
+            ...exampleLines(found, conflict => choicesFor(conflict, conflicts, around), typed),
         ]
     })
     return [

@@ -245,12 +245,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     }
 
     /** What to record for a plan. A resolve that would not end just what its plan tells is refused, as it is final. */
-    function settledFor({operation, meta}: Plan, before: Shown, changed: readonly SampleRecord[]): ShownDelta {
+    function settledFor({operation, meta, settles: planned}: Plan, before: Shown, changed: readonly SampleRecord[]): ShownDelta {
         if (operation.kind !== 'resolve') {
             return settleChange(before, changed)
         }
         const {changed: settled, settles} = resolveUnder(before, operation.path)
-        if (!isDeepStrictEqual(settles, meta.settled)) {
+        if (![planned, meta.settled].every(told => isDeepStrictEqual(told, settles))) {
             throw new ManagerError('STALE_PLAN', 'The plan does not tell which conflicts it would settle; plan again')
         }
         return settled
@@ -263,9 +263,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             throw new ManagerError('STALE_PLAN',
                 'The library has changed since the plan was made; plan again', [plan.expectedHead])
         }
-        const {deltas, ingests, skipped, settles, meta} = plan
+        const {operation, deltas, ingests, skipped, meta} = plan
         const earlier = finished ?? NOTHING_LEFT
-        if (deltas.length + ingests.length + settles.length === 0) {
+        if (operation.kind !== 'resolve' && deltas.length + ingests.length === 0) {
             return {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
         }
         const records = await journal.records(head)
