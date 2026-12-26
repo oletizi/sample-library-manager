@@ -33,6 +33,15 @@ export function parseMeta(id: ChangeId, message: string): ChangeMeta {
     return value
 }
 
+/** The time of a change, from the seconds that git tells. */
+export function dateOf(id: ChangeId, seconds: string): Date {
+    const date = new Date(/^\d+$/.test(seconds) ? Number(seconds) * 1000 : NaN)
+    if (Number.isNaN(date.getTime())) {
+        throw new ManagerError('BAD_RECORD', `Bad metadata in change ${id}: ${JSON.stringify(seconds)} is no date`, [id])
+    }
+    return date
+}
+
 export function commitMessage(meta: ChangeMeta): string {
     const {version, kind, machine, summary, target, path: folder} = meta
     // Absent optional fields are left out of the JSON.

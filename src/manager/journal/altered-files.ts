@@ -13,17 +13,29 @@ export interface AlteredFile {
 export interface LoggedChange {
     readonly id: ChangeId
     readonly parents: readonly ChangeId[]
+    /** When it was made, as git tells it. */
+    readonly seconds: string
     readonly message: string
     /** By name. A merge is compared with its first parent. */
     readonly files: ReadonlyMap<string, AlteredFile>
+    /** With '-t', the folders that it added or altered something in. Git lists an empty one only here. */
+    readonly folders: readonly string[]
 }
 
 const ALTERED = /^\n?:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*$/
 const NO_FILE = '000000'
+const FOLDER = '040000'
+
+/** Changes, each with those it was made from. */
+export type Parents = ReadonlyMap<ChangeId, readonly ChangeId[]>
 
 /** Every change that these lead to. Only a walk of the whole history is sure to be right: see changesSince. */
-export async function historyOf(git: Git, ...heads: readonly string[]): Promise<ReadonlySet<ChangeId>> {
-    return new Set((await git.text(['rev-list', ...heads])).split('\n').filter(line => line !== ''))
+export async function historyOf(git: Git, ...heads: readonly string[]): Promise<Parents> {
+    const lines = (await git.text(['rev-list', '--parents', ...heads])).split('\n').filter(line => line !== '')
+    return new Map(lines.map(line => {
+        const [id, ...parents] = line.split(' ')
+        return [id, parents]
+    }))
 }
 
 /**
@@ -32,36 +44,41 @@ export async function historyOf(git: Git, ...heads: readonly string[]): Promise<
  * out sides of merges.
  */
 export async function changesSince(git: Git, known: readonly string[], head: ChangeId,
-                                   options: readonly '--no-merges'[] = []): Promise<readonly LoggedChange[]> {
+                                   options: readonly ('--no-merges' | '-t')[] = []): Promise<readonly LoggedChange[]> {
     // Where clocks were wrong, git stops too early when it looks for what to leave out, and lists changes that
     // `known` does lead to. Taken for new, those would make a merge lose writes.
     const old = await historyOf(git, ...known)
     const out = await git.text(['log', '--raw', '--root', '--no-renames', '--no-abbrev', '-z', '--topo-order',
-        '--diff-merges=first-parent', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%P%x00%B',
+        '--diff-merges=first-parent', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%P%x00%ct%x00%B',
         ...options, head, '--not', ...known])
     const parts = out.split('\0')
     const found: LoggedChange[] = []
     let at = 0
     while (at + 1 < parts.length) {
-        const [id, parents, message] = parts.slice(at, at + 3)
+        const [id, parents, seconds, message] = parts.slice(at, at + 4)
         if (!CHANGE_ID.test(id)) {
             throw new ManagerError('BAD_RECORD', `Cannot read what git tells of the history: ${JSON.stringify(id)}`, [id])
         }
-        at += 3
+        at += 4
         const files = new Map<string, AlteredFile>()
+        const folders: string[] = []
         for (let match = ALTERED.exec(parts[at]); match !== null; match = ALTERED.exec(parts[at])) {
             const [, oldMode, mode, oldOid, oid] = match
             const file = parts[at + 1]
-            files.set(file, {
-                before: oldMode === NO_FILE ? null : {file, mode: oldMode, oid: oldOid},
-                after: mode === NO_FILE ? null : {file, mode, oid},
-            })
             at += 2
+            if (mode === FOLDER) {
+                folders.push(file)
+            } else if (oldMode !== FOLDER) {
+                files.set(file, {
+                    before: oldMode === NO_FILE ? null : {file, mode: oldMode, oid: oldOid},
+                    after: mode === NO_FILE ? null : {file, mode, oid},
+                })
+            }
         }
         if (old.has(id)) {
             continue
         }
-        found.push({id, parents: parents === '' ? [] : parents.split(' '), message, files})
+        found.push({id, parents: parents === '' ? [] : parents.split(' '), seconds, message, files, folders})
     }
     return found
 }

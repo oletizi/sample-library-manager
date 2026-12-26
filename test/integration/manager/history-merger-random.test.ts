@@ -1,6 +1,9 @@
 /**
  * Random histories on real journals. What is read from git for a merge is compared with the known history, change by
  * change, and each merged journal with what the whole history says, worked out without any merge.
+ *
+ * Which fields a change wrote comes from the product's writtenFields on both sides of the comparison. So a fault in
+ * that does not show here, but only in the fixed tests of settling, and in those that name the fields themselves.
  */
 import {mergeHistory} from "@/manager/merge/history-merger"
 import {Side} from "@/manager/merge/merge"

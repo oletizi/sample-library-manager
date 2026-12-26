@@ -1,0 +1,273 @@
+/** Journals that can be read, but that no sound program makes: what is received from one could lose audio later. */
+import fs from "node:fs"
+import path from "node:path"
+import {conflictFile, serializeConflict} from "@/manager/conflict-record"
+import {show} from "@/manager/merge/show"
+import {SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {readWrites} from "@/manager/merge/writes"
+import {journalFile, serializeRecord} from "@/manager/record"
+import {ChangeId, Content, SampleId, SampleRecord} from "@/manager/types"
+import {createJournalLab, JournalLab, RawOptions, Station} from "./journal-lab"
+
+const S = 'aaaaaaaa-0000-4000-8000-000000000001'
+const T = 'bbbbbbbb-0000-4000-8000-000000000002'
+const U = 'cccccccc-0000-4000-8000-000000000003'
+
+const content = (digit: string): Content => ({hash: digit.repeat(64), size: 10})
+
+function sample(id: SampleId, name: string, digit = '1'): SampleRecord {
+    return {id, path: name, content: content(digit), deleted: false}
+}
+
+let lab: JournalLab
+let ours: Station
+let theirs: Station
+let a: Station
+let b: Station
+/** The changes that added S and T, and the one of ours that added U. */
+let start: ChangeId
+let mine: ChangeId
+
+beforeAll(async () => {
+    lab = await createJournalLab()
+    const base = await lab.station('base')
+    start = await base.change(sample(S, 's.wav'), sample(T, 't.wav'));
+    [ours, theirs] = [await lab.station('ours', base), await lab.station('theirs', base)]
+    mine = await ours.change(sample(U, 'u.wav'))
+    await theirs.change(sample(T, 'moved.wav'))
+})
+
+beforeEach(async () => {
+    [a, b] = await Promise.all([lab.station('a', ours), lab.station('b', theirs)])
+})
+
+afterAll(() => lab.cleanUp())
+
+async function expectRefused(details: unknown, message = ''): Promise<void> {
+    const before = await a.refs()
+    await expect(a.receive(b)).rejects.toMatchObject(
+        {code: 'BAD_RECORD', details, message: expect.stringContaining(message)})
+    expect(await a.refs()).toBe(before)
+}
+
+/** Commits to b, without any check, whatever turns what it shows into this. */
+async function commitShown(shown: Shown, options?: RawOptions): Promise<ChangeId> {
+    const before = await b.shown()
+    const files: Record<string, string | null> = {}
+    for (const id of new Set([...before.records.keys(), ...shown.records.keys()])) {
+        const [record, entry] = [shown.records.get(id), shown.conflicts.get(id)]
+        files[journalFile(id)] = record === undefined ? null : serializeRecord(record)
+        if (entry !== undefined || before.conflicts.has(id)) {
+            files[conflictFile(id)] = entry === undefined ? null : serializeConflict(entry)
+        }
+    }
+    return b.commitRaw(files, options)
+}
+
+/** The same with other writes of one sample, shown as they are to be. */
+async function commitWrites(id: SampleId, altered: Partial<SampleWrites>, options?: RawOptions): Promise<ChangeId> {
+    const samples = readWrites(await b.shown())
+    const old = samples.get(id)
+    if (old === undefined) {
+        throw new Error(`No sample ${id}`)
+    }
+    return commitShown(show(samples.set(id, {...old, ...altered})), options)
+}
+
+describe('an entry that names a change which did not make the write', () => {
+    let edited: ChangeId
+
+    beforeEach(async () => {
+        edited = await b.change(sample(S, 's.wav', '2'))
+    })
+
+    /** S with the edit that was made, and another version said to be by the given change. */
+    const contents = (change: ChangeId, value = content('3')): readonly Write<Content>[] =>
+        [{value: content('2'), change: edited}, {value, change}]
+
+    it('a merge', async () => {
+        const {head, result} = await b.pull(a)
+        expect(result).toBe('merged')
+        await commitWrites(S, {content: contents(head)})
+        await expectRefused([S], head)
+        // Also where it brought just that value from the other side.
+        await b.git(['update-ref', 'refs/heads/main', head])
+        await commitWrites(U, {content: [{value: content('1'), change: mine}, {value: content('1'), change: head}]})
+        await expectRefused([U], head)
+    })
+
+    it('the first change of all', async () => {
+        const init = (await b.git(['rev-list', '--max-parents=0', 'main']))
+        await commitWrites(S, {content: contents(init)})
+        await expectRefused([S], init)
+    })
+
+    it('a shared change that wrote something else', async () => {
+        // It wrote S, but with another content.
+        await commitWrites(S, {content: contents(start)})
+        await expectRefused([S], start)
+    })
+
+    it('a change that wrote another sample, or another field of this one', async () => {
+        const moved = await b.git(['rev-parse', `${edited}~1`])
+        await commitWrites(S, {content: contents(moved)})
+        await expectRefused([S], moved)
+        await b.git(['update-ref', 'refs/heads/main', edited])
+        const renamed = await b.change(sample(S, 'new.wav', '2'))
+        await commitWrites(S, {content: contents(renamed, content('2'))})
+        await expectRefused([S], renamed)
+    })
+})
+
+describe('a merge that is not made of what its two parents have', () => {
+    beforeEach(async () => {
+        // Git has our change in b's journal, and b has yet to merge it.
+        await b.receive(a)
+    })
+
+    const asMerge = (): RawOptions => ({mergedWith: mine})
+
+    it('lacks a sample that only the first, only the second, or both have', async () => {
+        const head = await b.journal.head()
+        const before = await b.shown()
+        const all = new Map([...before.records, [U, sample(U, 'u.wav')]])
+        for (const lost of [U, S]) {
+            await commitShown({...before, records: new Map([...all].filter(([id]) => id !== lost))}, asMerge())
+            await expectRefused([lost], 'lacks')
+            await b.git(['update-ref', 'refs/heads/main', head])
+        }
+        const added = await b.change(sample('dddddddd-0000-4000-8000-000000000004', 'd.wav'))
+        expect(added).not.toBe(head)
+        await commitShown({...before, records: all}, asMerge())
+        await expectRefused(['dddddddd-0000-4000-8000-000000000004'], 'lacks')
+    })
+
+    it('has a value of its own in some field', async () => {
+        const head = await b.journal.head()
+        const {records, conflicts} = await b.shown()
+        for (const own of [{path: 'own.wav'}, {content: content('9')}, {deleted: true}]) {
+            await commitShown({conflicts, records: new Map([...records, [U, sample(U, 'u.wav')], [S, {...sample(S, 's.wav'), ...own}]])},
+                asMerge())
+            await expectRefused([S], 'neither')
+            await b.git(['update-ref', 'refs/heads/main', head])
+        }
+        // Also of a sample that neither has.
+        await commitShown({conflicts, records: new Map([...records, [U, sample(U, 'u.wav')], ['dddddddd-0000-4000-8000-000000000004',
+            sample('dddddddd-0000-4000-8000-000000000004', 'd.wav')]])}, asMerge())
+        await expectRefused(['dddddddd-0000-4000-8000-000000000004'], 'neither')
+    })
+
+    it('says that a sample of its own is a copy', async () => {
+        const {records} = await b.shown()
+        await commitShown({records: new Map([...records, [U, sample(U, 'u.wav')]]),
+            conflicts: new Map([[U, {id: U, copyOf: S}]])}, asMerge())
+        await expectRefused([U], 'copy')
+    })
+
+    it('is let in if it is sound, also where it drops a copy', async () => {
+        await b.git(['update-ref', '-d', `refs/machines/${a.machine.id}`])
+        const c = await lab.station('c', ours)
+        await b.change(sample(S, 's.wav', '2'))
+        await c.change(sample(S, 's.wav', '3'))
+        await b.pull(c)
+        const {records} = await b.shown()
+        await c.change(sample(S, 's.wav', '4'))
+        await b.pull(c)
+        const after = await b.shown()
+        expect([...records.keys()].filter(id => !after.records.has(id))).toHaveLength(1)
+        expect(await a.pull(b)).toMatchObject({result: 'forwarded'})
+        expect(await a.shown()).toEqual(after)
+    })
+})
+
+describe('a folder where the format has none', () => {
+    /** The tree with an empty folder put in, which git's own commands leave out. */
+    async function treeWith(tree: string | null, [name, ...rest]: readonly string[]): Promise<string> {
+        const entries = tree === null ? [] : (await b.git(['ls-tree', tree])).split('\n').filter(line => line !== '')
+        const others = entries.filter(line => !line.endsWith(`\t${name}`))
+        const old = entries.find(line => line.endsWith(`\t${name}`))?.split(/\s/)
+        const inner = rest.length === 0 ? await b.git(['mktree'], '')
+            : await treeWith(old?.[1] === 'tree' ? old[2] : null, rest)
+        return b.git(['mktree'], [...others, `040000 tree ${inner}\t${name}`].join('\n') + '\n')
+    }
+
+    it.each([
+        ['beside records', 'hooks'], ['in the place of a new record', journalFile(U)], ['in the place of one we have', journalFile(S)],
+        ['in the place of an entry', conflictFile(S)], ['below the records under another name', 'records/zz'],
+    ])('%s, also after a repair', async (_, file) => {
+        const head = await b.journal.head()
+        const tree = await treeWith('main^{tree}', file.split('/'))
+        const who = ['-c', 'user.name=x', '-c', 'user.email=x@machine.invalid']
+        const message = JSON.stringify(b.meta('edit'))
+        const bad = await b.git([...who, 'commit-tree', tree, '-p', head, '-m', message])
+        await b.git(['update-ref', 'refs/heads/main', bad])
+        await expectRefused([bad, file])
+        const repaired = await b.git([...who, 'commit-tree', `${head}^{tree}`, '-p', bad, '-m', message])
+        await b.git(['update-ref', 'refs/heads/main', repaired])
+        await expectRefused([bad, file])
+    })
+})
+
+describe('a head that is not what its writes would show', () => {
+    it('two samples at one path', async () => {
+        await b.commitRaw({[journalFile(T)]: serializeRecord(sample(T, 'S.wav', '2'))})
+        await expectRefused([T], 'shown')
+    })
+
+    it('an entry that says nothing new, or a copy of a version that no longer is', async () => {
+        const head = await b.journal.head()
+        await b.commitRaw({[conflictFile(S)]: serializeConflict({id: S, path: [{value: 's.wav', change: null}]})})
+        await expectRefused([S], 'shown')
+        await b.git(['update-ref', 'refs/heads/main', head])
+        await b.commitRaw({[journalFile(U)]: serializeRecord(sample(U, 'copy.wav')),
+            [conflictFile(U)]: serializeConflict({id: U, copyOf: S})})
+        await expectRefused([U], 'shown')
+    })
+})
+
+describe('a source that git would read as something else', () => {
+    it('one whose history was cut off', async () => {
+        fs.writeFileSync(path.join(b.dir, 'shallow'), `${await b.journal.head()}\n`)
+        await expectRefused([b.dir], 'cut off')
+    })
+
+    it('one with grafts', async () => {
+        fs.mkdirSync(path.join(b.dir, 'info'), {recursive: true})
+        fs.writeFileSync(path.join(b.dir, 'info', 'grafts'), `${await b.journal.head()}\n`)
+        await expectRefused([b.dir], 'grafts')
+    })
+
+    it('one with another repository in it', async () => {
+        fs.cpSync(ours.dir, path.join(b.dir, '.git'), {recursive: true})
+        await expectRefused([b.dir], '.git')
+    })
+
+    it('sends its real history whatever it says is to be replaced', async () => {
+        const head = await b.journal.head()
+        await b.git(['replace', head, start])
+        expect(await a.receive(b)).toBe(head)
+        expect((await a.journal.side(head, mine)).own).toEqual(new Set([head]))
+    })
+})
+
+it('refuses a change with a date that cannot be told', async () => {
+    const text = await b.git(['cat-file', 'commit', 'main'])
+    const id = await b.git(['hash-object', '-t', 'commit', '-w', '--stdin'],
+        `${text.replace(/^(committer .*>) \d+/m, '$1 99999999999999')}\n`)
+    await b.git(['update-ref', 'refs/heads/main', id])
+    await expectRefused([id], 'metadata')
+    await expect(b.journal.changes()).rejects.toMatchObject({code: 'BAD_RECORD', details: [id]})
+    expect((await b.journal.problems()).join('\n')).toContain(id)
+})
+
+it('reads our own journal as it was recorded, and reports what would have git read it otherwise', async () => {
+    const before = await a.shown()
+    const oid = await a.git(['rev-parse', `main:${journalFile(S)}`])
+    await a.git(['replace', oid, await a.git(['rev-parse', `main:${journalFile(T)}`])])
+    expect(await a.shown()).toEqual(before)
+    expect(await a.journal.problems()).toEqual([expect.stringContaining(`refs/replace/${oid}`)])
+    await a.git(['replace', '-d', oid])
+    fs.mkdirSync(path.join(a.dir, 'info'), {recursive: true})
+    fs.writeFileSync(path.join(a.dir, 'info', 'grafts'), `${mine} ${start}\n`)
+    expect((await a.journal.problems()).join('\n')).toContain('info/grafts')
+})

@@ -1,15 +1,13 @@
 import {randomUUID} from "node:crypto"
-import {access} from "node:fs/promises"
+import {access, readdir} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
-import {changesSince, historyOf} from "@/manager/journal/altered-files"
-import {parseMeta} from "@/manager/journal/change-meta"
-import {CONFLICTS, Entry, isIn, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
+import {historyOf} from "@/manager/journal/altered-files"
 import {readFormat, requireFormat} from "@/manager/journal/format"
 import {Git, NO_COMMIT} from "@/manager/journal/git"
-import {BRANCH, CHECKED, RECEIVED} from "@/manager/journal/journal-reader"
-import {FIELDS, readWrites} from "@/manager/merge/writes"
+import {BRANCH, CHECKED, hasText, RECEIVED} from "@/manager/journal/journal-reader"
+import {checkReceived} from "@/manager/journal/received-check"
 import {ChangeId} from "@/manager/types"
 
 /** It becomes part of a ref, and so of a file name, also where letter case does not count. */
@@ -37,6 +35,16 @@ async function journalFolder(from: string): Promise<string> {
         }
         throw e
     }
+    // With .git in it, git would read that instead.
+    if ((await readdir(folder)).includes('.git')) {
+        throw bad(`${folder} is not a journal alone: it has a .git of its own`, folder)
+    }
+    if (await hasText(path.join(folder, 'shallow'))) {
+        throw bad(`The journal at ${folder} is not whole: its history was cut off (git calls it shallow)`, folder)
+    }
+    if (await hasText(path.join(folder, 'info', 'grafts'))) {
+        throw bad(`The journal at ${folder} does not show its real history: it has grafts, in info/grafts`, folder)
+    }
     return folder
 }
 
@@ -56,31 +64,6 @@ async function lines(git: Git, args: readonly string[]): Promise<readonly string
     return (await git.text(args)).split('\n').filter(line => line !== '')
 }
 
-/** Checks the received changes and returns every text of a record or conflict entry that they brought. */
-async function newTexts(git: Git, head: ChangeId): Promise<readonly Entry[]> {
-    const changes = await changesSince(git, CHECKED, head)
-    const found = new Map<string, Entry>()
-    for (const {id, parents, message, files} of changes) {
-        const {kind} = parseMeta(id, message)
-        if (parents.length !== (kind === 'merge' ? 2 : 1)) {
-            throw bad(`The change ${id} is of kind ${kind}, but was made from ${parents.length} others`, id)
-        }
-        for (const [file, {before, after}] of files) {
-            const isRecord = isIn(RECORDS, file)
-            if (!isRecord && !isIn(CONFLICTS, file)) {
-                throw bad(`The change ${id} alters ${JSON.stringify(file)}, which is neither a record nor a conflict entry`,
-                    id, file)
-            }
-            if (after !== null) {
-                found.set(`${after.mode} ${after.oid} ${file}`, after)
-            } else if (before !== null && isRecord && kind !== 'merge') {
-                throw bad(`The change ${id} removes the record ${file}`, path.posix.basename(file))
-            }
-        }
-    }
-    return [...found.values()]
-}
-
 /** Refuses a history of which anything that is new to us cannot be read, or that is not of the same library. */
 async function check(git: Git, folder: string, head: ChangeId, earlier: ChangeId | null): Promise<void> {
     if ((await git.text(['cat-file', '-t', head])).trim() !== 'commit') {
@@ -95,22 +78,7 @@ async function check(git: Git, folder: string, head: ChangeId, earlier: ChangeId
         throw bad(`The journal at ${folder} has lost changes: it does not have ${earlier}, which was received from it before`,
             folder, earlier)
     }
-    for (const [entry, bytes] of await readObjects(git, await newTexts(git, head))) {
-        if (isIn(RECORDS, entry.file)) {
-            readEntry(RECORDS, entry, bytes)
-            continue
-        }
-        const conflict = readEntry(CONFLICTS, entry, bytes)
-        for (const {change} of FIELDS.flatMap(field => [...conflict[field] ?? []])) {
-            // A merge would take a write by an unknown change for one that was replaced, and drop it.
-            if (change !== null && !history.has(change)) {
-                throw bad(`The conflict entry ${conflict.id} names the change ${change}, which its history does not have`,
-                    conflict.id)
-            }
-        }
-    }
-    // Refuses entries and copies without their records.
-    readWrites(await readShown(git, head))
+    await checkReceived(git, CHECKED, head, history)
 }
 
 /**

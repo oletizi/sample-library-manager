@@ -93,12 +93,9 @@ it('merges two that have both changed; each then reaches the same records and en
 it('merges histories that have crossed: A into B while B into A, then again', async () => {
     const mine = await a.change(sample(S, 'k.wav', '2'))
     const others = await b.change(sample(S, 'k.wav', '3'))
-    await a.receive(b)
-    const [first, second] = [await a.pull(b), await b.journal.receive(c.dir, c.machine.id).then(async () => {
-        // A's journal has moved on, so B takes A's change from C, which received it alone.
-        await b.git(['fetch', '--quiet', a.dir, `${mine}:refs/machines/${a.machine.id}`])
-        return mergeHistory(b.journal, mine, b.meta('merge'))
-    })]
+    // B merges A's journal as it was before A merged B's.
+    const before = await lab.station('a-before', a)
+    const [first, second] = [await a.pull(b), await b.pull(before)]
     expect([first.result, second.result]).toEqual(['merged', 'merged'])
     expect(first.head).not.toBe(second.head)
     expect(await a.shown()).toEqual(await b.shown())
@@ -254,7 +251,7 @@ describe('what a change removes', () => {
     })
 
     it('refuses to drop a record or remove an entry that is not there', async () => {
-            await b.change(sample(U, 'u.wav'))
+        await b.change(sample(U, 'u.wav'))
         const received = await a.receive(b)
         await expect(a.commit({records: [], conflicts: new Map([[S, null]])}))
             .rejects.toMatchObject({code: 'BAD_RECORD', details: [S]})

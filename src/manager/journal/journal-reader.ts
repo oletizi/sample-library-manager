@@ -1,8 +1,8 @@
-import {readdir} from "node:fs/promises"
+import {readdir, stat} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
-import {CHANGE_ID, parseMeta} from "@/manager/journal/change-meta"
+import {CHANGE_ID, dateOf, parseMeta} from "@/manager/journal/change-meta"
 import {historyOf} from "@/manager/journal/altered-files"
 import {CONFLICTS, Entry, listFolders, readEntry, readFolder, readObjects, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
@@ -23,7 +23,7 @@ const FSCK = '!git fsck --full --no-progress --no-dangling 2>&1'
 interface LogEntry {
     readonly id: ChangeId
     readonly parents: readonly ChangeId[]
-    readonly seconds: number
+    readonly seconds: string
     readonly machineName: string
     readonly message: string
 }
@@ -39,6 +39,18 @@ export async function entriesOf(dir: string): Promise<string[]> {
     } catch (e) {
         if (errorCode(e) === 'ENOENT') {
             return []
+        }
+        throw e
+    }
+}
+
+/** Whether there is a file that is not empty. */
+export async function hasText(file: string): Promise<boolean> {
+    try {
+        return (await stat(file)).size > 0
+    } catch (e) {
+        if (errorCode(e) === 'ENOENT' || errorCode(e) === 'ENOTDIR') {
+            return false
         }
         throw e
     }
@@ -63,7 +75,7 @@ export class JournalReader {
 
     async changes(): Promise<readonly Change[]> {
         return (await this.log()).map(({id, parents, seconds, machineName, message}) =>
-            ({...parseMeta(id, message), id, at: new Date(seconds * 1000), machineName, parents}))
+            ({...parseMeta(id, message), id, at: dateOf(id, seconds), machineName, parents}))
     }
 
     async deltas(change: ChangeId): Promise<readonly RecordDelta[]> {
@@ -132,12 +144,20 @@ export class JournalReader {
             }
         })
         await attempt(async () => {
+            const replaced = await this.git.text(['for-each-ref', '--format=%(refname)', 'refs/replace'])
+            replaced.split('\n').filter(ref => ref !== '').forEach(ref => found.add(`${ref} would give git something else to read`))
+        })
+        if (await hasText(path.join(this.dir, 'info', 'grafts'))) {
+            found.add('info/grafts gives changes other parents than they were recorded with')
+        }
+        await attempt(async () => {
             const report = await this.git.text(['-c', `alias.fsck-merged=${FSCK}`, 'fsck-merged'])
             report.split('\n').filter(line => line !== '').forEach(line => found.add(line))
         })
         await attempt(async () => {
-            for (const {id, message} of await this.log()) {
+            for (const {id, seconds, message} of await this.log()) {
                 await attempt(() => void parseMeta(id, message))
+                await attempt(() => void dateOf(id, seconds))
             }
         })
         for (const kind of [RECORDS, CONFLICTS]) {
@@ -201,7 +221,7 @@ export class JournalReader {
         const found: LogEntry[] = []
         for (let i = 0; i + 4 < parts.length; i += 5) {
             const [id, parents, seconds, machineName, message] = parts.slice(i, i + 5)
-            found.push({id, parents: parents === '' ? [] : parents.split(' '), seconds: Number(seconds), machineName, message})
+            found.push({id, parents: parents === '' ? [] : parents.split(' '), seconds, machineName, message})
         }
         return found
     }
