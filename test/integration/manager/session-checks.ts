@@ -1,12 +1,12 @@
 /** What the random sessions of two machines know of each machine, and what must hold for it at any time. */
 import fs from "node:fs"
 import path from "node:path"
-import {FolderScan} from "@/manager/folder-scanner"
 import {Journal, openJournal} from "@/manager/journal/git-journal"
 import {SampleLibrary} from "@/manager/sample-library"
-import {ContentHash, Plan, SampleId} from "@/manager/types"
+import {ContentHash} from "@/manager/types"
 import {filesIn, LibraryLab, listed, runner} from "./library-lab"
 import {hashOf} from "./sample-folder"
+import {Origin} from "./session-origins"
 import {journalOf, machineOf} from "./twin-lab"
 
 /** What the sessions showed, so that the test can tell whether it tested anything. */
@@ -20,21 +20,25 @@ export interface Tally {
     withConflicts: number
     withEdits: number
     stateLost: number
+    lostAtRest: number
     secret: number
     swapped: number
     basesChecked: number
+    /** Files of the owner's own that were told as new ones. */
+    ownFilesChecked: number
+    /** Files that were matched with a sample they do not belong to, after the state was lost, and told as uncertain. */
+    wrongButUncertain: number
+    /** Edits that were told as new files after the state was lost while their sample was not at their path. */
+    editsForgotten: number
+    /** Files of which the test could not tell, when their owner wrote them, what they belong to. */
+    originsUnknown: number
+    /** How often such a file was then not compared, in status and in the plan of a record. */
+    basesSkipped: number
+    plansSkipped: number
     bypassed: number
     overtaken: number
+    contested: number
     resolved: number
-}
-
-/** What a file held before its owner edited it, and what it holds since. */
-interface Origin {
-    readonly content: string
-    readonly id: SampleId
-    readonly hash: ContentHash
-    /** False if the state was lost since, so that the version need not be known any more. */
-    readonly isSure: boolean
 }
 
 /** A machine, and what the test knows of it. */
@@ -45,12 +49,14 @@ export interface Station {
     readonly precious: Set<string>
     /** Contents written without changing size or time, which only reading the file shows. */
     readonly secret: Set<string>
-    /** For each file that the owner edited, by its inode, which it keeps wherever the tool puts it. */
+    /** For each file that the owner wrote, by its inode, which it keeps wherever the tool puts it. */
     readonly origins: Map<number, Origin>
     /** Files that the owner removed and that no change had a chance to put back. */
     removed: Set<string>
     /** Contents that the store lacked when the folder last followed the journal. */
     lacking: ReadonlySet<ContentHash>
+    /** Whether the folder's state was ever lost here. */
+    hasLostState: boolean
 }
 
 export const openJournalOf = (lab: LibraryLab): Promise<Journal> =>
@@ -73,57 +79,6 @@ export async function checkNothingLost({lab, precious}: Station, isKilled = fals
 
 export const storedHere = ({lab}: Station, hash: ContentHash): boolean =>
     fs.existsSync(path.join(lab.data, 'store', hash.slice(0, 2), hash))
-
-export const inode = (file: string): number => fs.statSync(file).ino
-
-/** What a file with an unrecorded edit was made from, if the test knows that. */
-export function originOf({origins}: Station, file: string): Origin | null {
-    const origin = origins.get(inode(file))
-    return origin?.content === fs.readFileSync(file, 'utf8') ? origin : null
-}
-
-/**
- * The files, by inode, with an edit of a sample that is not listed at their path: it was deleted or moved, or another
- * sample waits for the path. If the state is lost, nothing tells any more whose they were.
- */
-export async function editsOutOfPlace({lab, library}: Station, edited: FolderScan['edited']): Promise<number[]> {
-    const owners = new Map((await library.list()).map(record => [record.path, record.id]))
-    return edited.filter(({path: name, base}) => owners.get(name) !== base.id)
-        .map(({path: name}) => inode(path.join(lab.folder, name)))
-}
-
-/** Every edit is told as one of the sample and the version that it was made from. */
-export async function checkBases(station: Station, tally: Tally): Promise<void> {
-    const {lab, library, origins} = station
-    const {scan: {edited, unknown}} = await library.status()
-    const contents = new Map((await library.list()).map(({id, content}) => [id, content.hash]))
-    for (const {path: name, base} of edited) {
-        const origin = originOf(station, path.join(lab.folder, name))
-        if (origin === null) {
-            continue
-        }
-        tally.basesChecked++
-        // Without the state another version may be named, but never the one that recording would then replace.
-        const isRight = base.hash === origin.hash || (!origin.isSure && base.hash !== contents.get(origin.id))
-        expect({name, id: base.id, hash: base.hash, isRight}).toEqual({name, id: origin.id, hash: base.hash, isRight: true})
-        // From now on it stays with the version named, even if an undo makes that the current one.
-        origins.set(inode(path.join(lab.folder, name)), {...origin, hash: base.hash, isSure: true})
-    }
-    const strays = unknown.filter(name => originOf(station, path.join(lab.folder, name)) !== null)
-    expect(strays).toEqual([])
-}
-
-/** Recording an edit goes on from a sample only if that still has the version that was edited. */
-export async function checkPlan(station: Station, plan: Plan): Promise<void> {
-    const records = new Map((await station.library.list()).map(record => [record.id, record]))
-    for (const {source, record: {id}} of plan.operation.kind === 'record' ? plan.ingests : []) {
-        const current = records.get(id)
-        const origin = originOf(station, source)
-        if (current && origin) {
-            expect({source, id, hash: current.content.hash}).toEqual({source, id: origin.id, hash: origin.hash})
-        }
-    }
-}
 
 /** The folder holds what the library shows, but for what is reported, and that for a reason. */
 export async function checkFolder(station: Station): Promise<void> {
