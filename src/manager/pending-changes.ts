@@ -12,7 +12,7 @@ import {alteredFields} from "@/manager/merge/writes"
 import {CommandRunner} from "@/manager/process"
 import {Projection, Projector} from "@/manager/projector"
 import {dropNote, NOTHING_RECORDED, readNote, RecordedFiles} from "@/manager/recorded-files"
-import {abandonLostNotes, rebuildState, recoverRemains} from "@/manager/state-rebuild"
+import {abandonLostNotes, peekRemains, rebuildState, recoverRemains} from "@/manager/state-rebuild"
 import {Change, ChangeId, LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
 
 type Records = ReadonlyMap<SampleId, SampleRecord>
@@ -171,8 +171,13 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const {state} = await readState(layout.state)
         const history = new Set((await journal.changes()).map(({id}) => id))
         const isLate = isBehind(state, history)
-        return state && !isLate ? state : rebuildState(folder, journal, records,
-            {onUnreadable, ...isLate ? {} : {pending: head, from: await notedHead(head, history)}})
+        if (state && !isLate) {
+            return state
+        }
+        // The same hints that settling will have, so that both come to the same.
+        const {known, pending} = await peekRemains(layout.aside, head, history)
+        const hints = isLate ? {} : {pending, from: await notedHead(head, history)}
+        return rebuildState(folder, journal, records, {known, onUnreadable, ...hints})
     }
 
     return {settle, followHead, peekState}

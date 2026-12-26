@@ -112,6 +112,24 @@ async function hasTwoNames(file: string): Promise<boolean> {
     return (await lstat(file)).nlink > 1
 }
 
+/** The files that are gone for good, if the projection was stopped while it removed files. */
+function removedFrom({phase, manifest: {files}, verdicts}: Aside, here: ReadonlySet<number>): number[] {
+    // While files are being taken, one that is not here has not been taken yet.
+    return phase === 'taking' ? []
+        : files.map((_, index) => index).filter(index => !here.has(index) && !verdicts.has(index))
+}
+
+/** An interrupted projection as `recover` will see it once it has begun, without writing that down. */
+export async function foresee(aside: Aside): Promise<Aside> {
+    if (aside.phase !== 'taking' && aside.phase !== 'removing') {
+        return aside
+    }
+    return {
+        ...aside, phase: 'returning', gone: new Set(removedFrom(aside, await filesIn(aside.dir))),
+        verdicts: new Map([...aside.verdicts].filter(([, verdict]) => verdict.goes !== 'elsewhere')),
+    }
+}
+
 /**
  * Empties the folder of an interrupted projection: files go where they were going if placing had begun,
  * or else back to where they were. Can itself be interrupted and run again. New files that had not been
@@ -126,10 +144,7 @@ export async function recover(
         throw new ManagerError('BAD_RECORD', `${dir} holds files that its manifest does not list`, [dir])
     }
     if (aside.phase === 'taking' || aside.phase === 'removing') {
-        // While files are being taken, one that is not here has not been taken yet.
-        const gone = aside.phase === 'taking' ? []
-            : files.map((_, index) => index).filter(index => !here.has(index) && !verdicts.has(index))
-        await aside.note({phase: 'returning', gone})
+        await aside.note({phase: 'returning', gone: removedFrom(aside, here)})
     }
     for (const index of here) {
         const {name, to} = files[index]

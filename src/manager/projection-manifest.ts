@@ -289,26 +289,39 @@ async function readManifest(file: string): Promise<Manifest> {
     return value
 }
 
-/** The one projection that may be unfinished or unsaved. Discards those that never began or were replaced. */
-export async function openAside(aside: string): Promise<Aside | null> {
+/** The one projection that may be unfinished or unsaved, and the folders of those that never began or were replaced. */
+async function findAside(aside: string): Promise<{current: Aside | null; left: readonly string[]}> {
     const found: Aside[] = []
+    const left: string[] = []
     for (const name of (await namesIn(aside)).filter(name => UUID.test(name))) {
         const dir = path.join(aside, name)
         if ((await namesIn(dir)).includes(MANIFEST)) {
             found.push(asAside(dir, await readManifest(path.join(dir, MANIFEST)), await readNotes(path.join(dir, NOTES))))
         } else {
-            await discardAside(dir)
+            left.push(dir)
         }
     }
     const replaced = new Set(found.map(({manifest}) => manifest.replaces))
-    const current = found.filter(({dir}) => !replaced.has(path.basename(dir)))
+    const isReplaced = ({dir}: Aside): boolean => replaced.has(path.basename(dir))
+    const current = found.filter(each => !isReplaced(each))
     if (current.length > 1) {
         throw new ManagerError('BAD_RECORD', `More than one unfinished projection in ${aside}`, current.map(({dir}) => dir))
     }
-    for (const {dir} of found.filter(({dir}) => replaced.has(path.basename(dir)))) {
+    return {current: current[0] ?? null, left: [...left, ...found.filter(isReplaced).map(({dir}) => dir)]}
+}
+
+/** The one projection that may be unfinished or unsaved. Discards those that never began or were replaced. */
+export async function openAside(aside: string): Promise<Aside | null> {
+    const {current, left} = await findAside(aside)
+    for (const dir of left) {
         await discardAside(dir)
     }
-    return current[0] ?? null
+    return current
+}
+
+/** The same without changing anything. */
+export async function peekAside(aside: string): Promise<Aside | null> {
+    return (await findAside(aside)).current
 }
 
 /** Whether the caller saved what the projection returned, so that its folder is no longer needed. */

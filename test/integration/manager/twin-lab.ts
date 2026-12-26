@@ -6,7 +6,7 @@ import path from "node:path"
 import {conflictName} from "@/manager/merge/conflict-names"
 import {LibraryDeps, MergeResult} from "@/manager/sample-library"
 import {ChangeId} from "@/manager/types"
-import {carryOut, createLibraryLab, LibraryLab} from "./library-lab"
+import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed} from "./library-lab"
 import {hashOf} from "./sample-folder"
 
 export const journalOf = (lab: LibraryLab): string => path.join(lab.data, 'journal')
@@ -68,4 +68,16 @@ export function inHashOrder(...contents: readonly string[]): string[] {
 /** The name of the copy that shows a content of a sample beside it. */
 export function copyName(name: string, content: string): string {
     return conflictName(name, hashOf(content).slice(0, 8))
+}
+
+export const CLEAN = {missing: [], edited: [], unknown: [], unsupported: []}
+
+/** Each folder holds what its library lists, which is this, and nothing is left to do. */
+export async function expectBoth(labs: readonly LibraryLab[], files: Contents): Promise<void> {
+    for (const lab of labs) {
+        const library = await lab.open()
+        expect(lab.snapshot()).toEqual(files)
+        expect(await listed(library)).toEqual(hashes(files))
+        expect(await library.status()).toMatchObject({pending: false, waiting: [], lastCopies: [], scan: CLEAN})
+    }
 }

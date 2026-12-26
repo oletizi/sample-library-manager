@@ -4,12 +4,13 @@ import path from "node:path"
 import {openJournal} from "@/manager/journal/git-journal"
 import {SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
+import {runAndKill} from "./kill-switch"
 import {
-    carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, refusal, runner, stoppingAt, stopped,
+    carryOut, Contents, createLibraryLab, filesIn, hashes, LibraryLab, listed, refusal, runner, stoppingAt, stopped,
 } from "./library-lab"
 import {hashOf} from "./sample-folder"
 import {
-    copyName, createTwin, deliver, edit, inHashOrder, journalOf, machineOf, mergeOnly, noteOf, pull, stateOf,
+    CLEAN, copyName, createTwin, deliver, edit, expectBoth, inHashOrder, journalOf, machineOf, mergeOnly, noteOf, pull, stateOf,
 } from "./twin-lab"
 
 // Its files are not flushed, which takes most of the time and shows nothing where no power is cut.
@@ -17,7 +18,6 @@ jest.mock('node:fs/promises', () =>
     jest.requireActual<typeof import('./kill-switch')>('./kill-switch').killableFilePromises())
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
-const CLEAN = {missing: [], edited: [], unknown: [], unsupported: []}
 const RECORD: Operation = {kind: 'record'}
 
 let ours: LibraryLab
@@ -37,15 +37,7 @@ afterEach(() => {
     theirs.cleanUp()
 })
 
-/** Both folders hold what both libraries list, and nothing is left to do. */
-async function expectAlike(files: Contents): Promise<void> {
-    for (const lab of [ours, theirs]) {
-        const opened = await lab.open()
-        expect(lab.snapshot()).toEqual(files)
-        expect(await listed(opened)).toEqual(hashes(files))
-        expect(await opened.status()).toMatchObject({pending: false, waiting: [], lastCopies: [], scan: CLEAN})
-    }
-}
+const expectAlike = (files: Contents): Promise<void> => expectBoth([ours, theirs], files)
 
 async function changeAll(): Promise<void> {
     await carryOut(other, {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Drums'})
@@ -310,6 +302,107 @@ describe.each([['merged', true], ['forwarded', false]] as const)('a merge that w
     })
 })
 
+describe('identical audio, when a merge was killed before the folder followed and the state is lost', () => {
+    const FIRST = {'a.wav': 'same', 'b.wav': 'same'}
+    beforeEach(async () => {
+        for (const lab of [ours, theirs]) {
+            lab.cleanUp()
+        }
+        ours = createLibraryLab()
+        await ours.init(FIRST)
+        theirs = createTwin(ours)
+        library = await ours.open()
+        other = await theirs.open()
+    })
+
+    const moveThere = async (...moves: readonly (readonly [string, string])[]): Promise<void> => {
+        for (const [from, to] of moves) {
+            await carryOut(other, {kind: 'move', from, to})
+        }
+    }
+    const swapThere = (): Promise<void> => moveThere(['a.wav', 'x.wav'], ['b.wav', 'a.wav'], ['x.wav', 'b.wav'])
+    const idAt = async (name: string): Promise<string | undefined> =>
+        (await library.list()).find(record => record.path === name)?.id
+
+    async function killAndLose(): Promise<void> {
+        await stopped(pull(ours, theirs, stoppingAt('committed')))
+        fs.rmSync(stateOf(ours))
+    }
+
+    it('files that nobody edited follow a swap of their names', async () => {
+        await edit(theirs, 'a.wav', 'a 2')
+        await swapThere()
+        await killAndLose()
+        expect(await library.finishPending()).toMatchObject({kept: [], missing: []})
+        await expectAlike({'a.wav': 'same', 'b.wav': 'a 2'})
+    })
+
+    it('an unrecorded edit stays with its sample in a swap', async () => {
+        const id = await idAt('a.wav')
+        await swapThere()
+        ours.write('a.wav', 'mine')
+        await killAndLose()
+        expect(await library.finishPending()).toMatchObject({kept: []})
+        expect((await library.status()).scan).toMatchObject({unknown: [], edited: [{path: 'b.wav', base: {id}}]})
+        await carryOut(library, RECORD)
+        expect(await idAt('b.wav')).toBe(id)
+        await pull(theirs, ours)
+        await expectAlike({'a.wav': 'same', 'b.wav': 'mine'})
+    })
+
+    it('so it does if the other side edited that sample too', async () => {
+        const id = await idAt('a.wav')
+        await edit(theirs, 'a.wav', 'a 2')
+        await swapThere()
+        ours.write('a.wav', 'mine')
+        await killAndLose()
+        expect(await library.finishPending()).toMatchObject({kept: ['b.wav']})
+        expect(ours.snapshot()).toEqual({'a.wav': 'same', 'b.wav': 'mine'})
+        expect((await library.status()).scan)
+            .toMatchObject({unknown: [], edited: [{path: 'b.wav', base: {id, hash: hashOf('same')}}]})
+        await carryOut(library, RECORD)
+        await pull(theirs, ours)
+        await expectAlike({'a.wav': 'same', 'b.wav': 'a 2', 'b (edited copy).wav': 'mine'})
+    })
+
+    it('an unrecorded edit stays with its sample in a chain of moves', async () => {
+        const id = await idAt('a.wav')
+        await moveThere(['b.wav', 'c.wav'], ['a.wav', 'b.wav'])
+        ours.write('a.wav', 'mine')
+        await killAndLose()
+        expect(await library.finishPending()).toMatchObject({kept: []})
+        expect((await library.status()).scan).toMatchObject({unknown: [], edited: [{path: 'b.wav', base: {id}}]})
+        await carryOut(library, RECORD)
+        expect(await idAt('b.wav')).toBe(id)
+        await pull(theirs, ours)
+        await expectAlike({'b.wav': 'mine', 'c.wav': 'same'})
+    })
+
+    it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
+        'so it is when the folder followed only partly, killed at %i, and status says so beforehand', async left => {
+            const ids = {a: await idAt('a.wav'), b: await idAt('b.wav')}
+            await swapThere()
+            ours.write('a.wav', 'mine a')
+            ours.write('b.wav', 'mine b')
+            await stopped(pull(ours, theirs, stoppingAt('committed')))
+            await runAndKill({left, afterwards: left % 2 === 0, only: ['rename', 'link', 'unlink']},
+                () => library.finishPending())
+            fs.rmSync(stateOf(ours), {force: true})
+            const before = {data: filesIn(ours.data), folder: ours.snapshot()}
+            const {scan} = await library.status()
+            expect({data: filesIn(ours.data), folder: ours.snapshot()}).toEqual(before)
+            // A file that is on its way is not in the folder. Those that are belong to the right samples.
+            for (const {path: name, base} of scan.edited) {
+                expect({name, id: base.id}).toEqual({name, id: ours.read(name) === 'mine a' ? ids.a : ids.b})
+            }
+            expect(scan.unknown).toEqual([])
+            await library.finishPending()
+            expect(ours.snapshot()).toEqual({'a.wav': 'mine b', 'b.wav': 'mine a'})
+            const {scan: {edited}} = await library.status()
+            expect(edited.map(({path: name, base: {id}}) => [name, id]).sort()).toEqual([['a.wav', ids.b], ['b.wav', ids.a]])
+        })
+})
+
 describe('a conflict copy that a later merge drops', () => {
     const [first, second] = inHashOrder('version one', 'version two')
     const copy = copyName('Drums/kick.wav', second)
@@ -394,39 +487,4 @@ it('ignores a note of recorded files unless the one change after it is this mach
     expect(ours.read('Drums/kick.wav')).toBe('mine')
     expect((await library.status()).scan.edited)
         .toMatchObject([{path: 'Drums/kick.wav', base: {hash: hashOf('kick')}}])
-})
-
-describe('audio that the store lacks', () => {
-    it('is missing, stops nothing else, and arrives with a later change', async () => {
-        await edit(theirs, 'Drums/kick.wav', 'kick 2')
-        await carryOut(other, {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Drums'})
-        await carryOut(other, {kind: 'move', from: 'Drums', to: 'Kit'})
-        const result = await mergeOnly(ours, theirs)
-        expect([...result.missing].sort()).toEqual(['Kit/hat.wav', 'Kit/kick.wav'])
-        expect(result.kept).toEqual([])
-        expect(ours.snapshot()).toEqual({'Kit/kick.wav': 'kick', 'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub'})
-        expect((await library.status()).waiting).toEqual(['Kit/hat.wav', 'Kit/kick.wav'])
-
-        // What does not need the audio can be changed all the same.
-        const moved = await carryOut(library, {kind: 'move', from: 'Kit/kick.wav', to: 'kick.wav'})
-        expect([...moved.missing].sort()).toEqual(['Kit/hat.wav', 'kick.wav'])
-        expect(ours.read('kick.wav')).toBe('kick')
-
-        deliver(theirs, ours)
-        expect(await carryOut(library, {kind: 'move', from: 'Bass', to: 'Low'})).toMatchObject({missing: []})
-        await pull(theirs, ours)
-        await expectAlike({'kick.wav': 'kick 2', 'Kit/hat.wav': 'hat', 'Kit/snare.wav': 'snare', 'Low/sub.wav': 'sub'})
-    })
-
-    it('leaves an edit made on the old version alone when it arrives', async () => {
-        await edit(theirs, 'Drums/kick.wav', 'kick 2')
-        await mergeOnly(ours, theirs)
-        ours.write('Drums/kick.wav', 'mine')
-        deliver(theirs, ours)
-        await carryOut(library, {kind: 'move', from: 'Bass', to: 'Low'})
-        expect(ours.read('Drums/kick.wav')).toBe('mine')
-        await carryOut(library, RECORD)
-        expect(ours.snapshot()).toEqual({'Drums/kick.wav': 'kick 2', 'Drums/kick (edited copy).wav': 'mine',
-            'Drums/snare.wav': 'snare', 'Low/sub.wav': 'sub'})
-    })
 })

@@ -3,16 +3,15 @@ import fs from "node:fs"
 import path from "node:path"
 import {SampleLibrary} from "@/manager/sample-library"
 import {ChangeId, Operation} from "@/manager/types"
-import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, refusal, stoppingAt, stopped} from "./library-lab"
+import {carryOut, Contents, createLibraryLab, LibraryLab, listed, refusal, stoppingAt, stopped} from "./library-lab"
 import {hashOf} from "./sample-folder"
-import {copyName, createTwin, edit, inHashOrder, pull} from "./twin-lab"
+import {copyName, createTwin, edit, expectBoth, inHashOrder, pull} from "./twin-lab"
 
 // Its files are not flushed, which takes most of the time and shows nothing where no power is cut.
 jest.mock('node:fs/promises', () =>
     jest.requireActual<typeof import('./kill-switch')>('./kill-switch').killableFilePromises())
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub', 'Bass/low.wav': 'low'}
-const CLEAN = {missing: [], edited: [], unknown: [], unsupported: []}
 
 let ours: LibraryLab
 let theirs: LibraryLab
@@ -36,14 +35,7 @@ async function exchange(): Promise<void> {
     await pull(theirs, ours)
 }
 
-async function expectAlike(files: Contents): Promise<void> {
-    for (const lab of [ours, theirs]) {
-        const opened = await lab.open()
-        expect(lab.snapshot()).toEqual(files)
-        expect(await listed(opened)).toEqual(hashes(files))
-        expect(await opened.status()).toMatchObject({pending: false, waiting: [], scan: CLEAN})
-    }
-}
+const expectAlike = (files: Contents): Promise<void> => expectBoth([ours, theirs], files)
 
 const move = (from: string, to: string): Operation => ({kind: 'move', from, to})
 
