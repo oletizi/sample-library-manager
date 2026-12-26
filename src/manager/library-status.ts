@@ -31,6 +31,11 @@ export interface LibraryStatus {
 
 const ATTEMPTS = 4
 
+/** Not so if it was deleted, or was a conflict copy that a merge dropped, which has no record any more. */
+function isLive(records: ReadonlyMap<SampleId, SampleRecord>, id: SampleId): boolean {
+    return records.get(id)?.deleted === false
+}
+
 /**
  * What `waiting` and `lastCopies` say, for `status` and `check`. `changed` are the files that are gone or no
  * longer as the tool wrote them.
@@ -47,7 +52,7 @@ export async function findWaiting(records: ReadonlyMap<SampleId, SampleRecord>, 
     }
     const lastCopies: LibraryPath[] = []
     for (const [name, {id, hash, size}] of entries) {
-        if (!records.get(id)?.deleted || changed.has(name)) {
+        if (isLive(records, id) || changed.has(name)) {
             continue
         }
         if (await isStored({hash, size})) {
@@ -81,7 +86,10 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
             const state = await readState(head, records)
             const found = await scanFolder(folder, state)
             // The file of a deleted sample is not missed.
-            const missing = found.missing.filter(name => !records.get(state.entries.get(name)?.id ?? '')?.deleted)
+            const missing = found.missing.filter(name => {
+                const entry = state.entries.get(name)
+                return entry !== undefined && isLive(records, entry.id)
+            })
             const scan = {...found, missing}
             const changed = new Set([...found.missing, ...found.edited.map(edit => edit.path)])
             const waiting = await findWaiting(records, state, changed, store.holds)
