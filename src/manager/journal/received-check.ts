@@ -1,11 +1,11 @@
 import path from "node:path"
 import {isDeepStrictEqual} from "node:util"
 import {ManagerError} from "@/manager/errors"
-import {changesSince, LoggedChange, Parents} from "@/manager/journal/altered-files"
+import {ALTERED, changesSince, LoggedChange, Parents} from "@/manager/journal/altered-files"
 import {dateOf, parseMeta} from "@/manager/journal/change-meta"
 import {CONFLICTS, Entry, isIn, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
-import {readSamples, SampleAt, SampleReader} from "@/manager/journal/sample-reader"
+import {lookedUp, readSamples, SampleAt, SampleReader} from "@/manager/journal/sample-reader"
 import {findMisshown} from "@/manager/merge/show"
 import {ConflictEntry, Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
 import {FIELDS, readWrites, writtenFields} from "@/manager/merge/writes"
@@ -177,36 +177,73 @@ function checkMergedSample({id, merge, parents}: MergedSample, sampleAt: SampleR
     }
 }
 
-/**
- * The samples whose file in one folder differs between a merge and its second parent, in a way that the filter of
- * git's diff names.
- */
+/** A sample whose file in some folder is not the same in a merge as in its second parent. */
+interface DifferingSample extends MergedSample {
+    /** The file in the merge, which is of no use if it is missing there. */
+    readonly entry: Entry
+}
+
+/** The samples whose file in one folder differs between a merge and its second parent, in a way that git's filter names. */
 async function differingFromSecond(git: Git, merges: readonly LoggedChange[], folder: string,
-                                   filter: string): Promise<readonly MergedSample[]> {
+                                   filter: string): Promise<readonly DifferingSample[]> {
     if (merges.length === 0) {
         return []
     }
     const parentsOf = new Map(merges.map(({id, parents}) => [id, parents]))
-    const out = await git.run(['diff-tree', '--stdin', '-r', '-z', '--no-renames', '--name-only', `--diff-filter=${filter}`,
+    const out = await git.run(['diff-tree', '--stdin', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', `--diff-filter=${filter}`,
         '--', folder], merges.map(({id, parents}) => `${id} ${parents[1]}\n`))
-    const found: MergedSample[] = []
+    const parts = out.toString().split('\0').filter(text => text !== '')
+    const found: DifferingSample[] = []
     let merge: ChangeId = ''
-    for (const part of out.toString().split('\0').filter(text => text !== '')) {
-        if (parentsOf.has(part)) {
-            merge = part
-        } else {
-            found.push({id: path.posix.basename(part), merge, parents: parentsOf.get(merge) ?? []})
+    for (let at = 0; at < parts.length; at++) {
+        const altered = ALTERED.exec(parts[at])
+        if (altered === null) {
+            merge = parts[at]
+            continue
         }
+        const parents = parentsOf.get(merge)
+        if (parents === undefined) {
+            throw bad(`Cannot read what git tells of the merges: ${JSON.stringify(merge)}`, merge)
+        }
+        const file = parts[++at]
+        found.push({id: path.posix.basename(file), merge, parents, entry: {file, mode: altered[2], oid: altered[4]}})
     }
     return found
+}
+
+/**
+ * The samples that are only copies in a merge, though its second parent has a record of them and another entry or none.
+ * Merges that never went back to the other machine each have the same copies, which that one has nothing of. So each
+ * text is read once, and of its samples only the records of the second parents are asked for.
+ */
+async function copiesKnownToSecond(git: Git, merges: readonly LoggedChange[]): Promise<readonly MergedSample[]> {
+    // Lower case leaves out those that are missing from the merge.
+    const differing = await differingFromSecond(git, merges, CONFLICTS.folder, 'd')
+    const texts = new Map(differing.map(({entry}) => [`${entry.oid} ${entry.file}`, entry]))
+    const copies = new Set<string>()
+    for (const [entry, bytes] of await readObjects(git, [...texts.values()])) {
+        if (readEntry(CONFLICTS, entry, bytes).copyOf !== undefined) {
+            copies.add(`${entry.oid} ${entry.file}`)
+        }
+    }
+    const asked = differing.filter(({entry}) => copies.has(`${entry.oid} ${entry.file}`))
+    const known: MergedSample[] = []
+    for (let from = 0; from < asked.length; from += AT_ONCE) {
+        const part = asked.slice(from, from + AT_ONCE)
+        const out = await git.run(['cat-file', '--batch-check'],
+            part.map(({id, parents}) => `${lookedUp(RECORDS, {id, at: parents[1]}).oid}\n`))
+        const lines = out.toString().split('\n')
+        known.push(...part.filter((_, index) => !lines[index].endsWith(' missing')))
+    }
+    return known
 }
 
 /**
  * Refuses a merge that lost a sample, or has something that neither of its parents has.
  *
  * The samples that differ from the first parent are read, and of those that do not, the ones that could still break a
- * rule: a record that only the second parent has is missing, or an entry that the second parent has not may make a
- * copy of a sample that is real there. All else that equals the first parent has only what that has.
+ * rule: a record that only the second parent has is missing, or an entry that the second parent has not makes a copy
+ * of a sample that is real there. All else that equals the first parent has only what that has.
  *
  * What is not noticed: which of the two parents' writes a merge should have kept. It may leave out one of several
  * competing writes, bring back one that was replaced, or keep one parent's old value though only the other parent
@@ -222,9 +259,7 @@ async function checkMerges(git: Git, changes: readonly LoggedChange[]): Promise<
         }
     }
     const lost = await differingFromSecond(git, merges, RECORDS.folder, 'D')
-    // Lower case leaves out those that are missing from the merge.
-    const entries = await differingFromSecond(git, merges, CONFLICTS.folder, 'd')
-    for (const sample of [...lost, ...entries]) {
+    for (const sample of [...lost, ...await copiesKnownToSecond(git, merges)]) {
         samples.set(`${sample.merge} ${sample.id}`, sample)
     }
     await withSamples(git, [...samples.values()],
