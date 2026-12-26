@@ -1,6 +1,7 @@
 /** What the random sessions of two machines know of each machine, and what must hold for it at any time. */
 import fs from "node:fs"
 import path from "node:path"
+import {FolderScan} from "@/manager/folder-scanner"
 import {Journal, openJournal} from "@/manager/journal/git-journal"
 import {SampleLibrary} from "@/manager/sample-library"
 import {ContentHash, Plan, SampleId} from "@/manager/types"
@@ -23,6 +24,7 @@ export interface Tally {
     swapped: number
     basesChecked: number
     bypassed: number
+    overtaken: number
 }
 
 /** What a file held before its owner edited it, and what it holds since. */
@@ -30,6 +32,8 @@ interface Origin {
     readonly content: string
     readonly id: SampleId
     readonly hash: ContentHash
+    /** False if the state was lost since, so that the version need not be known any more. */
+    readonly isSure: boolean
 }
 
 /** A machine, and what the test knows of it. */
@@ -42,8 +46,6 @@ export interface Station {
     readonly secret: Set<string>
     /** For each file that the owner edited, by its inode, which it keeps wherever the tool puts it. */
     readonly origins: Map<number, Origin>
-    /** Whether the state was ever lost, so that the version an edit was made from need not be known any more. */
-    hasLostState: boolean
     /** Files that the owner removed and that no change had a chance to put back. */
     removed: Set<string>
     /** Contents that the store lacked when the folder last followed the journal. */
@@ -79,9 +81,19 @@ export function originOf({origins}: Station, file: string): Origin | null {
     return origin?.content === fs.readFileSync(file, 'utf8') ? origin : null
 }
 
+/**
+ * The files, by inode, with an edit of a sample that is not listed at their path: it was deleted or moved, or another
+ * sample waits for the path. If the state is lost, nothing tells any more whose they were.
+ */
+export async function editsOutOfPlace({lab, library}: Station, edited: FolderScan['edited']): Promise<number[]> {
+    const owners = new Map((await library.list()).map(record => [record.path, record.id]))
+    return edited.filter(({path: name, base}) => owners.get(name) !== base.id)
+        .map(({path: name}) => inode(path.join(lab.folder, name)))
+}
+
 /** Every edit is told as one of the sample and the version that it was made from. */
 export async function checkBases(station: Station, tally: Tally): Promise<void> {
-    const {lab, library, hasLostState} = station
+    const {lab, library, origins} = station
     const {scan: {edited, unknown}} = await library.status()
     const contents = new Map((await library.list()).map(({id, content}) => [id, content.hash]))
     for (const {path: name, base} of edited) {
@@ -91,8 +103,10 @@ export async function checkBases(station: Station, tally: Tally): Promise<void> 
         }
         tally.basesChecked++
         // Without the state another version may be named, but never the one that recording would then replace.
-        const isRight = base.hash === origin.hash || (hasLostState && base.hash !== contents.get(origin.id))
+        const isRight = base.hash === origin.hash || (!origin.isSure && base.hash !== contents.get(origin.id))
         expect({name, id: base.id, hash: base.hash, isRight}).toEqual({name, id: origin.id, hash: base.hash, isRight: true})
+        // From now on it stays with the version named, even if an undo makes that the current one.
+        origins.set(inode(path.join(lab.folder, name)), {...origin, hash: base.hash, isSure: true})
     }
     const strays = unknown.filter(name => originOf(station, path.join(lab.folder, name)) !== null)
     expect(strays).toEqual([])
