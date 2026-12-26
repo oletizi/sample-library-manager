@@ -29,7 +29,8 @@ const GOALS = {
     'merged': 40, 'forwarded': 20, 'nothing new': 20, 'criss-cross merge': 5, 'side that holds a merge': 20,
     'two writes of one field on one side': 30, 'change dated before the one it was made after': 30,
     'conflict that both sides wrote': 15, 'settled as shown': 3, 'copy dropped by a merge': 2,
-    'sample set back to an earlier record': 5, 'whole history received at once': 14, 'only one of the two files altered': 5, 'several latest writes on one side': 10,
+    'sample set back to an earlier record': 5, 'whole history received at once': 14,
+    'only one of the two files altered': 5, 'several latest writes on one side': 10,
 }
 type Goal = keyof typeof GOALS
 const reached = new Map<string, number>()
