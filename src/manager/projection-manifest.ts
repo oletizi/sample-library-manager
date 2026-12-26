@@ -90,8 +90,8 @@ const INDEX = /^(0|[1-9][0-9]*)$/
 /** Identifies a state by its content. */
 export function identify(state: FolderState): string {
     const digest = createHash('sha256').update(JSON.stringify(state.applied))
-    for (const [name, {id, hash, size, mtimeMs}] of state.entries) {
-        digest.update(JSON.stringify([name, id, hash, size, mtimeMs]))
+    for (const [name, {id, hash, size, mtimeMs, uncertain}] of state.entries) {
+        digest.update(JSON.stringify([name, id, hash, size, mtimeMs, ...uncertain ? [uncertain] : []]))
     }
     return digest.digest('hex')
 }
@@ -99,7 +99,8 @@ export function identify(state: FolderState): string {
 export function changesBetween(before: ReadonlyMap<LibraryPath, FolderEntry>,
     after: ReadonlyMap<LibraryPath, FolderEntry>): Changes {
     const same = (a: FolderEntry | undefined, b: FolderEntry): boolean => a === b || (a !== undefined
-        && a.id === b.id && a.hash === b.hash && a.size === b.size && a.mtimeMs === b.mtimeMs)
+        && a.id === b.id && a.hash === b.hash && a.size === b.size && a.mtimeMs === b.mtimeMs
+        && a.uncertain === b.uncertain)
     return {
         gone: [...before.keys()].filter(name => !after.has(name)),
         set: [...after].filter(([name, entry]) => !same(before.get(name), entry))

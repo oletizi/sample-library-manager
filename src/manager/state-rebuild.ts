@@ -1,7 +1,7 @@
 import {BlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {DiskFile, hashDiskFiles, listFolder, locate, OnUnreadable, tolerantHash} from "@/manager/folder-scanner"
-import {FolderEntry, FolderState, markEdited} from "@/manager/folder-state"
+import {asFound, FolderEntry, FolderState, markEdited, markUncertain} from "@/manager/folder-state"
 import {createFolderWriter, FolderWriter} from "@/manager/folder-writer"
 import {Journal} from "@/manager/journal/git-journal"
 import {pathKey} from "@/manager/paths"
@@ -46,7 +46,7 @@ function judge({found: {hash, file}, id, current, earlier}: Unclear, versions: r
     if (base === null) {
         throw new ManagerError('BAD_RECORD', `The history has no version of the sample ${id}`, [id])
     }
-    return markEdited({id, hash: base.hash, size: base.size, mtimeMs})
+    return markUncertain({id, hash: base.hash, size: base.size, mtimeMs})
 }
 
 /** What is certain, or likely, about the folder without its state. */
@@ -68,8 +68,9 @@ interface Found {
     readonly hash: string
 }
 
-function entryFor({file: {size, mtimeMs}, hash}: Found, base: FolderEntry): FolderEntry {
-    return base.hash === hash ? {...base, size, mtimeMs} : markEdited(base)
+/** `mark` is for a file that does not have the content of the base. */
+function entryFor({file, hash}: Found, base: FolderEntry, mark: (base: FolderEntry) => FolderEntry): FolderEntry {
+    return base.hash === hash ? asFound(base, file) : mark(base)
 }
 
 /** Gives files to samples, the surest first. A file goes to one sample at most. */
@@ -89,7 +90,8 @@ class Attribution {
 }
 
 /**
- * Works out what the tool must have written to the folder, from the files' contents. Writes nothing. The
+ * Works out what the tool must have written to the folder, from the files' contents. A file with a content that its
+ * sample never had is matched by its place only, and its entry says that this is uncertain. Writes nothing. The
  * state it returns applies no change, so the folder counts as pending until it has been projected again.
  */
 export async function rebuildState(folder: string, journal: Journal, records: Records,
@@ -151,7 +153,8 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
     for (const [name, entry] of known) {
         const found = located.get(name)
         if (found) {
-            attribution.give(found, entryFor(found, entry))
+            // What is there now is an edit of what the notes say, and as certain as they are.
+            attribution.give(found, entryFor(found, entry, markEdited))
         }
     }
     const then = from === undefined ? null : await journal.records(from)
@@ -186,7 +189,7 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
     }
     for (const {found, base} of earlier.filter(({found: {hash}, base}) => hash === base.hash)) {
         if (attribution.isOpen(found, base.id)) {
-            attribution.give(found, entryFor(found, base))
+            attribution.give(found, asFound(base, found.file))
         }
     }
 
@@ -200,7 +203,7 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
         .map(({found, record: {id, content}}) => ({found, id, current: content})))
     for (const {found, base} of earlier) {
         if (attribution.isOpen(found, base.id)) {
-            attribution.give(found, entryFor(found, base))
+            attribution.give(found, entryFor(found, base, markUncertain))
         }
     }
     return {applied: null, entries: attribution.entries}

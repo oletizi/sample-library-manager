@@ -58,5 +58,11 @@ export interface Plan {
   readonly skipped: readonly Skip[]
   /** Every conflict that a resolve ends, also outside its path. Empty for other operations. */
   readonly settles: readonly Conflict[]
-  readonly needsConfirmation: boolean          // more than 100 samples affected, or more than one conflict settled
+  /**
+   * Edited files that a record takes in, but that only their place connects with a sample, since the folder's state was
+   * lost: each can be something else than an edit of the sample at its path. Empty for other operations.
+   */
+  readonly uncertain: readonly LibraryPath[]
+  /** If more than 100 samples are affected, more than one conflict is settled, or anything is uncertain. */
+  readonly needsConfirmation: boolean
 }

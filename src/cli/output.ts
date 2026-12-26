@@ -1,6 +1,7 @@
 /** How results are put into words, or into JSON. */
 import path from "node:path"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
+import {uncertainGroup} from "@/cli/uncertain-lines"
 import {CheckReport} from "@/manager/check"
 import {lastSeen} from "@/manager/deltas"
 import {LibraryStatus} from "@/manager/library-status"
@@ -141,7 +142,8 @@ export function statusLines(folder: string, status: LibraryStatus, live: readonl
     const explained = [...changed, ...unknown, ...gone, ...unsupported]
     const behind = waiting.filter(name => !explained.some(other => isUnder(name, other)))
     const found = [
-        ...group(EDITED, changed, true),
+        ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
+        ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain).map(edit => edit.path)),
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
             + 'use sample-library mv, not the Finder)', unknown, true),
         ...group(ABSENT, gone, true),

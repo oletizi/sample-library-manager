@@ -165,6 +165,8 @@ class CopyNames {
 class Recording {
     readonly ingests: DraftIngest[] = []
     readonly refused: LibraryPath[] = []
+    /** The files taken in that only their place connects with a sample. */
+    readonly uncertain: LibraryPath[] = []
     /** Paths of the library as it will be. */
     private readonly library: Occupancy
     private readonly disk: UnrecordedFiles
@@ -177,8 +179,9 @@ class Recording {
         this.copies = new CopyNames(this.library, this.disk, input.records.size + 2 * this.disk.count)
     }
 
-    continue(file: LibraryPath, record: SampleRecord): void {
-        this.ingest(file, record.id, record.path)
+    continue(edit: Edit, record: SampleRecord): void {
+        this.note(edit)
+        this.ingest(edit.path, record.id, record.path)
     }
 
     addUnknown(file: LibraryPath): void {
@@ -190,10 +193,12 @@ class Recording {
     }
 
     /** An edit that does not continue its sample becomes a new one, beside it or where the file is. */
-    branch({path: file, base}: Edit): void {
+    branch(edit: Edit): void {
+        const {path: file, base} = edit
         const record = this.input.records.get(base.id)
         const live = record && !record.deleted ? record : undefined
         if (!live && this.library.isFree(file) && this.disk.isFree(file, file)) {
+            this.note(edit)
             this.create(file, file)
             return
         }
@@ -201,7 +206,14 @@ class Recording {
         if (name === null) {
             this.taken(file)
         } else {
+            this.note(edit)
             this.create(file, name)
+        }
+    }
+
+    private note({path: file, base}: Edit): void {
+        if (base.uncertain) {
+            this.uncertain.push(file)
         }
     }
 
@@ -231,13 +243,18 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     const recording = new Recording(input, selected, sourceOf)
 
     const continued = continuations(edited, input)
-    continued.forEach((record, file) => recording.continue(file, record))
+    for (const edit of edited) {
+        const record = continued.get(edit.path)
+        if (record) {
+            recording.continue(edit, record)
+        }
+    }
     const beforeNewFiles = recording.ingests.length
     unknown.forEach(file => recording.addUnknown(file))
     const newFiles = recording.ingests.length - beforeNewFiles
     edited.filter(e => !continued.has(e.path)).forEach(edit => recording.branch(edit))
 
-    const {ingests, refused} = recording
+    const {ingests, refused, uncertain} = recording
     if (refused.length > 0) {
         throw pathTaken(refused)
     }
@@ -245,5 +262,5 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
         throw new ManagerError('NOTHING_TO_DO', 'There is nothing to record', op.paths)
     }
     const kind = ingests.length > newFiles ? 'edit' : 'add'
-    return assemblePlan(op, input, {kind, ingests, skipped, summary: `Record ${samples(ingests.length)}`})
+    return assemblePlan(op, input, {kind, ingests, skipped, uncertain, summary: `Record ${samples(ingests.length)}`})
 }
