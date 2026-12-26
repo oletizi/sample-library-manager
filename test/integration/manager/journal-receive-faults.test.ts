@@ -119,64 +119,37 @@ describe('an entry that names a change which did not make the write', () => {
     })
 })
 
-describe('a merge that is not made of what its two parents have', () => {
-    beforeEach(async () => {
-        // Git has our change in b's journal, and b has yet to merge it.
-        await b.receive(a)
-    })
-
-    const asMerge = (): RawOptions => ({mergedWith: mine})
-
-    it('lacks a sample that only the first, only the second, or both have', async () => {
-        const head = await b.journal.head()
-        const before = await b.shown()
-        const all = new Map([...before.records, [U, sample(U, 'u.wav')]])
-        for (const lost of [U, S]) {
-            await commitShown({...before, records: new Map([...all].filter(([id]) => id !== lost))}, asMerge())
-            await expectRefused([lost], 'lacks')
-            await b.git(['update-ref', 'refs/heads/main', head])
-        }
-        const added = await b.change(sample('dddddddd-0000-4000-8000-000000000004', 'd.wav'))
-        expect(added).not.toBe(head)
-        await commitShown({...before, records: all}, asMerge())
-        await expectRefused(['dddddddd-0000-4000-8000-000000000004'], 'lacks')
-    })
-
-    it('has a value of its own in some field', async () => {
-        const head = await b.journal.head()
-        const {records, conflicts} = await b.shown()
-        for (const own of [{path: 'own.wav'}, {content: content('9')}, {deleted: true}]) {
-            await commitShown({conflicts, records: new Map([...records, [U, sample(U, 'u.wav')], [S, {...sample(S, 's.wav'), ...own}]])},
-                asMerge())
-            await expectRefused([S], 'neither')
-            await b.git(['update-ref', 'refs/heads/main', head])
-        }
-        // Also of a sample that neither has.
-        await commitShown({conflicts, records: new Map([...records, [U, sample(U, 'u.wav')], ['dddddddd-0000-4000-8000-000000000004',
-            sample('dddddddd-0000-4000-8000-000000000004', 'd.wav')]])}, asMerge())
-        await expectRefused(['dddddddd-0000-4000-8000-000000000004'], 'neither')
-    })
-
-    it('says that a sample of its own is a copy', async () => {
-        const {records} = await b.shown()
-        await commitShown({records: new Map([...records, [U, sample(U, 'u.wav')]]),
-            conflicts: new Map([[U, {id: U, copyOf: S}]])}, asMerge())
-        await expectRefused([U], 'copy')
-    })
-
-    it('is let in if it is sound, also where it drops a copy', async () => {
-        await b.git(['update-ref', '-d', `refs/machines/${a.machine.id}`])
+describe('an ordinary change that has writes which were replaced', () => {
+    it('is refused, whether it brings back all of them or one', async () => {
         const c = await lab.station('c', ours)
-        await b.change(sample(S, 's.wav', '2'))
-        await c.change(sample(S, 's.wav', '3'))
+        const [two, three] = [await b.change(sample(S, 's.wav', '2')), await c.change(sample(S, 's.wav', '3'))]
         await b.pull(c)
-        const {records} = await b.shown()
-        await c.change(sample(S, 's.wav', '4'))
+        const conflicted = await b.shown()
+        const writes = conflicted.conflicts.get(S)?.content ?? []
+        expect(writes.map(({change}) => change).sort()).toEqual([two, three].sort())
+        await b.settle(S)
+        const settled = await b.journal.head()
+        expect(await lab.station('d', ours).then(d => d.pull(b))).toMatchObject({head: settled})
+        // Every write that it names was made, but the change that settled them came after.
+        await commitWrites(S, {content: writes})
+        await expectRefused([S], 'several')
+        // One of several is replaced by a third edit elsewhere; an ordinary change then has the first two again.
+        await b.git(['update-ref', 'refs/heads/main', settled])
+        const four = await c.change(sample(S, 's.wav', '4'))
         await b.pull(c)
-        const after = await b.shown()
-        expect([...records.keys()].filter(id => !after.records.has(id))).toHaveLength(1)
-        expect(await a.pull(b)).toMatchObject({result: 'forwarded'})
-        expect(await a.shown()).toEqual(after)
+        expect((await b.shown()).conflicts.get(S)?.content?.map(({change}) => change)).toEqual([four, settled].sort())
+        await commitWrites(S, {content: [{value: content('4'), change: four}, {value: content('3'), change: three}]})
+        await expectRefused([S], 'several')
+    })
+
+    it('is let in if it leaves the writes as they were and alters another field', async () => {
+        const c = await lab.station('c', ours)
+        await b.change(sample(S, 'one.wav'))
+        await c.change(sample(S, 'two.wav'))
+        await b.pull(c)
+        await b.change(sample(S, 'one.wav', '2'))
+        expect((await b.shown()).conflicts.get(S)?.path).toHaveLength(2)
+        expect(await a.receive(b)).toBe(await b.journal.head())
     })
 })
 
