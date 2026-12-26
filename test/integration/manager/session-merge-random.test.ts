@@ -415,7 +415,8 @@ async function session(seed: number, stations: readonly [Station, Station], tall
     }
 }
 
-const [first, count] = (process.env.SESSION_SEEDS ?? '1:3').split(':').map(Number)
+// In these three, everything happens that is counted.
+const [first, count] = (process.env.SESSION_SEEDS ?? '4:3').split(':').map(Number)
 
 test(`two machines that merge at random keep every edit and end alike (${count} seeds from ${first})`, async () => {
     const tally: Tally = {
