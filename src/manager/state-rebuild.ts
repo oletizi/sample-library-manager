@@ -92,7 +92,8 @@ class Attribution {
 /**
  * Works out what the tool must have written to the folder, from the files' contents. A file with a content that its
  * sample never had is matched by its place only, and its entry says that this is uncertain. So is one that cannot be read,
- * or may be in a folder that cannot. Writes nothing. The state it returns applies no change, so the folder counts as pending until it has been projected again.
+ * or may be in a folder that cannot. Writes nothing. The state it returns applies no change, so the folder counts as
+ * pending until it has been projected again.
  */
 export async function rebuildState(folder: string, journal: Journal, records: Records,
     {known = new Map(), pending, from}: Hints = {}): Promise<FolderState> {
