@@ -5,11 +5,13 @@
  * Which fields a change wrote comes from the product's writtenFields on both sides of the comparison. So a fault in
  * that does not show here, but only in the fixed tests of settling, and in those that name the fields themselves.
  */
+import {isDeepStrictEqual} from "node:util"
 import {mergeHistory} from "@/manager/merge/history-merger"
 import {Side} from "@/manager/merge/merge"
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
 import {ShownDelta} from "@/manager/merge/types"
-import {ChangeId} from "@/manager/types"
+import {findClashes} from "@/manager/paths"
+import {ChangeId, SampleRecord} from "@/manager/types"
 import {EMPTY, showPlainly, startHistory, State} from "../../unit/manager/merge/merge-fixtures"
 import {CONTENTS, randomChange, startGraph} from "../../unit/manager/merge/random-change"
 import {generator, pick} from "../../unit/manager/merge/random-library"
@@ -27,7 +29,7 @@ const GOALS = {
     'merged': 40, 'forwarded': 20, 'nothing new': 20, 'criss-cross merge': 5, 'side that holds a merge': 20,
     'two writes of one field on one side': 30, 'change dated before the one it was made after': 30,
     'conflict that both sides wrote': 15, 'settled as shown': 3, 'copy dropped by a merge': 2,
-    'only one of the two files altered': 5, 'several latest writes on one side': 10,
+    'sample set back to an earlier record': 5, 'whole history received at once': 14, 'only one of the two files altered': 5, 'several latest writes on one side': 10,
 }
 type Goal = keyof typeof GOALS
 const reached = new Map<string, number>()
@@ -97,6 +99,7 @@ async function run(seed: number): Promise<void> {
         if ((dates.get(head) ?? 0) > station.clock.now.getTime()) reach('change dated before the one it was made after')
         player.state = history.record(state, delta, player.head)
         graph.add(player.state, state)
+        pasts.push(player.state)
     }
 
     async function merge(ours: Player, theirs: Player): Promise<void> {
@@ -137,16 +140,26 @@ async function run(seed: number): Promise<void> {
         expectSame(await ours.station.shown(), showPlainly(history.writesOf(ours.state)))
     }
 
-    /** Now and then edits a sample again that is in conflict elsewhere: its copy there has then had its day. */
+    /** Edits a sample again that is in conflict elsewhere, if there is one: its copy there has then had its day. */
     async function editUnaware(player: Player, elsewhere: Player): Promise<void> {
         const id = [...elsewhere.state.shown.conflicts.values()].find(({content}) => content !== undefined)?.id
         const own = player.state.shown.records.get(id ?? '')
-        if (own !== undefined && !own.deleted && !player.state.shown.conflicts.has(own.id) && random(4) > 0) {
+        if (own !== undefined && !own.deleted && !player.state.shown.conflicts.has(own.id)) {
             await record(player, settleChange(player.state.shown, [{...own, content: pick(random, CONTENTS)}]))
             await merge(elsewhere, player)
         }
     }
 
+    /** What an undo asks for: a sample as it was in any earlier state, or nothing if its place is taken. */
+    function randomRevert({state: {shown}}: Player): SampleRecord | null {
+        const earlier = [...pick(random, pasts).shown.records.values()].filter(record =>
+            shown.records.has(record.id) && !isDeepStrictEqual(shown.records.get(record.id), record))
+        const record = earlier.length === 0 ? null : pick(random, earlier)
+        const isFree = record !== null && findClashes(new Map(shown.records).set(record.id, record).values()).length === 0
+        return isFree ? record : null
+    }
+
+    const pasts: State[] = [EMPTY]
     const merges: State[] = []
     const base: Player = {station: await lab.station(`${seed}-base`), state: EMPTY, head: ''}
     base.head = await base.station.journal.head()
@@ -177,6 +190,12 @@ async function run(seed: number): Promise<void> {
             await record(player, settleAsShown(player.state.shown, new Set([pick(random, conflicted)])))
             reach('settled as shown')
         } else {
+            const revert = random(4) === 0 ? randomRevert(player) : null
+            if (revert !== null) {
+                await record(player, settleChange(player.state.shown, [revert]))
+                reach('sample set back to an earlier record')
+                continue
+            }
             const change = randomChange(random, player.state, step)
             if (change !== null) {
                 await record(player, settleChange(player.state.shown, change.wanted))
@@ -191,6 +210,11 @@ async function run(seed: number): Promise<void> {
     const last = others[others.length - 1]
     await merge(last, first)
     expectSame(await last.station.shown(), await first.station.shown())
+    // A machine that was away from the start gets the whole history at once.
+    const away = await lab.station(`${seed}-away`)
+    expectSame(await away.pull(first.station), {head: first.head, result: 'forwarded'})
+    expectSame(await away.shown(), await first.station.shown())
+    reach('whole history received at once')
     expectSame(await first.station.journal.problems(), [])
 }
 

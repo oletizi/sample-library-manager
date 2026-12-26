@@ -116,6 +116,23 @@ async function checkNamedWrites(git: Git, entries: readonly ConflictEntry[], his
         })
 }
 
+/**
+ * Refuses an ordinary change after which a field has several writes other than those it had before. Such a change can
+ * only leave them as they are or replace them all by one of its own.
+ */
+async function checkKeptWrites(git: Git, changes: readonly LoggedChange[]): Promise<void> {
+    const altered = changes.filter(({parents}) => parents.length === 1).flatMap(({id: at, parents: [parent], files}) =>
+        [...files].filter(([file, {after}]) => after !== null && isIn(CONFLICTS, file))
+            .map(([file]) => ({id: path.posix.basename(file), at, parent})))
+    await withSamples(git, altered, ({id, at, parent}) => [{id, at}, {id, at: parent}], ({id, at, parent}, sampleAt) => {
+        const [before, after] = [sampleAt({id, at: parent}), sampleAt({id, at})].map(({conflicts}) => conflicts.get(id))
+        const field = FIELDS.find(name => (after?.[name]?.length ?? 0) > 1 && !isDeepStrictEqual(before?.[name], after?.[name]))
+        if (field !== undefined) {
+            throw bad(`The change ${at} gives ${id} several writes of its ${field} that it did not have before`, id)
+        }
+    })
+}
+
 /** What one change has of a sample: its writes, that it is only a copy, or nothing. */
 function kindOf({records, conflicts}: Shown, id: SampleId): SampleWrites | 'copy' | null {
     if (conflicts.get(id)?.copyOf !== undefined) {
@@ -157,20 +174,24 @@ function checkMergedSample({id, merge, parents}: MergedSample, sampleAt: SampleR
     }
 }
 
-/** The records that the second parent of each merge has and the merge has not. */
-async function lostFromSecond(git: Git, merges: readonly LoggedChange[]): Promise<readonly MergedSample[]> {
+/**
+ * The samples whose file in one folder differs between a merge and its second parent, in a way that the filter of
+ * git's diff names.
+ */
+async function differingFromSecond(git: Git, merges: readonly LoggedChange[], folder: string,
+                                   filter: string): Promise<readonly MergedSample[]> {
     if (merges.length === 0) {
         return []
     }
     const parentsOf = new Map(merges.map(({id, parents}) => [id, parents]))
-    const out = await git.run(['diff-tree', '--stdin', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=D'],
-        merges.map(({id, parents}) => `${id} ${parents[1]}\n`))
+    const out = await git.run(['diff-tree', '--stdin', '-r', '-z', '--no-renames', '--name-only', `--diff-filter=${filter}`,
+        '--', folder], merges.map(({id, parents}) => `${id} ${parents[1]}\n`))
     const found: MergedSample[] = []
     let merge: ChangeId = ''
-    for (const part of out.toString().split('\0')) {
+    for (const part of out.toString().split('\0').filter(text => text !== '')) {
         if (parentsOf.has(part)) {
             merge = part
-        } else if (isIn(RECORDS, part)) {
+        } else {
             found.push({id: path.posix.basename(part), merge, parents: parentsOf.get(merge) ?? []})
         }
     }
@@ -178,9 +199,15 @@ async function lostFromSecond(git: Git, merges: readonly LoggedChange[]): Promis
 }
 
 /**
- * Refuses a merge that lost a sample, or has something that neither of its parents has. Only the samples that differ
- * between a merge and its parents are read. The merge is not worked out again, as that would take the whole library
- * for each: one that leaves out one of several competing writes, or keeps one that was replaced, is not noticed.
+ * Refuses a merge that lost a sample, or has something that neither of its parents has.
+ *
+ * The samples that differ from the first parent are read, and of those that do not, the ones that could still break a
+ * rule: a record that only the second parent has is missing, or an entry that the second parent has not may make a
+ * copy of a sample that is real there. All else that equals the first parent has only what that has.
+ *
+ * What is not noticed: which of the two parents' writes a merge should have kept. It may leave out one of several
+ * competing writes, bring back one that was replaced, or keep one parent's old value though only the other parent
+ * changed that sample. To notice that, every merge would have to be worked out again.
  */
 async function checkMerges(git: Git, changes: readonly LoggedChange[]): Promise<void> {
     const merges = changes.filter(({parents}) => parents.length === 2)
@@ -191,7 +218,10 @@ async function checkMerges(git: Git, changes: readonly LoggedChange[]): Promise<
             samples.set(`${merge} ${id}`, {id, merge, parents})
         }
     }
-    for (const sample of await lostFromSecond(git, merges)) {
+    const lost = await differingFromSecond(git, merges, RECORDS.folder, 'D')
+    // Lower case leaves out those that are missing from the merge.
+    const entries = await differingFromSecond(git, merges, CONFLICTS.folder, 'd')
+    for (const sample of [...lost, ...entries]) {
         samples.set(`${sample.merge} ${sample.id}`, sample)
     }
     await withSamples(git, [...samples.values()],
@@ -223,6 +253,7 @@ export async function checkReceived(git: Git, known: readonly string[], head: Ch
     // From here on, the name of every file that a change altered is known to be that of a sample's.
     const entries = await readTexts(git, changes)
     await checkNamedWrites(git, entries, history)
+    await checkKeptWrites(git, changes)
     await checkMerges(git, changes)
     checkShown(head, await readShown(git, head))
 }
