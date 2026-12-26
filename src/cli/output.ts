@@ -3,6 +3,7 @@ import path from "node:path"
 import {quoted} from "@/cli/args"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
+import {inTheWayGroup} from "@/cli/in-the-way-lines"
 import {plain} from "@/cli/plain"
 import {uncertainGroup} from "@/cli/uncertain-lines"
 import {CheckReport} from "@/manager/check"
@@ -104,6 +105,8 @@ const REASONS: Record<Skip['reason'], string> = {
     'changed-since': 'a later change altered it, so that part was left as it is now',
     'path-taken': 'another file is in the way',
     unreadable: 'it cannot be read, or is in a folder that cannot; make that readable',
+    'sample-there': 'the library has a sample of its own there; give your file another name and record it under that, and the '
+        + 'sample is put in its place',
     'still-changing': 'it was written moments ago and may still be being written; try again shortly',
 }
 
@@ -172,21 +175,24 @@ function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) 
 /** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
 export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
-    const {samples, bytes, pending, waiting, tooLong, lastCopies, conflicts, scan} = status
+    const {samples, bytes, pending, waiting, tooLong, inTheWay, lastCopies, conflicts, scan} = status
     const {edited, unknown, missing, unsupported, unreadable} = scan
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
-    const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
+    const theirPlaces = new Set(inTheWay.flatMap(({samples: names}) => names))
+    const gone = missing.filter(name => !theirPlaces.has(name) && !unsupported.some(other => isUnder(name, other)))
+    const isInTheWay = new Set(inTheWay.map(file => file.path))
     const explained = [...changed, ...unknown, ...gone, ...unsupported]
     const isHidden = hiddenBy(unreadable)
     const isTooLong = new Set(tooLong)
-    const behind = waiting.filter(name => !isTooLong.has(name) && !isHidden(name)
+    const behind = waiting.filter(name => !isTooLong.has(name) && !theirPlaces.has(name) && !isHidden(name)
         && !explained.some(other => isUnder(name, other)))
     const found = [
         ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
         ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain)),
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
-            + 'use sample-library mv, not the Finder)', unknown, true),
+            + 'use sample-library mv, not the Finder)', unknown.filter(name => !isInTheWay.has(name)), true),
+        ...inTheWayGroup(folder, inTheWay),
         ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files, or names that are too long or unusable); rename or remove them',
             unsupported, true),

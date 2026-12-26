@@ -80,7 +80,7 @@ describe('planRecord', () => {
         const plan = planRecord(record(), input, sourceOf, settled)
         expect(plan.ingests.map(i => i.record.path)).toEqual(['new.wav'])
         expect(plan.skipped).toEqual(
-            ['A.wav', 'B', 'New.wav'].map(path => ({path, reason: 'path-taken'})))
+            ['A.wav', 'B', 'New.wav'].map(path => ({path, reason: 'sample-there'})))
         expect(thrown(() => planRecord(record('a.wav', 'B'), input, sourceOf, settled)))
             .toMatchObject({code: 'PATH_TAKEN', details: ['A.wav', 'B']})
     })

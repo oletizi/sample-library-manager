@@ -8,7 +8,15 @@ import {FolderScan, scanFolder} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
+import {occupancyOf} from "@/manager/planner"
 import {ChangeId, Conflict, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+
+/** A file that the library does not know, where it has samples of its own, or needs a folder for them or is one. */
+export interface FileInTheWay {
+    readonly path: LibraryPath
+    /** Sorted, and never empty. `record` leaves the file alone as long as they are there. */
+    readonly samples: readonly LibraryPath[]
+}
 
 export interface LibraryStatus {
     readonly head: ChangeId
@@ -28,6 +36,8 @@ export interface LibraryStatus {
     readonly waiting: readonly LibraryPath[]
     /** Those of `waiting` whose path is too long for this disk, with the folder that they are in. Another may take it. */
     readonly tooLong: readonly LibraryPath[]
+    /** Those of the unknown files in `scan` that are where a sample belongs. */
+    readonly inTheWay: readonly FileInTheWay[]
     /** Files of deleted samples that stay because the store has lost their content: they may be the only copies. */
     readonly lastCopies: readonly LibraryPath[]
     /** What machines changed without knowing of one another, by path, as the journal has it. */
@@ -75,6 +85,16 @@ export async function findWaiting(folder: string, records: ReadonlyMap<SampleId,
     return {waiting: sorted, tooLong: sorted.filter((_, index) => !isHeld[index]), lastCopies: lastCopies.sort()}
 }
 
+function findInTheWay(live: readonly SampleRecord[], unknown: readonly LibraryPath[]): readonly FileInTheWay[] {
+    // By the rule that `record` has for them.
+    const occupancy = occupancyOf(live)
+    const pathOf = new Map(live.map(({id, path}) => [id, path]))
+    return unknown.flatMap(file => {
+        const samples = [...new Set(occupancy.others(file))].flatMap(id => pathOf.get(id) ?? []).sort()
+        return samples.length === 0 ? [] : [{path: file, samples}]
+    })
+}
+
 /** Changes whenever the state file is replaced. */
 async function markOf(file: string): Promise<string> {
     const found = await statsIfAny(lstat, file)
@@ -109,7 +129,7 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
                 const live = [...records.values()].filter(record => !record.deleted)
                 return {
                     head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
-                    pending: state.applied !== head, conflicts, scan, ...waiting,
+                    pending: state.applied !== head, conflicts, scan, inTheWay: findInTheWay(live, scan.unknown), ...waiting,
                 }
             }
         } catch (e) {

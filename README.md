@@ -98,6 +98,10 @@ made again from the files. A file whose audio its sample never had is then match
 may be an edit of that sample, but also of another one, or a file of your own. `status` lists such files apart, with what
 to type if one is something else, and `record` asks before it takes one for an edit.
 
+If a new file of yours has the name of a sample that is in the library, such as one that came from another machine, `record`
+leaves it alone and the sample is not in the folder. `status` shows how to give your file another name; once that is
+recorded, the sample is put in its place.
+
 A file that is locked, or in a read-only folder, stays where it is when the library would move or delete it. The
 rest of the change is carried out, `status` lists the file as not up to date, and the next change tries it again.
 

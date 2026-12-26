@@ -192,6 +192,8 @@ class CopyNames {
 class Recording {
     readonly ingests: DraftIngest[] = []
     readonly refused: LibraryPath[] = []
+    /** Named new files that are where the library has a sample. */
+    readonly ofOthers: LibraryPath[] = []
     /** The files taken in that only their place connects with a sample. */
     readonly uncertain: LibraryPath[] = []
     /** Paths of the library as it will be. */
@@ -215,7 +217,7 @@ class Recording {
         if (this.library.isFree(file)) {
             this.create(file, file)
         } else {
-            this.taken(file, file)
+            this.sampleThere(file)
         }
     }
 
@@ -241,6 +243,15 @@ class Recording {
     private note({path: file, base}: Edit): void {
         if (base.uncertain) {
             this.uncertain.push(file)
+        }
+    }
+
+    /** The library has a sample where this new file is, and the owner has to choose another name. */
+    private sampleThere(file: LibraryPath): void {
+        if (this.selected.isNamed(file)) {
+            this.ofOthers.push(file)
+        } else {
+            this.selected.skipped.push({path: file, reason: 'sample-there'})
         }
     }
 
@@ -282,7 +293,11 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     const newFiles = recording.ingests.length - beforeNewFiles
     edited.filter(e => !continued.has(e.path)).forEach(edit => recording.branch(edit))
 
-    const {ingests, refused, uncertain} = recording
+    const {ingests, refused, ofOthers, uncertain} = recording
+    if (ofOthers.length > 0) {
+        throw new ManagerError('PATH_TAKEN', `The library has a sample of its own at ${ofOthers.map(p => JSON.stringify(p)).join(', ')}. `
+            + 'Give your file another name and record it under that; then the sample is put in its place', ofOthers)
+    }
     if (refused.length > 0) {
         throw pathTaken(refused)
     }
