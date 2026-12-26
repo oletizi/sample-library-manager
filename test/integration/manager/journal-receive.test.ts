@@ -97,6 +97,7 @@ describe('refuses received records, entries or messages that cannot be read', ()
 
     it.each<[string, Record<string, string | null>, readonly string[]]>([
         ['a record with other text', {[journalFile(T)]: 'nonsense\n'}, [T]],
+        ['a record with too long a name', {[journalFile(T)]: serializeRecord(sample(T, `${'x'.repeat(256)}/t.wav`))}, [T]],
         ['a record in the wrong folder', {[`records/00/00/${T}`]: text(T)}, [T]],
         ['a record under no ID', {'records/aa/aa/x': text(T)}, ['x']],
         ['an entry with other text', {[conflictFile(T)]: 'nonsense\n'}, [T]],

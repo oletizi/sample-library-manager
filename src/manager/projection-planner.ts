@@ -1,5 +1,6 @@
 import {lstat} from "node:fs/promises"
 import path from "node:path"
+import {canHold} from "@/manager/disk-names"
 import {errorCode, mapLimited} from "@/manager/files"
 import {DiskFile, FolderListing, hashDiskFiles, listFolder, locate, looksUnchanged} from "@/manager/folder-scanner"
 import {asFound, FolderEntry, isEdited, markEdited} from "@/manager/folder-state"
@@ -118,6 +119,9 @@ function obstacles(folder: string, listing: FolderListing, trackedKeys: Readonly
     }
 
     return async to => {
+        if (!await canHold(folder, to.name)) {
+            return true
+        }
         if ([to.path, ...foldersAbove(to.path)].some(name => unsupported.has(name))) {
             return true
         }

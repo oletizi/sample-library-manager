@@ -101,6 +101,11 @@ to type if one is something else, and `record` asks before it takes one for an e
 A file that is locked, or in a read-only folder, stays where it is when the library would move or delete it. The
 rest of the change is carried out, `status` lists the file as not up to date, and the next change tries it again.
 
+A file or folder name can have up to 255 plain letters, fewer with accents or in other scripts. A file whose name is
+longer is left alone and listed by `status`. Each system also limits how long a whole path may be, counted from the top of
+the disk. A sample whose path is too long for one machine's disk stays in the library: `status` lists it there, its old file
+stays where it was, and `mv` to a shorter path, `undo` or `rm` settle it. Other machines may have room for that path.
+
 Names that differ only in letter case or Unicode form count as the same, as they do on a Mac: `straße.wav` and
 `STRASSE.wav` too.
 
@@ -141,7 +146,7 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked or in a read-only folder), or are missing; or something failed before the folder was up to date, which the next change finishes |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, or has too long a path for this disk), or are missing; or something failed before the folder was up to date, which the next change finishes |
 
 ## For programs
 

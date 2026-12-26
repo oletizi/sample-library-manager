@@ -8,7 +8,7 @@ import {listFolder, locate, OnUnreadable, scanFolder, tolerantHash, UNREADABLE_H
 import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
-import {findWaiting} from "@/manager/library-status"
+import {findWaiting, Unfollowed} from "@/manager/library-status"
 import {findMisshown} from "@/manager/merge/show"
 import {isUnder} from "@/manager/paths"
 import {CommandRunner} from "@/manager/process"
@@ -36,6 +36,7 @@ export interface CheckReport {
     readonly absent: readonly LibraryPath[]
     /** As in LibraryStatus. */
     readonly waiting: readonly LibraryPath[]
+    readonly tooLong: readonly LibraryPath[]
     readonly lastCopies: readonly LibraryPath[]
     /** Files and folders of the sample folder that could not be read, so that nothing is known of them. */
     readonly unreadable: readonly string[]
@@ -60,7 +61,7 @@ const FILES_AT_ONCE = 8
 
 interface Comparison extends Pick<CheckReport, 'edited' | 'absent'> {
     /** Finds the samples that are waiting, once it is known which contents the store lacks. */
-    readonly waitingWithout: (bad: ReadonlySet<ContentHash>) => ReturnType<typeof findWaiting>
+    readonly waitingWithout: (bad: ReadonlySet<ContentHash>) => Promise<Unfollowed>
 }
 
 /** The samples whose file differs from what the tool wrote, and the live samples that have no file. */
@@ -98,7 +99,7 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps,
         ...[...now.state.entries.keys()].filter(name => !files.has(name))])
     return {
         edited: edited.filter((_, index) => differs[index]).map(edit => edit.path).sort(), absent,
-        waitingWithout: bad => findWaiting(now.records, now.state, changed, async ({hash}) => !bad.has(hash)),
+        waitingWithout: bad => findWaiting(folder, now.records, now.state, changed, async ({hash}) => !bad.has(hash)),
     }
 }
 
@@ -154,7 +155,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const suspects = contents.filter((_, index) => first[index] !== 'sound')
     const unreadable = new Set<string>()
     const {edited, absent, waitingWithout} = await unlessReported(() => compare(deps, unreadable),
-        {edited: [], absent: [], waitingWithout: async () => ({waiting: [], lastCopies: []})})
+        {edited: [], absent: [], waitingWithout: async () => ({waiting: [], tooLong: [], lastCopies: []})})
     // Once more: a good copy may have come in meanwhile.
     const second = await conditions(suspects)
 

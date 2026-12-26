@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto"
 import {link, lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
+import {canHold, isTooLong} from "@/manager/disk-names"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, isDenied, mapLimited, moveWithoutReplacing, PROBE_PREFIX} from "@/manager/files"
 import {isIgnored} from "@/manager/folder-scanner"
@@ -8,8 +9,8 @@ import {statsIfAny} from "@/manager/layout"
 import {NAME_BYTES, nameBytes} from "@/manager/paths"
 
 /**
- * Changes the sample folder without ever replacing a file or following a link. What the system does not allow,
- * as with a locked file or a read-only folder, is not done and no error: the caller has to go on without it.
+ * Changes the sample folder without ever replacing a file or following a link. What the system does not allow, as with
+ * a locked file, a read-only folder or too long a path, is not done and no error: the caller has to go on without it.
  */
 export interface FolderWriter {
     /**
@@ -131,7 +132,7 @@ export function createFolderWriter(folder: string): FolderWriter {
             await moveWithoutReplacing(from, target)
             return true
         } catch (e) {
-            if (isDenied(e)) {
+            if (isDenied(e) || isTooLong(e)) {
                 closed.add(dir)
             } else if (!(e instanceof ManagerError && e.code === 'PATH_TAKEN')) {
                 throw e
@@ -187,7 +188,9 @@ export function createFolderWriter(folder: string): FolderWriter {
 
     async function freeNameBeside(name: string): Promise<string> {
         for (const dir of [...foldersAbove(name), '.']) {
-            if (closed.has(dir) || !await unlessDenied(() => isRealFolder(dir, true))) {
+            // Any name that is tried here is about as long.
+            const isUsable = !closed.has(dir) && await canHold(folder, path.join(dir, recoveredName(path.basename(name), 1000)))
+            if (!isUsable || !await unlessDenied(() => isRealFolder(dir, true))) {
                 continue
             }
             for (let number = 1; ; number++) {

@@ -55,12 +55,12 @@ export function onOtherDisk(folder: string, data: string): ManagerError {
         + 'between them by renaming, so both must be on one', [folder, data])
 }
 
-/** Null if there is nothing, or only a link that leads nowhere. */
+/** Null if there is nothing, or only a link that leads nowhere. Nor is there anything at a path that is too long. */
 export async function statsIfAny(look: (file: string) => Promise<Stats>, file: string): Promise<Stats | null> {
     try {
         return await look(file)
     } catch (e) {
-        if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(errorCode(e) ?? '')) {
+        if (['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG'].includes(errorCode(e) ?? '')) {
             return null
         }
         throw e

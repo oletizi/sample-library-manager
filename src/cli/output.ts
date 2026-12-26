@@ -1,7 +1,9 @@
 /** How results are put into words, or into JSON. */
 import path from "node:path"
+import {quoted} from "@/cli/args"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
+import {plain} from "@/cli/plain"
 import {uncertainGroup} from "@/cli/uncertain-lines"
 import {CheckReport} from "@/manager/check"
 import {lastSeen} from "@/manager/deltas"
@@ -117,8 +119,8 @@ export function resultLines({change, affected, skipped, kept, missing}: ApplyRes
         settled > 0 ? `Done: change ${short(change)}, ${conflictCount(settled)} settled.`
             : affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
         ...group('Left out', skipLines(skipped)),
-        ...group('Left as they were in the folder: another file or an edit is there, or the file is locked or in a '
-            + 'read-only folder (see status)', kept),
+        ...group('Left as they were in the folder: another file or an edit is there, the file is locked or in a '
+            + 'read-only folder, or the path is too long for this disk (see status)', kept),
         ...group('The stored audio is missing, so these were not written (see check)', missing),
     ]
 }
@@ -133,15 +135,30 @@ const WAITING = 'Not up to date in the folder. Another file is in the way (recor
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
+const TOO_LONG = 'Their path is too long for this disk, so these samples are in the library, but not in the folder under that '
+    + 'path; a file that a sample already had stays where it was. Give them shorter paths, or move the library folder to a '
+    + 'place with a shorter path'
+
+/** Samples whose path the disk cannot hold, and what to type about one. */
+function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) => string): string[] {
+    // A name with control characters is not printed as it is, so a command with it would name something else.
+    const example = names.find(name => plain(name) === name)
+    return [
+        ...group(TOO_LONG, names, true),
+        ...example === undefined ? [] : [`    To give one a shorter path, type for example: sample-library mv ${typed(example)} <shorter path>`],
+    ]
+}
+
 /** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
 export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
-    const {samples, bytes, pending, waiting, lastCopies, conflicts, scan: {edited, unknown, missing, unsupported}} = status
+    const {samples, bytes, pending, waiting, tooLong, lastCopies, conflicts, scan: {edited, unknown, missing, unsupported}} = status
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
     const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
     const explained = [...changed, ...unknown, ...gone, ...unsupported]
-    const behind = waiting.filter(name => !explained.some(other => isUnder(name, other)))
+    const isTooLong = new Set(tooLong)
+    const behind = waiting.filter(name => !isTooLong.has(name) && !explained.some(other => isUnder(name, other)))
     const found = [
         ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
         ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain)),
@@ -150,6 +167,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files, or names that are too long or unusable); rename or remove them',
             unsupported, true),
+        ...tooLongGroup(tooLong, typed),
         ...group(WAITING, behind, true),
         ...group(LAST_COPIES, lastCopies, true),
     ]
@@ -171,10 +189,13 @@ export function leftOutLines(names: readonly string[]): string[] {
 
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, missing, damaged, affected, journal, mismatched, edited, absent, waiting, lastCopies, unreadable, sharesBlocks,
+        ok, missing, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
-    const told = new Set([...edited, ...absent])
+    const isTooLong = new Set(tooLong)
+    // The next change does not put one back whose path is too long.
+    const gone = absent.filter(name => !isTooLong.has(name))
+    const told = new Set([...edited, ...absent, ...tooLong])
     const headline = !ok ? 'Problems were found.'
         : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
     return [
@@ -185,8 +206,9 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Problems in the history', journal),
         ...group('Samples that are not shown as the history says they should be', mismatched),
         ...group('Could not be read in the folder', unreadable),
-        ...group(ABSENT, absent, true),
+        ...group(ABSENT, gone, true),
         ...group(EDITED, edited, true),
+        ...tooLongGroup(tooLong, quoted),
         ...group(WAITING, waiting.filter(name => !told.has(name)), true),
         ...group(LAST_COPIES, lastCopies, true),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
