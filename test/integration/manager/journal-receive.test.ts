@@ -44,7 +44,7 @@ afterAll(() => lab.cleanUp())
 async function expectRefused(details: unknown = expect.anything(), times = 1): Promise<void> {
     const before = await a.refs()
     for (let tries = 0; tries < times; tries++) {
-        await expect(a.receive(b)).rejects.toMatchObject({code: 'BAD_RECORD', details})
+        await expect(a.receive(b)).rejects.toMatchObject({code: 'JOURNAL_REFUSED', details})
         expect(await a.refs()).toBe(before)
     }
     expect(await a.journal.problems()).toEqual([])
@@ -261,7 +261,7 @@ describe('the folder and the machine are data', () => {
     it('refuses a machine whose ID could be more than a part of a ref', async () => {
         const before = await a.refs()
         for (const machine of ['', '-b', '..', 'a/b', 'a.lock', 'a b', 'B', 'é', 'a\nb', 'a\0', '@{1}', '*', 'x'.repeat(65)]) {
-            await expect(a.journal.receive(b.dir, machine)).rejects.toMatchObject({code: 'BAD_RECORD', details: [machine]})
+            await expect(a.journal.receive(b.dir, machine)).rejects.toMatchObject({code: 'JOURNAL_REFUSED', details: [machine]})
         }
         expect(await a.refs()).toBe(before)
     })
@@ -284,7 +284,7 @@ describe('the folder and the machine are data', () => {
                 fs.writeFileSync(path.join(dir, 'hooks', hook), `#!/bin/sh\n${command}\n`, {mode: 0o755})
             }
         }
-        await expect(a.receive(b)).rejects.toMatchObject({code: 'BAD_RECORD'})
+        await expect(a.receive(b)).rejects.toMatchObject({code: 'JOURNAL_REFUSED'})
         expect(fs.existsSync(marker)).toBe(false)
         // Without our limits, git does run it.
         await runner.run('git', [`--git-dir=${b.dir}`, 'cat-file', '-p', oid]).catch(() => undefined)

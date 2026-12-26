@@ -5,7 +5,7 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {historyOf} from "@/manager/journal/altered-files"
 import {isMachineId} from "@/manager/journal/change-meta"
-import {readFormat, requireFormat} from "@/manager/journal/format"
+import {formatProblem, readFormat} from "@/manager/journal/format"
 import {Git, NO_COMMIT} from "@/manager/journal/git"
 import {BRANCH, CHECKED, hasText, RECEIVED} from "@/manager/journal/journal-reader"
 import {checkReceived} from "@/manager/journal/received-check"
@@ -19,9 +19,16 @@ const LOCAL_ONLY = ['-c', 'protocol.allow=never', '-c', 'protocol.file.allow=alw
 /** The same for the git that reads the other journal, which does not get our settings. */
 const LOCAL_ONLY_ENV = {GIT_ALLOW_PROTOCOL: 'file', GIT_NO_LAZY_FETCH: '1'}
 
-function bad(reason: string, ...details: readonly string[]): ManagerError {
-    return new ManagerError('BAD_RECORD', reason, details)
+/** `advice` is what the owner can do about it. */
+function refused(reason: string, advice: string, ...details: readonly string[]): ManagerError {
+    return new ManagerError('JOURNAL_REFUSED', `${reason}. ${advice}`, details)
 }
+
+function bad(reason: string, ...details: readonly string[]): ManagerError {
+    return refused(reason, 'Run sample-library check on that machine to see what is wrong with its history', ...details)
+}
+
+const ID_ADVICE = 'Every machine has an ID of its own, which is in machine.json in its library data'
 
 /** Refuses a folder without a journal, and gives its absolute path, which git cannot take for an option or a URL. */
 async function journalFolder(from: string): Promise<string> {
@@ -68,25 +75,35 @@ async function check(git: Git, folder: string, head: ChangeId, earlier: ChangeId
     if ((await git.text(['cat-file', '-t', head])).trim() !== 'commit') {
         throw bad(`The branch of the journal at ${folder} does not lead to a change`, folder)
     }
-    requireFormat(await readFormat(git, head), folder)
+    const problem = formatProblem(await readFormat(git, head), folder)
+    if (problem !== null) {
+        throw new ManagerError('JOURNAL_REFUSED', problem, ['format'])
+    }
     if ((await lines(git, ['rev-list', '--max-parents=0', BRANCH, head])).length !== 1) {
-        throw bad(`The journal at ${folder} is not of the same library: its history begins with another change`, folder)
+        throw refused(`The journal at ${folder} is not of the same library: its history begins with another change`,
+            'Only machines whose libraries began as copies of one another can be merged', folder)
     }
     const history = await historyOf(git, head)
     if (earlier !== null && !history.has(earlier)) {
-        throw bad(`The journal at ${folder} has lost changes: it does not have ${earlier}, which was received from it before`,
-            folder, earlier)
+        throw refused(`The journal at ${folder} is older than what was received from that machine before, and lacks changes that `
+            + 'it had then: perhaps it was restored from a backup',
+            'On that machine, merge the changes of this machine into it first; then its own can be merged here', folder, earlier)
     }
     await checkReceived(git, CHECKED, head, history)
 }
 
 /**
  * Fetches the head of the journal in a folder to the ref of the machine that it is of. Everything that comes with it
- * is checked while only a temporary ref leads to it, so whatever a ref of a machine leads to can be read.
+ * is checked while only a temporary ref leads to it, so whatever a ref of a machine leads to can be read. If anything
+ * is wrong with it, it is JOURNAL_REFUSED and nothing is altered. `own` is the ID of this machine.
  */
-export async function receiveHistory(git: Git, from: string, machine: string): Promise<ChangeId> {
+export async function receiveHistory(git: Git, from: string, machine: string, own: string): Promise<ChangeId> {
     if (!isMachineId(machine)) {
-        throw bad(`Not the ID of a machine: ${JSON.stringify(machine)}`, machine)
+        throw refused(`Not the ID of a machine: ${JSON.stringify(machine)}`, ID_ADVICE, machine)
+    }
+    // Later it would be asked whether that machine has lost changes, and the answer would be about another one.
+    if (machine === own) {
+        throw refused('The ID that was given for the other machine is the ID of this machine itself', ID_ADVICE, machine)
     }
     const folder = await journalFolder(from)
     const target = `${RECEIVED}/${machine}`
@@ -102,6 +119,7 @@ export async function receiveHistory(git: Git, from: string, machine: string): P
     } catch (e) {
         // The first failure is the one to report, even if tidying up fails too.
         await git.run(['update-ref', '-d', ref]).catch(() => undefined)
-        throw e
+        // What is read here for the first time is theirs, and so is the fault.
+        throw e instanceof ManagerError && e.code === 'BAD_RECORD' ? bad(e.message, ...e.details) : e
     }
 }

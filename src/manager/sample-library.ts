@@ -69,7 +69,7 @@ export interface SampleLibrary {
     apply(plan: Plan): Promise<ApplyResult>
     /**
      * Takes in what another machine has recorded, given the folder of its journal and its ID, and brings the folder
-     * up to date. If the journal is refused, nothing at all has changed. What fails once the head has moved gives
+     * up to date. If the journal is JOURNAL_REFUSED, nothing at all has changed. What fails once the head has moved gives
      * RECORDED_NOT_APPLIED, as with `apply`. No audio is fetched: what the store lacks is in `missing`.
      */
     mergeFrom(journal: string, machine: string): Promise<MergeResult>
@@ -296,10 +296,24 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
     }
 
+    /** Takes in another machine's history, or tells whose was refused. */
+    async function receive(from: string, sender: string): Promise<ChangeId> {
+        try {
+            return await journal.receive(from, sender)
+        } catch (e) {
+            if (!(e instanceof ManagerError) || e.code !== 'JOURNAL_REFUSED') {
+                throw e
+            }
+            const name = (await journal.changes()).find(change => change.machine === sender)?.machineName
+            const whose = name === undefined ? `the machine ${sender}` : `the machine ${JSON.stringify(name)}`
+            throw new ManagerError(e.code, `The changes of ${whose} were refused, and nothing was changed here. ${e.message}`, e.details)
+        }
+    }
+
     /** Calls `onRecorded` as soon as the head has moved. */
     async function mergeLocked(from: string, sender: string, onRecorded: (change: ChangeId) => void): Promise<MergeResult> {
         // First of all, so that a journal that is refused leaves everything as it was, even what is pending.
-        const theirs = await journal.receive(from, sender)
+        const theirs = await receive(from, sender)
         deps.onStep('stored')
         const {head, state, finished} = await settle()
         const earlier = finished ?? NOTHING_LEFT

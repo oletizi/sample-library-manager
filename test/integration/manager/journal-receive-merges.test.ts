@@ -70,7 +70,7 @@ async function expectRefused({station}: Forged, id: SampleId, message: string): 
     const target = await lab.station('target', receiver)
     const before = await target.refs()
     await expect(target.receive(station)).rejects.toMatchObject(
-        {code: 'BAD_RECORD', details: [id], message: expect.stringContaining(message)})
+        {code: 'JOURNAL_REFUSED', details: [id], message: expect.stringContaining(message)})
     expect(await target.refs()).toBe(before)
 }
 
@@ -142,6 +142,6 @@ it('refuses a merge that alters no file and so loses what the second parent made
     await forger.commitRaw({[journalFile(Q_ONLY)]: serializeRecord(sample(Q_ONLY, 'q.wav'))},
         {mergedWith: await edited.journal.head()})
     const before = await edited.shown()
-    await expect(edited.pull(forger)).rejects.toMatchObject({code: 'BAD_RECORD', details: [x]})
+    await expect(edited.pull(forger)).rejects.toMatchObject({code: 'JOURNAL_REFUSED', details: [x]})
     expect(await edited.shown()).toEqual(before)
 })

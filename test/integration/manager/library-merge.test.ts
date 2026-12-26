@@ -103,7 +103,7 @@ it('changes nothing if the journal is refused, not even what was pending', async
     const stranger = createLibraryLab()
     try {
         await stranger.init({'x.wav': 'x'})
-        expect(await refusal(mergeOnly(ours, stranger))).toMatchObject({code: 'BAD_RECORD'})
+        expect(await refusal(mergeOnly(ours, stranger))).toMatchObject({code: 'JOURNAL_REFUSED'})
         expect(await refusal(library.mergeFrom(path.join(stranger.root, 'none'), machineOf(theirs))))
             .toMatchObject({code: 'NO_LIBRARY'})
     } finally {

@@ -4,6 +4,8 @@ export type ErrorCode =
     | 'BAD_PATH'
     | 'PATH_TAKEN'
     | 'BAD_RECORD'
+    /** The journal of another machine cannot be taken in, and nothing was changed here. */
+    | 'JOURNAL_REFUSED'
     | 'COMMAND_FAILED'
     | 'TOOL_MISSING'
     | 'STALE_PLAN'

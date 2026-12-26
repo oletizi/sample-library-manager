@@ -46,7 +46,7 @@ afterAll(() => lab.cleanUp())
 async function expectRefused(details: unknown, message = ''): Promise<void> {
     const before = await a.refs()
     await expect(a.receive(b)).rejects.toMatchObject(
-        {code: 'BAD_RECORD', details, message: expect.stringContaining(message)})
+        {code: 'JOURNAL_REFUSED', details, message: expect.stringContaining(message)})
     expect(await a.refs()).toBe(before)
 }
 

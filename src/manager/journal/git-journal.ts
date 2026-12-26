@@ -159,7 +159,7 @@ export class GitJournal implements Journal {
     }
 
     receive(from: string, machine: string): Promise<ChangeId> {
-        return receiveHistory(this.git, from, machine)
+        return receiveHistory(this.git, from, machine, this.machine.id)
     }
 
     side(head: ChangeId, other: ChangeId): Promise<Side> {
