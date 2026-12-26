@@ -27,10 +27,17 @@ export interface FolderListing {
     readonly unsupported: readonly string[]
 }
 
+export interface EditedFile {
+    readonly path: LibraryPath
+    /** Its name on disk, relative to the folder, if that is spelled otherwise. */
+    readonly onDisk?: string
+    readonly base: FolderEntry
+}
+
 export interface FolderScan {
     /** Files in the state that are not in the folder. */
     readonly missing: readonly LibraryPath[]
-    readonly edited: readonly {path: LibraryPath; base: FolderEntry}[]
+    readonly edited: readonly EditedFile[]
     /** Files the state does not know. */
     readonly unknown: readonly LibraryPath[]
     /** As they are named on disk. */
@@ -259,7 +266,8 @@ export async function scanListing(folder: string, listing: FolderListing, state:
     const known = new Set(located.values())
     return {
         missing,
-        edited: doubtful.filter(({base}, index) => hashes[index] !== base.hash).map(({path, base}) => ({path, base})),
+        edited: doubtful.filter(({base}, index) => hashes[index] !== base.hash)
+            .map(({path, base, file: {name}}) => ({path, ...name === path ? {} : {onDisk: name}, base})),
         unknown: listing.files.filter(file => !known.has(file)).map(file => file.path),
         unsupported: listing.unsupported,
     }

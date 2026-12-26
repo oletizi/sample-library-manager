@@ -144,7 +144,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
     const behind = waiting.filter(name => !explained.some(other => isUnder(name, other)))
     const found = [
         ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
-        ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain).map(edit => edit.path)),
+        ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain)),
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
             + 'use sample-library mv, not the Finder)', unknown, true),
         ...group(ABSENT, gone, true),

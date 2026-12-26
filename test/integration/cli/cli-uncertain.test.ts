@@ -3,7 +3,7 @@ import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import {carryOut, createLibraryLab, LibraryLab, listed, hashes} from "../manager/library-lab"
-import {createTwin, pull, stateOf} from "../manager/twin-lab"
+import {createTwin, edit, pull, stateOf} from "../manager/twin-lab"
 import {Ran, run, RunOptions} from "./cli-lab"
 
 jest.mock('node:fs/promises', () =>
@@ -105,6 +105,78 @@ describe.each(['root', 'folder'] as const)('typed in the %s', where => {
         expect(commands).toHaveLength(1)
         await type(commands[0], options())
         expect(await listed(await ours.open())).toEqual(hashes({...FILES, [NEW]: 'a file of the owner'}))
+    })
+})
+
+describe('what status says that record does with an edit', () => {
+    const KICK = 'Drums/kick.wav'
+    const COPY = 'Drums/kick (edited copy).wav'
+    let lab: LibraryLab
+    let twin: LibraryLab
+
+    beforeEach(async () => {
+        [lab, twin] = [ours, theirs]
+        // Without the sample that waits.
+        ours = createLibraryLab()
+        await ours.init(FILES)
+        theirs = createTwin(ours)
+    })
+    afterEach(() => [lab, twin].forEach(each => each.cleanUp()))
+
+    it.each([
+        ['a sample with one version gets the audio', async () => undefined, {...FILES, [KICK]: 'mine'}],
+        ['beside a sample with two versions it is kept', async () => edit(ours, KICK, 'kick 2'),
+            {...FILES, [KICK]: 'kick 2', [COPY]: 'mine'}],
+        ['for a deleted sample it becomes a new one', async () => {
+            await carryOut(await theirs.open(), {kind: 'delete', path: KICK})
+            ours.write(KICK, 'mine')
+            await pull(ours, theirs)
+        }, {...FILES, [KICK]: 'mine'}],
+    ])('%s', async (_, happen, files) => {
+        await happen()
+        ours.write(KICK, 'mine')
+        fs.rmSync(stateOf(ours))
+        const {out} = await cli({}, 'status')
+        expect(out).toContain('either that sample gets this audio, or the file is kept beside it as an "(edited copy)"')
+        expect(out).toContain('If the sample was deleted, the file becomes a new sample')
+        const ids = (await (await ours.open()).list()).map(({id}) => id)
+        const commands = commandsAfter(out, 'If it is an edit')
+        expect(commands).toHaveLength(1)
+        await type(commands[0], {answer: true, cwd: ours.root})
+        expect(ours.snapshot()).toEqual(files)
+        const after = await (await ours.open()).list()
+        expect(await listed(await ours.open())).toEqual(hashes(files))
+        // A new sample has an ID of its own.
+        expect(after.filter(({id}) => !ids.includes(id)).map(record => record.path))
+            .toEqual(Object.keys(files).filter(name => name === COPY || (name === KICK && ids.length === 1)))
+    })
+
+    it('the commands name the file as it is on the disk', async () => {
+        fs.renameSync(path.join(ours.folder, KICK), path.join(ours.folder, 'Drums/KICK.wav'))
+        ours.write('Drums/KICK.wav', 'mine')
+        fs.rmSync(stateOf(ours))
+        const {out} = await cli({}, 'status')
+        expect(commandsAfter(out, 'If it is an edit')[0]).toContain('Drums/KICK.wav')
+        for (const command of commandsAfter(out, 'If it is not')) {
+            expect(command).not.toContain('kick.wav')
+            await type(command, {answer: true, cwd: ours.root})
+        }
+        expect(ours.snapshot()).toEqual({...FILES, 'Drums/my own.wav': 'mine'})
+    })
+
+    it('says to rename a file first if no name can be typed as it is printed', async () => {
+        const name = 'Drums/be\u0007ll.wav'
+        await edit(ours, name, 'bell')
+        ours.write(name, 'mine')
+        fs.rmSync(stateOf(ours))
+        const {out} = await cli({}, 'status')
+        expect(out).toContain('only by its place')
+        expect(out).toMatch(/rename the file first/i)
+        expect(out).not.toContain('If it is an edit')
+        expect(out).not.toContain('\u0007')
+        // As soon as one can be typed, that one is the example.
+        ours.write('pad.wav', 'mine too')
+        expect(commandsAfter((await cli({}, 'status')).out, 'If it is an edit')[0]).toContain('pad.wav')
     })
 })
 
