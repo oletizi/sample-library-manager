@@ -41,3 +41,57 @@ it('refuses such a list in any other change, and does not write what it would re
     expect(thrown(() => commitMessage({...RESOLVE, settled: []})).code).toBe('BAD_RECORD')
     expect(parsed({...RESOLVE, kind: 'edit', settled: undefined}).kind).toBe('edit')
 })
+
+const PLAIN = {version: 1, machine: 'm', summary: 'Did it'} as const
+const TARGET = 'b'.repeat(40)
+const BAD_TARGETS: readonly [string, unknown][] = [['target', undefined], ['target', 'b'.repeat(39)]]
+const BAD_PATHS: readonly [string, unknown][] =
+    ['', '../k.wav', 'a//b', 'x'.repeat(256), 'e\u0301.wav', 7].map(value => ['path', value])
+/** Everything that a change of each kind can say, in the order in which it is written. */
+const FULL: readonly ChangeMeta[] = [
+    ...(['init', 'add', 'edit', 'move', 'delete', 'merge'] as const).map(kind => ({...PLAIN, kind})),
+    {...PLAIN, kind: 'undo', target: TARGET, path: 'Drums/k.wav'}, {...PLAIN, kind: 'redo', target: TARGET, path: 'Drums/k.wav'},
+    {...PLAIN, kind: 'resolve', path: 'Drums/k.wav', settled: SETTLED},
+]
+
+describe.each(FULL.map(meta => [meta.kind, meta] as const))('a change of kind %s', (kind, meta) => {
+    const others = {target: TARGET, path: 'Drums/k.wav', settled: SETTLED}
+
+    it('is read back as it was written, also without the path that it can do without', () => {
+        expect(parseMeta(ID, commitMessage(meta))).toEqual(meta)
+        const {path, ...rest} = meta
+        expect(parseMeta(ID, commitMessage({...meta, path: undefined}))).toEqual(rest)
+    })
+
+    it.each(Object.entries({...others, odd: 1}).filter(([name]) => !(name in meta)))('has no %s', (name, value) => {
+        const more = {...meta, [name]: value}
+        expect(thrown(() => parsed(more)).code).toBe('BAD_RECORD')
+        expect(thrown(() => commitMessage(more)).code).toBe('BAD_RECORD')
+    })
+
+    it.each<[string, unknown]>([
+        ['version', 2], ['version', undefined], ['machine', undefined], ['machine', ''], ['machine', 'My Mac'], ['machine', '../x'],
+        ['machine', 'x'.repeat(65)], ['summary', undefined], ['summary', 1],
+        ...'target' in meta ? BAD_TARGETS : [],
+        ...'path' in meta ? BAD_PATHS : [],
+    ])('is refused with the %s %j', (name, value) => {
+        expect(thrown(() => parsed({...JSON.parse(commitMessage(meta).split('\n')[2]), [name]: value})).code).toBe('BAD_RECORD')
+    })
+})
+
+it('there is one way only to write each', () => {
+    const line = commitMessage(RESOLVE).split('\n')[2]
+    expect(parseMeta(ID, line)).toEqual(RESOLVE)
+    for (const other of [
+        ` ${line}`, line.replace('"version":1', '"version":1.0'), line.replace('"kind"', '"\\u006bind"'),
+        line.replace('{"version":1,"kind":"resolve"', '{"kind":"resolve","version":1'),
+        line.replace('{"kind":"same-sample","path":"a.wav"}', '{"path":"a.wav","kind":"same-sample"}'),
+        line.replace('"version":1', '"version":1,"version":1'),
+    ]) {
+        expect(other).not.toBe(line)
+        expect(thrown(() => parseMeta(ID, other)).code).toBe('BAD_RECORD')
+    }
+    // Whatever the order in which the program has them.
+    expect(commitMessage({...RESOLVE, settled: [{path: 'a.wav', kind: 'same-sample'}]}))
+        .toBe(commitMessage({...RESOLVE, settled: [{kind: 'same-sample', path: 'a.wav'}]}))
+})

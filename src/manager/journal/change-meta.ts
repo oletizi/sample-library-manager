@@ -3,10 +3,11 @@ import {isRecordablePath} from "@/manager/record"
 import {ChangeId, ChangeKind, ChangeMeta, Conflict} from "@/manager/types"
 
 export const CHANGE_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-const KINDS: readonly ChangeKind[] = ['init', 'add', 'edit', 'move', 'delete', 'undo', 'redo', 'merge', 'resolve']
+/** It becomes part of a ref, and so of a file name, also where letter case does not count. */
+const MACHINE = /^[0-9a-z][0-9a-z-]{0,63}$/
 
-function isKind(value: unknown): value is ChangeKind {
-    return KINDS.some(kind => kind === value)
+export function isMachineId(value: unknown): boolean {
+    return typeof value === 'string' && MACHINE.test(value)
 }
 
 function isPath(value: unknown): boolean {
@@ -40,26 +41,69 @@ function isConflict(value: unknown): value is Conflict {
         && Object.entries(fields).every(([name, field]) => Object.hasOwn(checks, name) && checks[name](field))
 }
 
-/** A resolve cannot be undone, so it must tell what it settled. No other change may claim to have settled anything. */
-function hasSettled(value: object, kind: ChangeKind): boolean {
-    if (kind !== 'resolve') {
-        return !('settled' in value)
-    }
-    return 'settled' in value && Array.isArray(value.settled) && value.settled.length > 0 && value.settled.every(isConflict)
+type Checks = Readonly<Record<string, (value: unknown) => boolean>>
+
+const EVERY: Checks = {
+    version: value => value === 1, kind: isKind, machine: isMachineId, summary: value => typeof value === 'string',
+}
+const isTarget = (value: unknown): boolean => typeof value === 'string' && CHANGE_ID.test(value)
+const REVERSAL = {needs: {target: isTarget}, may: {path: isPath}}
+
+/** What each kind of change says beside that: exactly what it needs, and at most what it may. */
+const KINDS: Record<ChangeKind, {readonly needs: Checks; readonly may: Checks}> = {
+    init: {needs: {}, may: {}},
+    add: {needs: {}, may: {}},
+    edit: {needs: {}, may: {}},
+    move: {needs: {}, may: {}},
+    delete: {needs: {}, may: {}},
+    undo: REVERSAL,
+    redo: REVERSAL,
+    merge: {needs: {}, may: {}},
+    // It cannot be undone, so it must tell what it settled.
+    resolve: {
+        needs: {settled: value => Array.isArray(value) && value.length > 0 && value.every(isConflict)}, may: {path: isPath},
+    },
+}
+
+function isKind(value: unknown): value is ChangeKind {
+    return typeof value === 'string' && Object.hasOwn(KINDS, value)
 }
 
 function isChangeMeta(value: unknown): value is ChangeMeta {
-    return typeof value === 'object' && value !== null
-        && 'version' in value && value.version === 1
-        && 'kind' in value && isKind(value.kind)
-        && 'machine' in value && typeof value.machine === 'string'
-        && 'summary' in value && typeof value.summary === 'string'
-        && (!('target' in value) || (typeof value.target === 'string' && CHANGE_ID.test(value.target)))
-        && (!('path' in value) || typeof value.path === 'string')
-        && hasSettled(value, value.kind)
+    if (typeof value !== 'object' || value === null || !('kind' in value) || !isKind(value.kind)) {
+        return false
+    }
+    const {needs, may} = KINDS[value.kind]
+    const checks: Checks = {...EVERY, ...needs, ...may}
+    return Object.keys({...EVERY, ...needs}).every(name => Object.hasOwn(value, name))
+        && Object.entries(value).every(([name, field]) => Object.hasOwn(checks, name) && checks[name](field))
 }
 
-/** The metadata is the last line of the message; everything above it is only for people reading git. */
+/** With its fields in the order in which they are written. */
+function ordered(conflict: Conflict): Conflict {
+    const {kind, path} = conflict
+    switch (kind) {
+        case 'edited-twice':
+            return {kind, path, copies: conflict.copies}
+        case 'moved-twice':
+            return {kind, path, others: conflict.others}
+        case 'name-taken':
+            return {kind, path, wanted: conflict.wanted, holder: conflict.holder}
+        case 'same-sample':
+        case 'edited-and-deleted':
+            return {kind, path}
+    }
+}
+
+/** The one text of the metadata. Fields that a change does not have are left out. */
+function serializeMeta({version, kind, machine, summary, target, path, settled}: ChangeMeta): string {
+    return JSON.stringify({version, kind, machine, summary, target, path, settled: settled?.map(ordered)})
+}
+
+/**
+ * The metadata is the last line of the message; everything above it is only for people reading git. Refuses any text that
+ * commitMessage would not write.
+ */
 export function parseMeta(id: ChangeId, message: string): ChangeMeta {
     const line = message.replace(/\n+$/, '').split('\n').pop() ?? ''
     let value: unknown
@@ -68,7 +112,7 @@ export function parseMeta(id: ChangeId, message: string): ChangeMeta {
     } catch {
         value = undefined
     }
-    if (!isChangeMeta(value)) {
+    if (!isChangeMeta(value) || serializeMeta(value) !== line) {
         throw new ManagerError('BAD_RECORD', `Bad metadata in change ${id}`, [id])
     }
     return value
@@ -84,12 +128,10 @@ export function dateOf(id: ChangeId, seconds: string): Date {
 }
 
 export function commitMessage(meta: ChangeMeta): string {
-    const {version, kind, machine, summary, target, path: folder, settled} = meta
-    // Absent optional fields are left out of the JSON.
-    const line = JSON.stringify({version, kind, machine, summary, target, path: folder, settled})
-    if (!isChangeMeta(JSON.parse(line))) {
-        throw new ManagerError('BAD_RECORD', `Bad change metadata: ${line}`, [line])
+    const given = Object.fromEntries(Object.entries(meta).filter(([, value]) => value !== undefined))
+    if (!isChangeMeta(given)) {
+        throw new ManagerError('BAD_RECORD', `Bad change metadata: ${JSON.stringify(given)}`, [JSON.stringify(given)])
     }
     // Git cuts a message at NUL; the JSON line escapes it.
-    return `${summary.replace(/\0/g, '')}\n\n${line}\n`
+    return `${meta.summary.replace(/\0/g, '')}\n\n${serializeMeta(given)}\n`
 }

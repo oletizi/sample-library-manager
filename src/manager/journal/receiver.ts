@@ -4,14 +4,13 @@ import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {historyOf} from "@/manager/journal/altered-files"
+import {isMachineId} from "@/manager/journal/change-meta"
 import {readFormat, requireFormat} from "@/manager/journal/format"
 import {Git, NO_COMMIT} from "@/manager/journal/git"
 import {BRANCH, CHECKED, hasText, RECEIVED} from "@/manager/journal/journal-reader"
 import {checkReceived} from "@/manager/journal/received-check"
 import {ChangeId} from "@/manager/types"
 
-/** It becomes part of a ref, and so of a file name, also where letter case does not count. */
-const MACHINE = /^[0-9a-z][0-9a-z-]{0,63}$/
 /** What git says of a history that is damaged, malformed or not there, as opposed to trouble in fetching it. */
 const UNREADABLE = /^error: object [0-9a-f]+: |fsck error|corrupt|did not send all necessary objects|bad (?:tree )?object|unable to read|couldn't find remote ref/m
 
@@ -86,7 +85,7 @@ async function check(git: Git, folder: string, head: ChangeId, earlier: ChangeId
  * is checked while only a temporary ref leads to it, so whatever a ref of a machine leads to can be read.
  */
 export async function receiveHistory(git: Git, from: string, machine: string): Promise<ChangeId> {
-    if (!MACHINE.test(machine)) {
+    if (!isMachineId(machine)) {
         throw bad(`Not the ID of a machine: ${JSON.stringify(machine)}`, machine)
     }
     const folder = await journalFolder(from)
