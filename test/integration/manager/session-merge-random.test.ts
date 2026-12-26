@@ -322,6 +322,19 @@ async function session(seed: number, stations: readonly [Station, Station], tall
         }
     }
 
+    /** The owner accepts some of the conflicts as they are shown, which changes no sample. */
+    async function settleSome(station: Station): Promise<void> {
+        const {library} = station
+        const {conflicts} = await library.status()
+        if (conflicts.length > 0) {
+            const before = await library.list()
+            const {path: name} = random.pick(conflicts)
+            await apply(station, {kind: 'resolve', path: name})
+            expect(await library.list()).toEqual(before)
+            tally.resolved += (await library.status()).conflicts.length < conflicts.length ? 1 : 0
+        }
+    }
+
     /** Both machines change the same sample, if both have one at the same path. */
     async function clash(): Promise<void> {
         const there = new Set(Object.keys(await listed(stations[1].library)))
@@ -360,6 +373,9 @@ async function session(seed: number, stations: readonly [Station, Station], tall
         if (random.chance(0.2)) {
             const [to, from] = random.chance(0.5) ? stations : [stations[1], stations[0]]
             await overtake(to, from)
+        }
+        if (random.chance(0.3)) {
+            await settleSome(random.pick(stations))
         }
         const index = random.below(2)
         const station = stations[index]
@@ -416,12 +432,12 @@ async function session(seed: number, stations: readonly [Station, Station], tall
 }
 
 // In these three, everything happens that is counted.
-const [first, count] = (process.env.SESSION_SEEDS ?? '4:3').split(':').map(Number)
+const [first, count] = (process.env.SESSION_SEEDS ?? '1:3').split(':').map(Number)
 
 test(`two machines that merge at random keep every edit and end alike (${count} seeds from ${first})`, async () => {
     const tally: Tally = {
         changed: 0, refused: 0, merged: 0, forwarded: 0, interrupted: 0, withoutAudio: 0, withConflicts: 0, withEdits: 0,
-        stateLost: 0, secret: 0, swapped: 0, basesChecked: 0, bypassed: 0, overtaken: 0,
+        stateLost: 0, secret: 0, swapped: 0, basesChecked: 0, bypassed: 0, overtaken: 0, resolved: 0,
     }
     const original: Contents = {'k.wav': 'first', 'A/k.wav': 'the second', 'A/B/l.wav': 'the second', 'C/m': 'fourth one', 'l.wav': 'first'}
     for (let seed = first; seed < first + count; seed++) {

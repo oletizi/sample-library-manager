@@ -6,7 +6,7 @@ import {dateOf, parseMeta} from "@/manager/journal/change-meta"
 import {CONFLICTS, Entry, isIn, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
 import {readSamples, SampleAt, SampleReader} from "@/manager/journal/sample-reader"
-import {show} from "@/manager/merge/show"
+import {findMisshown} from "@/manager/merge/show"
 import {ConflictEntry, Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
 import {FIELDS, readWrites, writtenFields} from "@/manager/merge/writes"
 import {ChangeId, SampleId} from "@/manager/types"
@@ -39,6 +39,9 @@ function checkChange({id, parents, seconds, message, files, folders}: LoggedChan
         }
         if (after === null && isRecord && kind !== 'merge') {
             throw bad(`The change ${id} removes the record ${file}`, path.posix.basename(file))
+        }
+        if (isRecord && kind === 'resolve') {
+            throw bad(`The change ${id} settles conflicts, but also alters the record ${file}`, path.posix.basename(file))
         }
     }
 }
@@ -233,13 +236,9 @@ async function checkMerges(git: Git, changes: readonly LoggedChange[]): Promise<
  * it, say, two samples at one path.
  */
 function checkShown(head: ChangeId, shown: Shown): void {
-    const expected = show(readWrites(shown))
-    const ids = new Set([...shown.records.keys(), ...expected.records.keys()])
-    for (const id of ids) {
-        if (!isDeepStrictEqual(shown.records.get(id), expected.records.get(id))
-            || !isDeepStrictEqual(shown.conflicts.get(id), expected.conflicts.get(id))) {
-            throw bad(`The sample ${id} is not shown after ${head} as its writes would have it`, id)
-        }
+    const [wrong] = findMisshown(shown)
+    if (wrong !== undefined) {
+        throw bad(`The sample ${wrong.id} is not shown after ${head} as its writes would have it`, wrong.id)
     }
 }
 

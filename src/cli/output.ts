@@ -1,18 +1,15 @@
 /** How results are put into words, or into JSON. */
 import path from "node:path"
+import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
 import {CheckReport} from "@/manager/check"
 import {lastSeen} from "@/manager/deltas"
 import {LibraryStatus} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
+import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
 import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
 
 const PREVIEWED = 20
-
-/** A name must not be able to send escape codes to the terminal. */
-export function plain(line: string): string {
-    return line.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?')
-}
 
 /** JSON.stringify leaves DEL and the C1 codes as they are, and a terminal would act on them. */
 export function toJson(value: unknown): string {
@@ -40,9 +37,10 @@ function size(bytes: number): string {
     return `${unit === 0 ? bytes : (bytes / 1000 ** unit).toFixed(1)} ${units[unit]}`
 }
 
-function shortened(lines: readonly string[]): string[] {
+/** `where` tells after the last line where all of them are. */
+function shortened(lines: readonly string[], where = ''): string[] {
     const rest = lines.length - PREVIEWED
-    return rest > 0 ? [...lines.slice(0, PREVIEWED), `and ${rest} more`] : [...lines]
+    return rest > 0 ? [...lines.slice(0, PREVIEWED), `and ${rest} more${where}`] : [...lines]
 }
 
 /** A titled list, or nothing at all when it is empty. */
@@ -111,9 +109,11 @@ export function previewLines(lines: readonly string[], skipped: readonly Skip[])
     return [...shortened(lines).map(line => `  ${line}`), ...group('Would be left out', skipLines(skipped), true)]
 }
 
-export function resultLines({change, affected, skipped, kept, missing}: ApplyResult): string[] {
+/** `settled` is how many conflicts the change settled. */
+export function resultLines({change, affected, skipped, kept, missing}: ApplyResult, settled = 0): string[] {
     return [
-        affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
+        settled > 0 ? `Done: change ${short(change)}, ${conflictCount(settled)} settled.`
+            : affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
         ...group('Left out', skipLines(skipped)),
         ...group('Left as they were in the folder: another file or an edit is there, or the file is locked or in a '
             + 'read-only folder (see status)', kept),
@@ -131,8 +131,9 @@ const WAITING = 'Not up to date in the folder. Another file is in the way (recor
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
-export function statusLines(folder: string, status: LibraryStatus): string[] {
-    const {samples, bytes, pending, waiting, lastCopies, scan: {edited, unknown, missing, unsupported}} = status
+/** `typed` gives a path as it is to be typed after a command. */
+export function statusLines(folder: string, status: LibraryStatus, typed: (file: LibraryPath) => string): string[] {
+    const {samples, bytes, pending, waiting, lastCopies, conflicts, scan: {edited, unknown, missing, unsupported}} = status
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
     const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
@@ -151,15 +152,16 @@ export function statusLines(folder: string, status: LibraryStatus): string[] {
     return [
         `Library: ${folder}`,
         `${count(samples)}, ${size(bytes)}`,
-        ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo or redo '
-        + 'finishes it.'] : [],
+        ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo, redo '
+        + 'or resolve finishes it.'] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
+        ...conflictGroups(conflicts, typed),
     ]
 }
 
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, missing, damaged, affected, journal, edited, absent, waiting, lastCopies, unreadable, sharesBlocks,
+        ok, missing, damaged, affected, journal, mismatched, edited, absent, waiting, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
     const told = new Set([...edited, ...absent])
@@ -171,6 +173,7 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Stored audio that is damaged or unreadable', damaged),
         ...group('Samples affected by that', affected),
         ...group('Problems in the history', journal),
+        ...group('Samples that are not shown as the history says they should be', mismatched),
         ...group('Could not be read in the folder', unreadable),
         ...group(ABSENT, absent, true),
         ...group(EDITED, edited, true),
@@ -180,15 +183,19 @@ export function checkLines(report: CheckReport): string[] {
     ]
 }
 
-export function changeLine({id, at, summary}: Change): string {
-    return `${short(id)}  ${localTime(at)}  ${summary}`
+/** With the conflicts that the change settled under it. */
+export function changeLines({id, at, summary, settled = []}: Change): string[] {
+    return [
+        `${short(id)}  ${localTime(at)}  ${summary}`,
+        ...shortened(conflictLines(settled), `; see: sample-library show ${short(id)}`).map(line => `  ${line}`),
+    ]
 }
 
 export function showLines(change: Change, deltas: readonly RecordDelta[]): string[] {
     return [
         `change ${short(change.id)}`, `date ${localTime(change.at)}`, `machine ${change.machineName}`, change.summary,
         ...change.target === undefined ? [] : [`reverses ${short(change.target)}`],
-        '', ...sorted(deltas, wasAt).map(deltaLine),
+        '', ...conflictLines(change.settled ?? []), ...sorted(deltas, wasAt).map(deltaLine),
     ]
 }
 

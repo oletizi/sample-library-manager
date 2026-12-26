@@ -3,18 +3,21 @@ import {lstat, readFile, stat} from "node:fs/promises"
 import {hostname} from "node:os"
 import path from "node:path"
 import {
-    Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, requireChangeForm,
-    UsageError, wantsJson,
+    Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
+    requireChangeForm, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
+import {conflictLines} from "@/cli/conflict-lines"
 import {
-    changeLine, checkLines, count, paths, plain, planLines, previewLines, resultLines, showLines, statusLines, toJson,
+    changeLines, checkLines, count, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
+import {plain} from "@/cli/plain"
 import {ErrorCode, ManagerError} from "@/manager/errors"
 import {configFile, findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
+import {conflictCount} from "@/manager/planner"
 import {createCommandRunner} from "@/manager/process"
 import {DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
-import {ChangeId, LibraryPath, Operation} from "@/manager/types"
+import {ChangeId, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
 
 export interface CliIo {
     readonly out: (line: string) => void
@@ -119,34 +122,49 @@ async function init(context: Context): Promise<Outcome> {
         [`The library is ready: ${library.folder}`, `Samples: ${samples}`])
 }
 
+/** What a plan would do, and what to ask before it does. A resolve is final, so all that it settles is listed. */
+function effectOf(plan: Plan, known: ReadonlySet<SampleId>, folder: string):
+    {readonly lines: readonly string[]; readonly preview: readonly string[]; readonly affects: string; readonly total: string} {
+    if (plan.operation.kind === 'resolve') {
+        const lines = conflictLines(plan.settles)
+        return {
+            lines, preview: lines.map(line => `  ${line}`), total: `Conflicts that would be settled: ${lines.length}`,
+            affects: `This settles ${conflictCount(lines.length)} as shown, which cannot be undone.`,
+        }
+    }
+    const lines = planLines(plan, known, folder)
+    return {
+        lines, preview: previewLines(lines, []), total: `Samples that would be affected: ${lines.length}`,
+        affects: `This affects ${lines.length} samples.`,
+    }
+}
+
 /** Plans, shows the effect, asks if it is a large one, and applies. */
 async function change(context: Context, library: SampleLibrary, operation: Operation): Promise<Outcome> {
     const {args, io, json, say} = context
     const plan = await library.plan(operation)
     const known = new Set((await library.list()).map(record => record.id))
-    const lines = planLines(plan, known, library.folder)
+    const {lines, preview, affects, total} = effectOf(plan, known, library.folder)
+    const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
-        return done(plan, [...previewLines(lines, plan.skipped),
-            `Dry run: nothing was changed. Samples that would be affected: ${lines.length}`])
+        return done(plan, [...preview, ...leftOut, `Dry run: nothing was changed. ${total}`])
     }
-    previewLines(lines, asks ? plan.skipped : []).forEach(say)
+    [...preview, ...asks ? leftOut : []].forEach(say)
     if (asks) {
         if (json || !io.confirm) {
-            throw new ManagerError('NEEDS_CONFIRMATION', `This affects ${lines.length} samples. Nothing was changed. `
+            throw new ManagerError('NEEDS_CONFIRMATION', `${affects} Nothing was changed. `
                 + 'Run it again with --yes to go ahead', lines)
         }
-        if (!await io.confirm(`This affects ${lines.length} samples. Continue?`)) {
+        if (!await io.confirm(`${affects} Continue?`)) {
             throw new ManagerError('NEEDS_CONFIRMATION', 'Nothing was changed', lines)
         }
     }
     const result = await library.apply(plan)
     const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
-    return done(result, resultLines(result), isPartial ? 4 : 0)
-}
-
-function quoted(word: string): string {
-    return /^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
+    // With --json nothing was listed before, so the result tells what cannot be undone.
+    const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
+    return done(value, resultLines(result, plan.settles.length), isPartial ? 4 : 0)
 }
 
 /** `mv` takes the whole new path; a folder as the target is taken for a slip. */
@@ -219,6 +237,8 @@ async function operationFor(context: Context, library: SampleLibrary, name: stri
             }
             return {kind: 'record', paths: named.length === 0 || named.includes('') ? undefined : named}
         }
+        case 'resolve':
+            return {kind: 'resolve', path: await libraryPath(first, library.folder, io.cwd)}
         case 'undo':
         case 'redo':
             return {kind: name, change: await fullId(library, first), path: await part(context, library, second)}
@@ -239,7 +259,7 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
     if (changes.length === 0 && !context.json) {
         context.io.err('No changes match.')
     }
-    return done(changes, changes.map(changeLine))
+    return done(changes, changes.flatMap(changeLines))
 }
 
 async function read(context: Context, library: SampleLibrary, name: string): Promise<Outcome> {
@@ -248,7 +268,7 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
     switch (name) {
         case 'status': {
             const status = await library.status()
-            return done(status, statusLines(library.folder, status))
+            return done(status, statusLines(library.folder, status, await typedFrom(library.folder, io.cwd)))
         }
         case 'ls': {
             const wanted = await part(context, library, first)

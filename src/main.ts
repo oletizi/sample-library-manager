@@ -29,6 +29,6 @@ export type {
   ApplyResult, ApplyStep, LibraryDeps, LogFilter, MergeResult, SampleLibrary
 } from "@/manager/sample-library"
 export type {
-  Change, ChangeId, ChangeKind, ChangeMeta, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,
+  Change, ChangeId, ChangeKind, ChangeMeta, Conflict, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,
   DroppedCopy, SampleDelta, SampleId, SampleRecord, Seen, Skip
 } from "@/manager/types"

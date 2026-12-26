@@ -57,6 +57,9 @@ async function commitRaw(files: Record<string, string | null>, at = dir): Promis
 }
 
 /** Has a copy of the journal record a sample, and fetches that change without moving our branch. */
+/** Must tell what it settled. */
+const RESOLVE: ChangeMeta = {...META, kind: 'resolve', settled: [{kind: 'same-sample', path: 'x.wav'}]}
+
 async function changeElsewhere(added: SampleRecord): Promise<string> {
     const other = path.join(lab.root, 'other.git')
     fs.cpSync(dir, other, {recursive: true})
@@ -75,7 +78,7 @@ describe('conflict entries', () => {
     it('keeps conflict entries beside the records, and removes them', async () => {
         const one = await journal.commit(head, META, {records: [A], conflicts: new Map([[A.id, ENTRY]])})
         expect(await journal.conflicts()).toEqual(new Map([[A.id, ENTRY]]))
-        const two = await journal.commit(one, {...META, kind: 'resolve'}, {records: [], conflicts: new Map([[A.id, null]])})
+        const two = await journal.commit(one, RESOLVE, {records: [], conflicts: new Map([[A.id, null]])})
         expect((await journal.conflicts()).size).toBe(0)
         expect(await journal.conflicts(one)).toEqual(new Map([[A.id, ENTRY]]))
         expect(await journal.records()).toEqual(new Map([[A.id, A]]))
@@ -144,9 +147,9 @@ describe('merges', () => {
     it('writes nothing when the kind and the parents do not agree on whether it is a merge', async () => {
         const changed = {records: [B], conflicts: NONE}
         await expect(journal.commit(ours, MERGE, changed)).rejects.toMatchObject({code: 'BAD_RECORD'})
-        for (const kind of ['add', 'resolve'] as const) {
-            await expect(journal.commit(ours, {...META, kind}, changed, theirs))
-                .rejects.toMatchObject({code: 'BAD_RECORD', details: [kind]})
+        for (const meta of [META, RESOLVE]) {
+            await expect(journal.commit(ours, meta, changed, theirs))
+                .rejects.toMatchObject({code: 'BAD_RECORD', details: [meta.kind]})
         }
         await expectUntouched(ours)
     })

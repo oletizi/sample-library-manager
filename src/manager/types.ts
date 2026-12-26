@@ -9,9 +9,19 @@ export interface SampleRecord {
   readonly content: Content; readonly deleted: boolean
 }
 export type ChangeKind = 'init' | 'add' | 'edit' | 'move' | 'delete' | 'undo' | 'redo' | 'merge' | 'resolve'
+/** Something that machines changed without knowing of one another. `path` is where the sample is shown now. */
+export type Conflict =
+  | { readonly kind: 'edited-twice'; readonly path: LibraryPath; readonly copies: readonly LibraryPath[] }
+  | { readonly kind: 'moved-twice'; readonly path: LibraryPath; readonly others: readonly LibraryPath[] }
+  /** `holder` is the sample that has the name or, if a folder has it, the first sample in that folder. */
+  | { readonly kind: 'name-taken'; readonly path: LibraryPath; readonly wanted: LibraryPath; readonly holder: LibraryPath }
+  | { readonly kind: 'same-sample'; readonly path: LibraryPath }
+  | { readonly kind: 'edited-and-deleted'; readonly path: LibraryPath }
+
 export interface ChangeMeta {
   readonly version: 1; readonly kind: ChangeKind; readonly machine: string
   readonly summary: string; readonly target?: ChangeId; readonly path?: LibraryPath
+  readonly settled?: readonly Conflict[]       // what a resolve ended: always there for one, and never empty
 }
 export interface Change extends ChangeMeta {
   readonly id: ChangeId; readonly at: Date
@@ -32,6 +42,7 @@ export type Operation =
   | { kind: 'record'; paths?: readonly LibraryPath[] }
   | { kind: 'undo'; change: ChangeId; path?: LibraryPath }
   | { kind: 'redo'; change: ChangeId; path?: LibraryPath }
+  | { kind: 'resolve'; path: LibraryPath }     // accepts what is shown there; '' means the whole library
 
 export interface Skip { readonly path: LibraryPath; readonly reason: 'changed-since' | 'path-taken' | 'still-changing' }
 /** How a file looked when it was planned; if it looks different when the plan is applied, it is refused. */
@@ -45,5 +56,7 @@ export interface Plan {
   readonly deltas: readonly SampleDelta[]      // changes whose content is already stored
   readonly ingests: readonly Ingest[]          // content to store when applied
   readonly skipped: readonly Skip[]
-  readonly needsConfirmation: boolean          // more than 100 samples affected
+  /** Every conflict that a resolve ends, also outside its path. Empty for other operations. */
+  readonly settles: readonly Conflict[]
+  readonly needsConfirmation: boolean          // more than 100 samples affected, or more than one conflict settled
 }

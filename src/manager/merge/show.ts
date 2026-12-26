@@ -1,7 +1,8 @@
+import {isDeepStrictEqual} from "node:util"
 import {ManagerError} from "@/manager/errors"
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
 import {ConflictEntry, Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
-import {isLive, lowestPath} from "@/manager/merge/writes"
+import {isLive, lowestPath, readWrites} from "@/manager/merge/writes"
 import {ancestors, pathKey} from "@/manager/paths"
 import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
@@ -63,12 +64,12 @@ function entryOf(record: SampleRecord, {path, content, state}: SampleWrites, sam
     }
 }
 
-/** The ID for the copy with this content, or null if a sample of the library already is that copy. */
-function freeCopyId(samples: ReadonlyMap<SampleId, SampleWrites>, source: SampleId, hash: ContentHash): SampleId | null {
+/** The ID of the copy with this content. If a sample of the library already is that copy, it is that one's. */
+export function findCopy(samples: ReadonlyMap<SampleId, SampleWrites>, source: SampleId, hash: ContentHash): SampleId {
     let id = copyId(source, hash)
     for (let real = samples.get(id); real !== undefined; real = samples.get(id)) {
         if (isLive(real) && real.content.some(({value}) => value.hash === hash)) {
-            return null
+            return id
         }
         id = copyId(id, hash)
     }
@@ -107,8 +108,8 @@ export function show(samples: ReadonlyMap<SampleId, SampleWrites>): Shown {
         }
         real.push({id, path, key: pathKey(path), content, writes, source: id})
         for (const other of others) {
-            const copy = freeCopyId(samples, id, other.hash)
-            if (copy !== null) {
+            const copy = findCopy(samples, id, other.hash)
+            if (!samples.has(copy)) {
                 const beside = conflictName(path, other.hash.slice(0, 8))
                 copies.push({id: copy, path: beside, key: pathKey(beside), content: other, writes: null, source: id})
             }
@@ -151,4 +152,17 @@ export function show(samples: ReadonlyMap<SampleId, SampleWrites>): Shown {
         }
     }
     return {records, conflicts}
+}
+
+/** The samples of a library that are not shown as its own writes would have them. There are none in a sound one. */
+export function findMisshown(shown: Shown): readonly SampleRecord[] {
+    const expected = show(readWrites(shown))
+    const wrong: SampleRecord[] = []
+    for (const [id, record] of new Map([...expected.records, ...shown.records])) {
+        if (!isDeepStrictEqual(shown.records.get(id), expected.records.get(id))
+            || !isDeepStrictEqual(shown.conflicts.get(id), expected.conflicts.get(id))) {
+            wrong.push(record)
+        }
+    }
+    return wrong
 }
