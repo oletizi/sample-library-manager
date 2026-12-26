@@ -1,7 +1,7 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
-import {pathKey, toLibraryPath} from "@/manager/paths"
+import {cutToBytes, NAME_BYTES, nameBytes, pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
 import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {UnrecordedFiles} from "@/manager/unrecorded"
@@ -113,7 +113,24 @@ function continuations(edited: readonly Edit[], input: PlanInput): ReadonlyMap<L
     return new Map([...chosen.values()].map(({file, record}) => [file, record]))
 }
 
+/** The words that a copy gets, with any number that there can be. */
+const COPY_BYTES = nameBytes(' (edited copy 1000000000)')
+/** Longer ones are not extensions but part of the name. */
+const EXTENSION_BYTES = 32
 const COPY = /^ \(edited copy(?: ([1-9][0-9]*))?\)$/
+
+/** The parts of a path around the words for a copy. The name is cut where there would be no room for those. */
+function aroundCopy(wanted: LibraryPath): readonly [stem: string, extension: string] {
+    const start = wanted.lastIndexOf('/') + 1
+    const dot = wanted.lastIndexOf('.')
+    const end = dot > start ? dot : wanted.length
+    if (nameBytes(wanted.slice(start)) + COPY_BYTES <= NAME_BYTES) {
+        return [wanted.slice(0, end), wanted.slice(end)]
+    }
+    const extension = nameBytes(wanted.slice(end)) > EXTENSION_BYTES ? '' : wanted.slice(end)
+    const name = wanted.slice(start, wanted.length - extension.length)
+    return [wanted.slice(0, start) + cutToBytes(name, NAME_BYTES - COPY_BYTES - nameBytes(extension)), extension]
+}
 
 /** Gives out names for copies of edited files, beside the given path. */
 class CopyNames {
@@ -129,11 +146,7 @@ class CopyNames {
         if (this.library.isBelowFile(wanted) || this.disk.isBelowFile(wanted, file)) {
             return null
         }
-        const start = wanted.lastIndexOf('/') + 1
-        const dot = wanted.lastIndexOf('.')
-        const end = dot > start ? dot : wanted.length
-        const stem = wanted.slice(0, end)
-        const extension = wanted.slice(end)
+        const [stem, extension] = aroundCopy(wanted)
         const isFree = (name: LibraryPath) => this.library.isFree(name) && this.disk.isFree(name, file)
 
         // The file may already be where a copy belongs, below the numbers still to be tried.

@@ -5,6 +5,7 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, isDenied, mapLimited, moveWithoutReplacing, PROBE_PREFIX} from "@/manager/files"
 import {isIgnored} from "@/manager/folder-scanner"
 import {statsIfAny} from "@/manager/layout"
+import {NAME_BYTES, nameBytes} from "@/manager/paths"
 
 /**
  * Changes the sample folder without ever replacing a file or following a link. What the system does not allow,
@@ -61,22 +62,20 @@ export function foldersAbove(name: string): string[] {
     return found
 }
 
-/** The longest name in bytes on Linux. APFS allows 255 UTF-16 units, which are never more than the bytes. */
-const NAME_BYTES = 255
 /** Longer ones are not extensions but part of the name. */
 const EXTENSION_BYTES = 32
 
 /** `name (recovered).ext`, or `name (recovered 2).ext` and so on, with the name shortened to fit. */
 export function recoveredName(name: string, number: number): string {
     const found = path.extname(name)
-    const extension = Buffer.byteLength(found) > EXTENSION_BYTES ? '' : found
+    const extension = nameBytes(found) > EXTENSION_BYTES ? '' : found
     const ending = ` (recovered${number === 1 ? '' : ` ${number}`})${extension}`
-    const room = NAME_BYTES - Buffer.byteLength(ending)
+    const room = NAME_BYTES - nameBytes(ending)
     let stem = ''
     let bytes = 0
     // By visible character, so that none is cut in half.
     for (const {segment} of new Intl.Segmenter().segment(name.slice(0, name.length - extension.length))) {
-        bytes += Buffer.byteLength(segment)
+        bytes += nameBytes(segment)
         if (bytes > room) {
             break
         }

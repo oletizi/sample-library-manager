@@ -26,6 +26,7 @@ test.each([
     ['a'.repeat(64), 'A'.repeat(64)], [' 12\n', ' 012\n'], ['state live', 'state gone'], ['path Drums', 'path ../Drums'],
     [' 12\n', ' 9007199254740992\n'], [' 12\n', ' -1\n'], ['a'.repeat(64), 'a'.repeat(63)],
     ['path Drums', 'path Cafe\u0301'], ['path Drums', 'path .DS_Store'], ['\n\n\n\npath', '\n\n\npath'],
+    ['path Drums', `path ${'x'.repeat(256)}`], ['path Drums', `path ${'\u00e9'.repeat(86)}`],
     ['state live\n', 'state live\n\n'], ['sample-record 1', '\ufeffsample-record 1'],
 ])('refuses a record with %j changed to %j', (from, to) =>
     expect(() => parseRecord(ID, text.replace(from, to))).toThrow(badRecord))

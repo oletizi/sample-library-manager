@@ -78,6 +78,47 @@ test('refuses links and names it cannot store, listing all of them', async () =>
     expect(lab.traces()).toEqual([])
 })
 
+describe('a name that is too long for the library, which was there before', () => {
+    const onMac = process.platform === 'darwin' ? test : test.skip
+    // macOS allows 255 letters whatever bytes they take. Linux allows 255 bytes, which these are not when taken apart.
+    const names = [`${'\u00e9'.repeat(100)}.wav`, `Drums/${'\u00fc'.repeat(110)}/deep.wav`]
+    const told = [names[0], path.dirname(names[1])].sort()
+
+    test.each(['init', 'afterwards'])('is left where it is and stops nothing: %s', async when => {
+        const files = {'Drums/kick.wav': 'kick', 'pad.wav': 'pad'}
+        const write = () => names.forEach((name, index) => lab.write(name, `long ${index}`))
+        if (when === 'init') {
+            write()
+        }
+        const library = await lab.init(files)
+        if (when !== 'init') {
+            write()
+        }
+        const expectTold = async (): Promise<void> => {
+            const {waiting, scan} = await library.status()
+            expect({waiting, ...scan, unsupported: scan.unsupported.map(name => name.normalize('NFC')).sort()})
+                .toMatchObject({waiting: [], missing: [], edited: [], unknown: [], unsupported: told})
+            names.forEach((name, index) => expect(lab.read(name)).toBe(`long ${index}`))
+        }
+        expect(await listed(library)).toEqual(hashes(files))
+        await expectTold()
+        lab.write('Drums/kick.wav', 'kick 2')
+        await carryOut(library, {kind: 'record'})
+        await carryOut(library, {kind: 'move', from: 'Drums', to: 'Kits'})
+        await carryOut(library, {kind: 'delete', path: 'pad.wav'})
+        expect(await listed(library)).toEqual(hashes({'Kits/kick.wav': 'kick 2'}))
+        await expectTold()
+        expect(await refusal(library.plan({kind: 'record', paths: [names[0]]}))).toMatchObject({code: 'UNSUPPORTED_FILE'})
+        expect(await library.check()).toMatchObject({ok: true})
+    })
+
+    onMac('also one that only this disk allows', async () => {
+        lab.write('\u4f60'.repeat(255), 'x')
+        const library = await lab.init({'pad.wav': 'pad'})
+        expect((await library.status()).scan.unsupported).toEqual(['\u4f60'.repeat(255)])
+    })
+})
+
 test('refuses a second time', async () => {
     const library = await lab.init({'k.wav': 'k'})
     const {head} = await library.status()

@@ -9,7 +9,7 @@ import {
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
-    changeLines, checkLines, count, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
+    changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
 import {plain} from "@/cli/plain"
 import {uncertainWarning} from "@/cli/uncertain-lines"
@@ -119,9 +119,9 @@ async function init(context: Context): Promise<Outcome> {
     }
     // Last, so that the config never names a library that was not made.
     await saveConfig(file, {version: 1, folder: library.folder})
-    const samples = (await library.list()).length
-    return done({folder: library.folder, config: file, samples, existing: false},
-        [`The library is ready: ${library.folder}`, `Samples: ${samples}`])
+    const {samples, scan: {unsupported: leftOut}} = await library.status()
+    return done({folder: library.folder, config: file, samples, existing: false, leftOut},
+        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...leftOutLines(leftOut)])
 }
 
 /** What a plan would do, in words. */

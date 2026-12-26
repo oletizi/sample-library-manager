@@ -148,7 +148,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
             + 'use sample-library mv, not the Finder)', unknown, true),
         ...group(ABSENT, gone, true),
-        ...group('Cannot be stored (links, special files or unusable names); rename or remove them',
+        ...group('Cannot be stored (links, special files, or names that are too long or unusable); rename or remove them',
             unsupported, true),
         ...group(WAITING, behind, true),
         ...group(LAST_COPIES, lastCopies, true),
@@ -161,6 +161,12 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
         ...conflictGroups(conflicts, {...around, scan: status.scan}, typed),
     ]
+}
+
+/** What `init` did not take in. */
+export function leftOutLines(names: readonly string[]): string[] {
+    return group('Left where they are, but not in the library, as their names are too long; give them shorter ones, then run: '
+        + 'sample-library record', names)
 }
 
 export function checkLines(report: CheckReport): string[] {

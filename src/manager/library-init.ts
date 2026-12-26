@@ -11,7 +11,7 @@ import {createJournal} from "@/manager/journal/git-journal"
 import {dataLayout, findFolder, Layout, onOtherDisk, statsIfAny} from "@/manager/layout"
 import {withLock} from "@/manager/lock"
 import {saveMachine} from "@/manager/machine-file"
-import {findClashes} from "@/manager/paths"
+import {findClashes, hasTooLongName} from "@/manager/paths"
 import {samples} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {LibraryPath, SampleRecord} from "@/manager/types"
@@ -34,7 +34,11 @@ function alreadyExists({data, folder}: Layout): ManagerError {
 
 /** The files to import, with the size and time they have before anything is copied. */
 async function filesToImport(folder: string): Promise<readonly DiskFile[]> {
-    const {files, unsupported} = await listFolder(folder)
+    const listing = await listFolder(folder)
+    const {files} = listing
+    // One whose name is too long is ordinary audio, which the owner may not be able to rename at once. It is left out,
+    // and status lists it.
+    const unsupported = listing.unsupported.filter(name => !hasTooLongName(name))
     if (unsupported.length > 0) {
         throw new ManagerError('UNSUPPORTED_FILE', 'Links, special files and names that cannot be stored must be '
             + `removed or renamed first: ${unsupported.map(name => JSON.stringify(name)).join(', ')}`, unsupported)
