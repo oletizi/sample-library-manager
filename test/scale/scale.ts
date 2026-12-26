@@ -7,10 +7,9 @@
  * it happens in a new folder under the system's temporary folder, or under --dir, which is removed at the end.
  * Exits 1 if anything is not as expected, 2 if it does not start.
  */
-import {lstat, mkdir, stat, statfs, utimes, writeFile} from "node:fs/promises"
+import {lstat, mkdir, utimes, writeFile} from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import {parseArgs} from "node:util"
 import {
     ApplyResult, Change, createCommandRunner, DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, Operation, Plan,
     SampleLibrary,
@@ -18,7 +17,8 @@ import {
 import {
     BIG_FOLDER, bytesOf, differences, differingNames, Expected, FILE_SIZE, invent, writeInvented,
 } from "./invented"
-import {cleanUpAfter, role, runAndCleanUp} from "./workspace"
+import {createReport, PROGRAM_MEMORY, say, unequal} from "./report"
+import {Options, runScript} from "./script"
 
 const MOVED_FOLDER = 'Beat Machines'
 const SEARCHED = 'tôm'
@@ -27,90 +27,7 @@ const SPARE_BYTES = 1e9
 const STATUS_LIMIT = 10
 const FIND_LIMIT = 5
 
-class Refusal extends Error {}
-
-interface Options {
-    readonly count: number
-    readonly seed: number
-    readonly parent: string
-}
-
-function wholeNumber(name: string, value: string, least: number): number {
-    const number = Number(value)
-    if (!Number.isSafeInteger(number) || number < least) {
-        throw new Refusal(`--${name} must be a whole number of at least ${least}, not ${JSON.stringify(value)}`)
-    }
-    return number
-}
-
-function given(args: string[]) {
-    try {
-        return parseArgs({args, options: {count: {type: 'string'}, seed: {type: 'string'}, dir: {type: 'string'}}})
-    } catch (e) {
-        throw e instanceof TypeError ? new Refusal(e.message) : e
-    }
-}
-
-function options(args: string[]): Options {
-    const {values} = given(args)
-    return {
-        // Fewer would leave some of the folders out.
-        count: wholeNumber('count', values.count ?? '20000', 100),
-        seed: wholeNumber('seed', values.seed ?? '1', 0),
-        parent: path.resolve(values.dir ?? os.tmpdir()),
-    }
-}
-
-async function requireSpace({count, parent}: Options): Promise<void> {
-    if (!(await stat(parent).catch(() => null))?.isDirectory()) {
-        throw new Refusal(`--dir must name a folder, and there is none at ${parent}`)
-    }
-    const {bavail, bsize} = await statfs(parent)
-    const needed = 4 * count * FILE_SIZE + SPARE_BYTES
-    if (bavail * bsize < needed) {
-        const inGb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`
-        throw new Refusal(`Not enough free space: ${count} files need ${inGb(needed)} free, and there are `
-            + inGb(bavail * bsize))
-    }
-}
-
-const say = (text: string): void => void process.stderr.write(`${text}\n`)
-
-/** In MiB. Node gives it in kibibytes on macOS and on Linux. */
-const peakMemory = (): string => (process.resourceUsage().maxRSS / 1024).toFixed(0)
-
-const failures: string[] = []
-
-/** Notes a comparison that failed, and says how it went. */
-function verdict(what: string, difference: string | null): string {
-    if (difference === null) {
-        return 'as expected'
-    }
-    failures.push(`${what}: ${difference}`)
-    return 'NOT AS EXPECTED'
-}
-
-function unequal(found: unknown, wanted: unknown): string | null {
-    const [a, b] = [JSON.stringify(found), JSON.stringify(wanted)]
-    return a === b ? null : `found ${a}, wanted ${b}`
-}
-
-function row(...cells: string[]): void {
-    process.stdout.write(`| ${cells.join(' | ')} |\n`)
-}
-
-/** Does the work, and prints how long it took as soon as it is done. Judging the result is not timed. */
-async function step<T>(name: string, work: () => Promise<T>, judge: (result: T) => string | Promise<string>,
-    limit?: number): Promise<T> {
-    say(`${name}...`)
-    const from = process.hrtime.bigint()
-    const result = await work()
-    const seconds = Number(process.hrtime.bigint() - from) / 1e9
-    const over = limit !== undefined && seconds > limit ? `; OVER the limit of ${limit} s` : ''
-    const memory = peakMemory()
-    row(name, seconds.toFixed(2), memory, `${await judge(result)}${over}`)
-    return result
-}
+const {begin, step, compare, verdict, finish} = createReport([PROGRAM_MEMORY])
 
 function applied(what: string, affected: number): (result: ApplyResult) => string {
     return ({affected: found, skipped, kept, missing}) => `${found} samples, ${verdict(what,
@@ -142,11 +59,8 @@ async function gone(name: string): Promise<string | null> {
 }
 
 /** Compares the folder between two changes, which is not timed, and that the folder moved from is gone. */
-async function compareBetween(name: string, folder: string, seed: number, expected: Expected, left: string):
-    Promise<void> {
-    say(`${name}...`)
-    const difference = await differences(folder, seed, expected) ?? await gone(path.join(folder, left))
-    row(name, '-', peakMemory(), verdict(name, difference))
+function compareBetween(name: string, folder: string, seed: number, expected: Expected, left: string): Promise<void> {
+    return compare(name, async () => await differences(folder, seed, expected) ?? await gone(path.join(folder, left)))
 }
 
 async function measure(root: string, {count, seed}: Options): Promise<void> {
@@ -162,8 +76,7 @@ async function measure(root: string, {count, seed}: Options): Promise<void> {
     process.stdout.write(`\n${count} files of ${FILE_SIZE} bytes, ${duplicates} of them with the content of another, `
         + `${inBigFolder.length} in the folder that is moved. Seed ${seed}. Node ${process.versions.node}, `
         + `${process.platform}. Load average at the start: ${os.loadavg().map(load => load.toFixed(2)).join(', ')}.\n\n`)
-    row('step', 'seconds', 'peak memory so far (MiB)', 'result')
-    row('---', '---:', '---:', '---')
+    begin()
 
     await mkdir(folder)
     const tenth = Math.ceil(count / 10)
@@ -224,35 +137,10 @@ async function measure(root: string, {count, seed}: Options): Promise<void> {
         difference => verdict('the folder', difference))
     await step('compare the restored folder', () => differences(restored, seed, expected),
         difference => verdict('the restored folder', difference))
+    finish()
 }
 
-function report(): void {
-    if (failures.length > 0) {
-        process.stdout.write(`\nFAILED:\n${failures.map(failure => `- ${failure}\n`).join('')}`)
-        process.exitCode = 1
-    } else {
-        process.stdout.write('\nAll comparisons passed.\n')
-    }
-}
-
-async function main(): Promise<void> {
-    const args = process.argv.slice(2)
-    const chosen = options(args)
-    const part = role()
-    if (part.kind === 'refused') {
-        throw new Refusal(`${part.variable} is for the script's own use: unset it`)
-    } else if (part.kind === 'run') {
-        await measure(part.folder, chosen)
-        report()
-    } else if (part.kind === 'cleaner') {
-        process.exitCode = await cleanUpAfter(part.parent, __filename, args)
-    } else {
-        await requireSpace(chosen)
-        process.exitCode = await runAndCleanUp(chosen.parent, __filename, args)
-    }
-}
-
-main().catch(error => {
-    say(error instanceof Refusal ? error.message : `Failed: ${error instanceof Error ? error.stack : String(error)}`)
-    process.exitCode = error instanceof Refusal ? 2 : 1
+void runScript({
+    script: __filename, args: process.argv.slice(2), measure,
+    neededBytes: count => 4 * count * FILE_SIZE + SPARE_BYTES,
 })
