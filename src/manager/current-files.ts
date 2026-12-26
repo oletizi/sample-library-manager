@@ -1,4 +1,4 @@
-import {DiskFile, hashDiskFiles, listFolder, locate, OnUnreadable, tolerantHash} from "@/manager/folder-scanner"
+import {DiskFile, hashDiskFiles, listFolder, locate, looksUnchanged, OnUnreadable, tolerantHash} from "@/manager/folder-scanner"
 import {asFound, FolderEntry, FolderState} from "@/manager/folder-state"
 import {ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
@@ -7,7 +7,9 @@ import {ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
  * another version, or as an edit of one: the owner took an edit back, or made the same one as was recorded since.
  * Only the file that counts as the sample's own is looked at. A second one is still something to be told of.
  *
- * Returns the state itself if there is no such file. Writes nothing, and reads only files whose size is right.
+ * Returns the state itself if there is no such file. Writes nothing. Reads only files that are not as the state has
+ * them, and whose size is right. One that cannot be read is not taken for the current version, and stops nothing here:
+ * whoever needs its content finds that out.
  */
 export async function withCurrentFiles(folder: string, state: FolderState, records: ReadonlyMap<SampleId, SampleRecord>,
     onUnreadable?: OnUnreadable): Promise<FolderState> {
@@ -33,11 +35,13 @@ export async function withCurrentFiles(folder: string, state: FolderState, recor
     const likely: {name: LibraryPath; file: DiskFile; id: SampleId; hash: ContentHash}[] = []
     for (const [name, entry] of state.entries) {
         const [file, record] = [located.get(name), currentOf(entry)]
-        if (file && record && isOther(entry) && own.get(entry.id) === name && file.size === record.content.size) {
+        if (file && record && isOther(entry) && own.get(entry.id) === name && !looksUnchanged(file, entry)
+            && file.size === record.content.size) {
             likely.push({name, file, id: entry.id, hash: record.content.hash})
         }
     }
-    const hashes = await hashDiskFiles(folder, likely.map(({file}) => file), onUnreadable && tolerantHash(folder, onUnreadable))
+    const hashes = await hashDiskFiles(folder, likely.map(({file}) => file),
+        tolerantHash(folder, onUnreadable ?? (() => undefined)))
     const found = likely.filter(({hash}, index) => hashes[index] === hash)
     if (found.length === 0) {
         return state
