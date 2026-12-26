@@ -150,7 +150,7 @@ it('three versions of one sample, each named', async () => {
     expect(new Set(labels).size).toBe(5)
 })
 
-it('a sample with several conflicts: resolve is said to accept them all', async () => {
+it('a sample with several conflicts: resolve is said to list all that it accepts, without a number', async () => {
     await edit(ours, 's.wav', FIRST)
     await edit(theirs, 's.wav', SECOND)
     await move(ours, 's.wav', 'a.wav')
@@ -159,7 +159,9 @@ it('a sample with several conflicts: resolve is said to accept them all', async 
     expect(await conflictsOf(ours)).toHaveLength(2)
     const resolves = (await runAll()).filter(({commands}) => commands[0].startsWith('resolve'))
     expect(resolves).toHaveLength(2)
-    resolves.forEach(({label}) => expect(label).toContain('accepts all 2 conflicts'))
+    resolves.forEach(({label}) => expect(label).not.toMatch(/\d/))
+    const {out} = await cliOn(ours, 'status')
+    expect(out).toContain('It lists all that it accepts, and asks first if there are several')
 })
 
 describe('a sample moved to two places, of which the other is', () => {
@@ -200,6 +202,18 @@ describe('a sample moved to two places, of which the other is', () => {
         expect(labelsOf(printed)).toContain('one of the two places is inside the other')
     })
 
+    it('an empty folder', async () => {
+        await moved('a.wav', 'b')
+        await exchange()
+        fs.mkdirSync(path.join(ours.folder, 'b'))
+        const printed = await runAll()
+        expect(labelsOf(printed)).toContain('b, where a folder is')
+        expect(printed.flatMap(({commands}) => commands)).not.toContain('mv a.wav b')
+        // Without the folder it can go there, as is said.
+        fs.rmdirSync(path.join(ours.folder, 'b'))
+        expect((await runAll()).map(({commands}) => commands)).toContainEqual(['mv a.wav b'])
+    })
+
     it('taken by a file that is not recorded', async () => {
         await moved('a.wav', 'b.wav')
         await exchange()
@@ -211,5 +225,40 @@ describe('a sample moved to two places, of which the other is', () => {
         await moved('A.wav', 'a.wav')
         await exchange()
         expect((await runAll()).map(({commands}) => commands)).toContainEqual(['mv A.wav a.wav'])
+    })
+})
+
+describe('with an edit that is not recorded, status says to record it before anything that it is in the way of', () => {
+    /** Runs what says so, after which the rest works too. */
+    async function recordFirst(file: string): Promise<void> {
+        const before = printedIn((await cliOn(ours, 'status')).out)
+        const records = before.filter(({commands}) => commands[0].startsWith('record'))
+        expect(records.map(({commands}) => commands)).toEqual([[`record ${file}`]])
+        expect(records[0].label).toContain('is not recorded')
+        for (const {label, commands} of before.filter(each => !records.includes(each))) {
+            const copy = twinOf(ours)
+            for (const [n, command] of commands.entries()) {
+                expect({label, command, code: (await cliOn(copy, ...wordsOf(command, n))).code}).toEqual({label, command, code: 0})
+            }
+        }
+        expect((await cliOn(ours, ...wordsOf(records[0].commands[0], 0))).code).toBe(0)
+        await runAll()
+    }
+
+    it('of the sample itself', async () => {
+        await edit(ours, KICK, FIRST)
+        await edit(theirs, KICK, SECOND)
+        await exchange()
+        ours.write(KICK, 'mine')
+        await recordFirst(KICK)
+    })
+
+    it('of the sample that is where it could go', async () => {
+        await move(ours, 's.wav', 'a.wav')
+        await move(theirs, 's.wav', 'b.wav')
+        await add(ours, 'b.wav', 'another')
+        await exchange()
+        ours.write('b.wav', 'mine')
+        await recordFirst('b.wav')
     })
 })
