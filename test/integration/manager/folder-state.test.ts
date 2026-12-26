@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import {FolderEntry, FolderState, loadState, saveState} from "@/manager/folder-state"
+import {FolderEntry, FolderState, loadState, markEdited, markUncertain, saveState} from "@/manager/folder-state"
 
 const ID = '01234567-89ab-cdef-0123-456789abcdef'
 const HASH = 'a'.repeat(64)
@@ -50,6 +50,14 @@ test('round-trips, with any character but a line break or NUL in a path', async 
     const written = state(paths)
     await saveState(file, written)
     expect(await loadState(file)).toEqual(written)
+})
+
+test('round-trips that it is uncertain whose edit a file is, which only an edited one can be', async () => {
+    const written: FolderState = {applied: COMMIT, entries: new Map([['a.wav', markUncertain(ENTRY)], ['b.wav', markEdited(ENTRY)]])}
+    await saveState(file, written)
+    expect(await loadState(file)).toEqual(written)
+    await expectBad(text(header, line({uncertain: true}), 'end'), 2)
+    await expectBad(text(header, line({...markEdited(ENTRY), uncertain: false}), 'end'), 2)
 })
 
 test('round-trips an empty state with nothing applied', async () => {

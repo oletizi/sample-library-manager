@@ -9,6 +9,11 @@ export interface FolderEntry {
     readonly hash: ContentHash
     readonly size: number
     readonly mtimeMs: number
+    /**
+     * Only on an edited file: that it is an edit of this sample was told by its place alone, after the state was lost.
+     * It can as well be another sample's edit, or a file of the owner's own.
+     */
+    readonly uncertain?: true
 }
 
 /** A modification time no file can have. */
@@ -17,10 +22,20 @@ const NEVER = Number.MIN_SAFE_INTEGER
 /**
  * The entry for a file that is known to hold an unrecorded edit of what the entry describes. The hash and
  * size stay those of the version the edit started from. The time matches no file, so that every scan reads
- * the file, even an edit that kept the size and time.
+ * the file, even an edit that kept the size and time. If it was uncertain whose edit it is, it still is.
  */
-export function markEdited(base: FolderEntry): FolderEntry {
-    return {id: base.id, hash: base.hash, size: base.size, mtimeMs: NEVER}
+export function markEdited({id, hash, size, uncertain}: FolderEntry): FolderEntry {
+    return {id, hash, size, mtimeMs: NEVER, ...uncertain ? {uncertain} : {}}
+}
+
+/** markEdited for a file that nothing but its place connects with the sample. */
+export function markUncertain(base: FolderEntry): FolderEntry {
+    return markEdited({...base, uncertain: true})
+}
+
+/** The entry for a file that holds just the version that the entry describes, so that nothing is uncertain about it. */
+export function asFound({id, hash}: FolderEntry, {size, mtimeMs}: Pick<FolderEntry, 'size' | 'mtimeMs'>): FolderEntry {
+    return {id, hash, size, mtimeMs}
 }
 
 /** Whether the entry comes from markEdited. */
@@ -64,12 +79,13 @@ function isHeader(value: unknown): value is Header {
 
 export function isStateLine(value: unknown): value is StateLine {
     return typeof value === 'object' && value !== null
-        && Object.keys(value).length === 5
+        && Object.keys(value).length === ('uncertain' in value ? 6 : 5)
         && 'path' in value && typeof value.path === 'string' && isRecordablePath(value.path)
         && 'id' in value && typeof value.id === 'string' && UUID.test(value.id)
         && 'hash' in value && typeof value.hash === 'string' && HASH.test(value.hash)
         && 'size' in value && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size >= 0
         && 'mtimeMs' in value && typeof value.mtimeMs === 'number' && Number.isFinite(value.mtimeMs)
+        && (!('uncertain' in value) || (value.uncertain === true && value.mtimeMs === NEVER))
 }
 
 function badState(file: string, line: number, reason: string): ManagerError {
@@ -135,11 +151,11 @@ export async function loadState(file: string): Promise<FolderState | null> {
         if (!isStateLine(value)) {
             throw badState(file, index + 1, 'not an entry')
         }
-        const {path, id, hash, size, mtimeMs} = value
+        const {path, ...entry} = value
         if (entries.has(path)) {
             throw badState(file, index + 1, `the path ${JSON.stringify(path)} is listed twice`)
         }
-        entries.set(path, {id, hash, size, mtimeMs})
+        entries.set(path, entry)
     }
     const {applied, basedOn} = header
     return {applied, entries, ...basedOn === undefined ? {} : {basedOn}}
@@ -154,8 +170,8 @@ function* serialize(file: string, state: FolderState): Generator<string> {
     }
     let lines = [JSON.stringify(header)]
     let number = 1
-    for (const [path, {id, hash, size, mtimeMs}] of state.entries) {
-        const line = {path, id, hash, size, mtimeMs}
+    for (const [path, {id, hash, size, mtimeMs, uncertain}] of state.entries) {
+        const line = {path, id, hash, size, mtimeMs, ...uncertain ? {uncertain} : {}}
         number++
         if (!isStateLine(line)) {
             throw badState(file, number, `the entry for ${JSON.stringify(path)} cannot be recorded`)

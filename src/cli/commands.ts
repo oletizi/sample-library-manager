@@ -11,6 +11,7 @@ import {
     changeLines, checkLines, count, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
 import {plain} from "@/cli/plain"
+import {uncertainWarning} from "@/cli/uncertain-lines"
 import {ErrorCode, ManagerError} from "@/manager/errors"
 import {configFile, findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
@@ -122,20 +123,30 @@ async function init(context: Context): Promise<Outcome> {
         [`The library is ready: ${library.folder}`, `Samples: ${samples}`])
 }
 
+/** What a plan would do, in words. */
+interface Effect {
+    readonly lines: readonly string[]
+    readonly preview: readonly string[]
+    /** What is said before the question, warnings included. */
+    readonly affects: string
+    readonly warnings: readonly string[]
+    readonly total: string
+}
+
 /** What a plan would do, and what to ask before it does. A resolve is final, so all that it settles is listed. */
-function effectOf(plan: Plan, known: ReadonlySet<SampleId>, folder: string):
-    {readonly lines: readonly string[]; readonly preview: readonly string[]; readonly affects: string; readonly total: string} {
+function effectOf(plan: Plan, known: ReadonlySet<SampleId>, folder: string): Effect {
     if (plan.operation.kind === 'resolve') {
         const lines = conflictLines(plan.settles)
         return {
-            lines, preview: lines.map(line => `  ${line}`), total: `Conflicts that would be settled: ${lines.length}`,
+            lines, preview: lines.map(line => `  ${line}`), warnings: [], total: `Conflicts that would be settled: ${lines.length}`,
             affects: `This settles ${conflictCount(lines.length)} as shown, which cannot be undone.`,
         }
     }
     const lines = planLines(plan, known, folder)
+    const warnings = plan.uncertain.length === 0 ? [] : [uncertainWarning(plan.uncertain)]
     return {
-        lines, preview: previewLines(lines, []), total: `Samples that would be affected: ${lines.length}`,
-        affects: `This affects ${lines.length} samples.`,
+        lines, preview: previewLines(lines, []), warnings, total: `Samples that would be affected: ${lines.length}`,
+        affects: [`This affects ${count(lines.length)}.`, ...warnings].join(' '),
     }
 }
 
@@ -144,11 +155,11 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const {args, io, json, say} = context
     const plan = await library.plan(operation)
     const known = new Set((await library.list()).map(record => record.id))
-    const {lines, preview, affects, total} = effectOf(plan, known, library.folder)
+    const {lines, preview, affects, warnings, total} = effectOf(plan, known, library.folder)
     const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
-        return done(plan, [...preview, ...leftOut, `Dry run: nothing was changed. ${total}`])
+        return done(plan, [...preview, ...leftOut, ...warnings, `Dry run: nothing was changed. ${total}`])
     }
     [...preview, ...asks ? leftOut : []].forEach(say)
     if (asks) {

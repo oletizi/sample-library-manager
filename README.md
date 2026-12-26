@@ -75,8 +75,8 @@ A `<change>` is the ID that `log` shows, or at least its first 7 digits.
 
 Options for every command:
 
-- `--yes`: do not ask. A change to more than 100 samples, or a `resolve` that settles more than one conflict,
-  asks first, and without a terminal needs this.
+- `--yes`: do not ask. A change to more than 100 samples, a `resolve` that settles more than one conflict, or a
+  `record` of a file that is [matched by its place only](#editing-files) asks first, and without a terminal needs this.
 - `--dry-run`: show what `add`, `mv`, `rm`, `record`, `undo`, `redo` or `resolve` would do, without doing it. If an earlier
   change was interrupted, it is finished first.
 - `--json`: print one JSON value, for scripts.
@@ -92,6 +92,11 @@ Write `--` before a name that begins with `-`.
 Edit or add files in the library folder with any program, then run `sample-library record`. Unrecorded edits
 are not overwritten. Move, rename and delete with `sample-library mv` and `rm` rather than the Finder: a file you
 remove by hand stays in the library and is put back by the next change.
+
+The library notes in its data folder what it last wrote to the library folder. If that note is lost or damaged, it is
+made again from the files. A file whose audio its sample never had is then matched with the sample by its place only: it
+may be an edit of that sample, but also of another one, or a file of your own. `status` lists such files apart, with what
+to type if one is something else, and `record` asks before it takes one for an edit.
 
 A file that is locked, or in a read-only folder, stays where it is when the library would move or delete it. The
 rest of the change is carried out, `status` lists the file as not up to date, and the next change tries it again.

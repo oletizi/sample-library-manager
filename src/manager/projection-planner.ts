@@ -2,7 +2,7 @@ import {lstat} from "node:fs/promises"
 import path from "node:path"
 import {errorCode, mapLimited} from "@/manager/files"
 import {DiskFile, FolderListing, hashDiskFiles, listFolder, locate, looksUnchanged} from "@/manager/folder-scanner"
-import {FolderEntry, isEdited, markEdited} from "@/manager/folder-state"
+import {asFound, FolderEntry, isEdited, markEdited} from "@/manager/folder-state"
 import {foldersAbove} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
 import {Placement} from "@/manager/projection-manifest"
@@ -209,7 +209,7 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
         // A file whose edit has been recorded is no longer edited, and its entry says so from here on.
         const entry = hash !== last.hash && recorded.get(file.path) === hash ? {id: last.id, hash, size, mtimeMs} : last
         const outgoing = {name: file.name, line: {path: name, ...entry}}
-        const now = hash === entry.hash ? {...entry, size, mtimeMs} : markEdited(entry)
+        const now = hash === entry.hash ? asFound(entry, file) : markEdited(entry)
         const record = mainPath.get(entry.id) === name ? live.get(entry.id) : undefined
         const wanted = record?.content.hash
         const replaceable = hash === entry.hash

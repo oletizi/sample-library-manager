@@ -36,6 +36,7 @@ export interface PlanParts {
     readonly target?: ChangeId
     readonly path?: LibraryPath
     readonly settles?: readonly Conflict[]
+    readonly uncertain?: readonly LibraryPath[]
 }
 
 const CONFIRM_ABOVE = 100
@@ -49,7 +50,9 @@ export function conflictCount(count: number): string {
 }
 
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
-    const {kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = []} = parts
+    const {
+        kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = [], uncertain = [],
+    } = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
         ...(target === undefined ? {} : {target}),
@@ -57,9 +60,9 @@ export function assemblePlan(operation: Operation, input: PlanInput, parts: Plan
         ...(settles.length === 0 ? {} : {settled: settles}),
     }
     return {
-        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles,
-        // Settling cannot be undone, so it asks much sooner.
-        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1,
+        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain,
+        // Settling cannot be undone, so it asks much sooner. A guess can give every machine the wrong audio.
+        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1 || uncertain.length > 0,
     }
 }
 
