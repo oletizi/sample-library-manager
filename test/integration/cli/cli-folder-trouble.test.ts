@@ -1,8 +1,9 @@
 /** What the command line says of files and paths that the library cannot use as they are, and that its advice works. */
 import fs from "node:fs"
 import path from "node:path"
+import {depsWith, stoppingAt} from "../manager/library-lab"
 import {isRoot} from "../manager/locks"
-import {CliLab, createCliLab} from "./cli-lab"
+import {CliLab, createCliLab, run} from "./cli-lab"
 
 let lab: CliLab
 beforeEach(() => {
@@ -36,6 +37,31 @@ describe('a path that is too long for this disk', () => {
         const refused = await lab.cli('mv', 'kick.wav', `Drums/${'x'.repeat(256)}`)
         expect(refused).toMatchObject({code: 1, err: expect.stringContaining('This name is too long')})
         expect(await lab.ok('ls')).toBe('kick.wav')
+    })
+})
+
+describe('a change that was stopped before the folder had followed it', () => {
+    it.each(['committed', 'projected'] as const)('is told of before the lists, at %s, and the command given finishes it', async step => {
+        await lab.init({'kick.wav': 'kick', 'pad.wav': 'pad'})
+        lab.write('Samples/mine.wav', 'mine')
+        const deps = depsWith(stoppingAt(step))
+        expect((await run(['mv', 'kick.wav', 'Drums/kick.wav'], lab.env, {deps})).code).toBe(4)
+        const lines = (await lab.ok('status')).split('\n')
+        const told = lines.findIndex(line => line.startsWith('A change is not finished in the folder yet, so the lists below'))
+        expect(told).toBeGreaterThan(0)
+        expect(lines.findIndex(line => line.startsWith('New files'))).toBeGreaterThan(told)
+        const command = /type: sample-library (record --dry-run)\b/.exec(lines[told])?.[1] ?? ''
+        const before = await lab.ok('log')
+        await lab.cli(...command.split(' '))
+        expect(await lab.ok('log')).toBe(before)
+        expect(lab.snapshot()).toEqual({'Drums/kick.wav': 'kick', 'mine.wav': 'mine', 'pad.wav': 'pad'})
+        const after = await lab.ok('status')
+        expect(after).not.toContain('is not finished')
+        expect(after).toContain('mine.wav')
+        expect(after).not.toContain('kick.wav')
+        // The same command where there is nothing to record.
+        await lab.ok('record')
+        expect((await lab.cli(...command.split(' '))).err).toContain('nothing to record')
     })
 })
 

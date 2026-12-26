@@ -172,6 +172,11 @@ function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) 
     ]
 }
 
+const PENDING = 'A change is not finished in the folder yet, so the lists below describe a folder in the middle of a change: '
+    + 'they can have files as new, edited or missing that are not. To finish the change without recording anything, type: '
+    + 'sample-library record --dry-run (it may say that there is nothing to record). Then look at the status again. The next '
+    + 'add, mv, rm, record, undo, redo or resolve finishes it too'
+
 /** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
 export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
@@ -204,8 +209,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
     return [
         `Library: ${folder}`,
         `${count(samples)}, ${size(bytes)}`,
-        ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo, redo '
-        + 'or resolve finishes it.'] : [],
+        ...pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
         ...conflictGroups(conflicts, {...around, scan}, typed),
     ]
