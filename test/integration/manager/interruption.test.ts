@@ -4,21 +4,48 @@ import path from "node:path"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
 import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, stoppingAt, stopped} from "./library-lab"
+import {copyName, createTwin, deliver, edit, inHashOrder, journalOf, machineOf} from "./twin-lab"
 
 let lab: LibraryLab
-beforeEach(() => lab = createLibraryLab())
-afterEach(() => lab.cleanUp())
+/** Another machine, in the tests that need one. */
+let twin: LibraryLab | null
+beforeEach(() => {
+    lab = createLibraryLab()
+    twin = null
+})
+afterEach(() => {
+    lab.cleanUp()
+    twin?.cleanUp()
+})
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
 const MOVED = {'Kit/kick.wav': 'kick', 'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
 
+/** What is stopped: it is run on a library of its own. */
+type Work = (library: SampleLibrary) => Promise<unknown>
+
 interface Case {
     /** Brings the library to where the operation starts, and gives the operation. */
-    readonly prepare: (library: SampleLibrary) => Promise<Operation>
+    readonly prepare: (library: SampleLibrary) => Promise<Operation | Work>
     readonly after: Contents
 }
 
+/** Makes the other machine, lets it change the library, and gives the merge of that. */
+async function mergeOf(change: (other: LibraryLab) => Promise<unknown>): Promise<Work> {
+    const other = createTwin(lab)
+    twin = other
+    await change(other)
+    deliver(other, lab)
+    return library => library.mergeFrom(journalOf(other), machineOf(other))
+}
+
+async function editAndMove(other: LibraryLab): Promise<void> {
+    await edit(other, 'Drums/kick.wav', VERSIONS[1])
+    await carryOut(await other.open(), move)
+}
+
 const move: Operation = {kind: 'move', from: 'Drums', to: 'Kit'}
+const VERSIONS = inHashOrder('version one', 'version two')
 
 const CASES: Record<string, Case> = {
     add: {
@@ -61,6 +88,17 @@ const CASES: Record<string, Case> = {
         },
         after: MOVED,
     },
+    'merge, going on to what the other has': {
+        prepare: () => mergeOf(editAndMove), after: {...MOVED, 'Kit/kick.wav': VERSIONS[1]},
+    },
+    'merge of two that both changed': {
+        prepare: async () => {
+            const work = await mergeOf(editAndMove)
+            await edit(lab, 'Drums/kick.wav', VERSIONS[0])
+            return work
+        },
+        after: {...MOVED, 'Kit/kick.wav': VERSIONS[0], [copyName('Kit/kick.wav', VERSIONS[1])]: VERSIONS[1]},
+    },
 }
 
 const STEPS: readonly ApplyStep[] = ['stored', 'noted', 'committed', 'projected', 'state-saved']
@@ -85,13 +123,14 @@ describe.each(Object.keys(CASES))('%s', name => {
     test.each(STEPS)('stopped at %s, reopening finishes or forgets the change', async step => {
         const {prepare, after} = CASES[name]
         const library = await lab.init(FILES)
-        const operation = await prepare(library)
+        const prepared = await prepare(library)
+        const work: Work = typeof prepared === 'function' ? prepared : each => carryOut(each, prepared)
         const before = lab.snapshot()
         const {head} = await library.status()
         const samples = await listed(library)
 
         const stopping = await lab.open(stoppingAt(step))
-        await stopped(carryOut(stopping, operation))
+        await stopped(work(stopping))
 
         const again = await lab.open()
         const {head: headAfter, pending} = await again.status()
@@ -113,7 +152,7 @@ describe.each(Object.keys(CASES))('%s', name => {
 
         // Forgotten or finished, the library goes on working.
         if (isForgotten) {
-            await carryOut(again, operation)
+            await work(again)
             expect(lab.snapshot()).toEqual(after)
         }
     })

@@ -3,6 +3,8 @@ import {DiskFile, hashDiskFiles, listFolder, locate, OnUnreadable, tolerantHash}
 import {FolderEntry, FolderState, markEdited} from "@/manager/folder-state"
 import {createFolderWriter, FolderWriter} from "@/manager/folder-writer"
 import {Journal} from "@/manager/journal/git-journal"
+import {alteredFields} from "@/manager/merge/writes"
+import {pathKey} from "@/manager/paths"
 import {addedFile, addsIn, Aside, discardAside, openAside} from "@/manager/projection-manifest"
 import {describeFolder, recover} from "@/manager/projection-recovery"
 import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -42,6 +44,8 @@ export interface Hints {
     readonly known?: Entries
     /** The last change, if the folder may not have followed it yet. */
     readonly pending?: ChangeId
+    /** With `pending`, the change that the folder had followed before that, if it is known. */
+    readonly from?: ChangeId
     /** Given by a caller that goes on past what cannot be read. */
     readonly onUnreadable?: OnUnreadable
 }
@@ -51,6 +55,14 @@ interface Found {
     readonly name: LibraryPath
     readonly file: DiskFile
     readonly hash: string
+}
+
+/** The live samples that are not as they were at `from`, as they were then. */
+function outdated(then: Records, records: Records): SampleRecord[] {
+    return [...then.values()].filter(record => {
+        const now = records.get(record.id)
+        return !record.deleted && (now === undefined || alteredFields(record, now).length > 0)
+    })
 }
 
 function entryFor({file: {size, mtimeMs}, hash}: Found, base: FolderEntry): FolderEntry {
@@ -78,7 +90,7 @@ class Attribution {
  * state it returns applies no change, so the folder counts as pending until it has been projected again.
  */
 export async function rebuildState(folder: string, journal: Journal, records: Records,
-    {known = new Map(), pending, onUnreadable}: Hints = {}): Promise<FolderState> {
+    {known = new Map(), pending, from, onUnreadable}: Hints = {}): Promise<FolderState> {
     const {files} = await listFolder(folder, onUnreadable)
     const hash = onUnreadable && tolerantHash(folder, onUnreadable)
     const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
@@ -106,10 +118,12 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
         }
     }
 
-    // Where the samples of the last change were before it, if there are files that nothing explains yet.
+    // Where the samples that the folder has yet to follow were, if there are files that nothing explains yet.
+    let then: Records | null = null
     const earlier: {found: Found; base: FolderEntry}[] = []
     if (pending !== undefined && attribution.entries.size < files.length) {
-        const before = (await journal.deltas(pending)).flatMap(delta =>
+        then = from === undefined ? null : await journal.records(from)
+        const before = then ? outdated(then, records) : (await journal.deltas(pending)).flatMap(delta =>
             delta.before && !delta.before.deleted ? [delta.before] : [])
         await look(before.map(record => record.path))
         for (const {id, path: name, content} of before) {
@@ -125,10 +139,15 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
         }
     }
 
-    // If a sample's file is known to be elsewhere, what is at its path is none of the tool's.
+    // If a sample's file is known to be elsewhere, what is at its path is none of the tool's. Nor is it if the
+    // folder is known not to have had the sample there.
     const isUnclear = (found: Found): boolean => {
         const record = live.get(found.name)
-        return record !== undefined && attribution.isOpen(found, record.id)
+        return record !== undefined && attribution.isOpen(found, record.id) && wasAt(record.id, found.name)
+    }
+    function wasAt(id: SampleId, name: LibraryPath): boolean {
+        const earlier = then?.get(id)
+        return then === null || (earlier?.deleted === false && pathKey(earlier.path) === pathKey(name))
     }
     const unclear = [...located.values()].filter(isUnclear)
     if (unclear.length > 0) {

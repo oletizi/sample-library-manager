@@ -26,7 +26,7 @@ export type {InitOptions} from "@/manager/library-init"
 export type {LibraryStatus} from "@/manager/library-status"
 export type {CommandRunner, RunOptions} from "@/manager/process"
 export type {
-  ApplyResult, ApplyStep, LibraryDeps, LogFilter, SampleLibrary
+  ApplyResult, ApplyStep, LibraryDeps, LogFilter, MergeResult, SampleLibrary
 } from "@/manager/sample-library"
 export type {
   Change, ChangeId, ChangeKind, ChangeMeta, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,

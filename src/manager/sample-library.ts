@@ -1,34 +1,35 @@
 import {randomUUID} from "node:crypto"
-import {link} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {CheckReport, checkLibrary} from "@/manager/check"
-import {isDeltaUnder, lastSeen} from "@/manager/deltas"
+import {isDeltaUnder} from "@/manager/deltas"
 import {ManagerError} from "@/manager/errors"
 import {createCloner, createSourceCloner, FileCloner, FreeBytes, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
-import {FolderState, loadState, saveState} from "@/manager/folder-state"
-import {OnUnreadable} from "@/manager/folder-scanner"
 import {Journal, openJournal} from "@/manager/journal/git-journal"
 import {findFolder, Layout, requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
 import {LibraryStatus, readStatus} from "@/manager/library-status"
 import {withLock} from "@/manager/lock"
 import {loadMachine, MachineFile} from "@/manager/machine-file"
+import {MergedHistory, mergeHistory} from "@/manager/merge/history-merger"
+import {settleChange} from "@/manager/merge/settle"
 import {findClashes, isUnder, pathKey, toLibraryPath} from "@/manager/paths"
+import {ApplyResult, ApplyStep, countAltered, createPendingChanges, Settled} from "@/manager/pending-changes"
 import {findNewFiles, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
 import {pathTaken, planAdd, planDelete, PlanInput, planMove} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
-import {checkOnce, createProjector, Projection} from "@/manager/projector"
+import {checkOnce, createProjector, Projector} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
-import {dropNote, NOTHING_RECORDED, readNote, RecordedFiles, recordedFrom, writeNote} from "@/manager/recorded-files"
+import {NOTHING_RECORDED, RecordedFiles, recordedFrom, writeNote} from "@/manager/recorded-files"
 import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
-import {abandonLostNotes, rebuildState, recoverRemains} from "@/manager/state-rebuild"
 import {
     Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen, Skip,
 } from "@/manager/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
+
+export type {ApplyResult, ApplyStep} from "@/manager/pending-changes"
 
 export interface LogFilter {
     /** Changes to samples that were at or below this path before or after the change. */
@@ -44,8 +45,8 @@ export interface LogFilter {
 
 /**
  * A sample library on this machine. Every method first checks that the sample folder and its data are there
- * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply` and `finishPending` take the lock and change the library
- * or its folder. `check` writes to the library's staging folder and removes that again, and `restore` writes to
+ * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply`, `mergeFrom` and `finishPending` take the lock and change
+ * the library or its folder. `check` writes to the library's staging folder and removes that again, and `restore` writes to
  * the folder it is given.
  */
 export interface SampleLibrary {
@@ -63,6 +64,12 @@ export interface SampleLibrary {
      * tokens for them, never take a plan back from a browser.
      */
     apply(plan: Plan): Promise<ApplyResult>
+    /**
+     * Takes in what another machine has recorded, given the folder of its journal and its ID, and brings the folder
+     * up to date. If the journal is refused, nothing at all has changed. What fails once the head has moved gives
+     * RECORDED_NOT_APPLIED, as with `apply`. No audio is fetched: what the store lacks is in `missing`.
+     */
+    mergeFrom(journal: string, machine: string): Promise<MergeResult>
     /** Brings the folder up to date with a recorded change that was interrupted; null if there is none. */
     finishPending(): Promise<ApplyResult | null>
     /** LOCKED if another process keeps changing the library meanwhile. */
@@ -71,7 +78,7 @@ export interface SampleLibrary {
     list(path?: LibraryPath): Promise<readonly SampleRecord[]>
     /** The live samples whose path contains the text, whatever the letter case. */
     find(text: string): Promise<readonly SampleRecord[]>
-    /** Newest first. */
+    /** Newest first. With a path, without merges: the changes that they brought are listed themselves. */
     log(filter?: LogFilter): Promise<readonly Change[]>
     /** Takes a full change ID. */
     show(change: ChangeId): Promise<{change: Change; deltas: readonly RecordDelta[]}>
@@ -84,19 +91,11 @@ export interface SampleLibrary {
     check(): Promise<CheckReport>
 }
 
-export interface ApplyResult {
-    /** The head of the journal afterwards. */
-    readonly change: ChangeId
-    /** How many samples the change concerns. */
-    readonly affected: number
-    readonly skipped: readonly Skip[]
-    /** Paths in the folder that do not hold what the journal has, to protect files of the owner. */
-    readonly kept: readonly LibraryPath[]
-    /** Paths of samples whose audio the store has lost. They are left as they are until it is back. */
-    readonly missing: readonly LibraryPath[]
+/** What a merge did; `change` is the head afterwards, and `affected` counts what is shown differently since. */
+export interface MergeResult extends ApplyResult {
+    /** With 'nothing-new' the library is as it was. With 'forwarded' it had no changes that the other one lacked. */
+    readonly merged: MergedHistory['result']
 }
-
-export type ApplyStep = 'stored' | 'noted' | 'committed' | 'projected' | 'state-saved'
 
 export interface LibraryDeps {
     readonly runner: CommandRunner
@@ -112,6 +111,7 @@ export interface LibraryDeps {
 export const DEFAULT_SETTLE_MS = 5000
 
 const FILES_AT_ONCE = 8
+const NOTHING_LEFT: Pick<ApplyResult, 'kept' | 'missing'> = {kept: [], missing: []}
 /** For plans that take no files in. */
 const NO_SOURCES: ReadonlyMap<string, Seen> = new Map()
 
@@ -122,109 +122,26 @@ interface Parts {
     readonly store: BlobStore
     /** Copies within the library's disk. */
     readonly cloner: FileCloner
-    readonly project: ReturnType<typeof createProjector>['project']
-}
-
-/** The library once nothing is pending. */
-interface Settled {
-    readonly head: ChangeId
-    readonly state: FolderState
-    /** What had to be finished, if anything. */
-    readonly finished: ApplyResult | null
+    readonly project: Projector['project']
 }
 
 function byPath(a: SampleRecord, b: SampleRecord): number {
     return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
 }
 
-function isSameName(one: string, other: string): boolean {
-    return one.normalize('NFC').toLowerCase() === other.normalize('NFC').toLowerCase()
+function union(some: readonly LibraryPath[], others: readonly LibraryPath[]): readonly LibraryPath[] {
+    return [...new Set([...some, ...others])]
 }
 
-/** Null if there is no usable state file, which `isDamaged` tells apart. */
-async function readState(file: string): Promise<{state: FolderState | null; isDamaged: boolean}> {
-    try {
-        return {state: await loadState(file), isDamaged: false}
-    } catch (e) {
-        if (e instanceof ManagerError && e.code === 'BAD_RECORD') {
-            return {state: null, isDamaged: true}
-        }
-        throw e
-    }
+function isSameName(one: string, other: string): boolean {
+    return one.normalize('NFC').toLowerCase() === other.normalize('NFC').toLowerCase()
 }
 
 function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     const {layout, machine, journal, store, cloner, project} = parts
     const {folder} = layout
-
-    /**
-     * Whether the journal lacks the change the state applies, or was rebuilt from: a power cut lost it, or an
-     * older copy of the journal was restored. Projecting from such a state would take back what was recorded since.
-     */
-    function isBehind(state: FolderState | null, history: ReadonlySet<ChangeId>): boolean {
-        const known = state?.applied ?? state?.basedOn
-        return known !== undefined && !history.has(known)
-    }
-
-    /** Reads or rebuilds the note of what the tool wrote to the folder. The caller holds the lock. */
-    async function currentState(head: ChangeId): Promise<FolderState> {
-        const {state, isDamaged} = await readState(layout.state)
-        const history = new Set((await journal.changes()).map(({id}) => id))
-        await abandonLostNotes(folder, layout.aside, store, () => journal.records(head), history)
-        const isLate = isBehind(state, history)
-        if (state && !isLate) {
-            return state
-        }
-        const {known, pending, discard} = await recoverRemains(folder, layout.aside, store, head)
-        // If the folder is ahead of the journal, it has not still to follow the last change.
-        const rebuilt = {...await rebuildState(folder, journal, await journal.records(head),
-            {known, pending: isLate ? undefined : pending}), basedOn: head}
-        if (state || isDamaged) {
-            // Under a second name, so that until the new state replaces it, it still tells what happened.
-            await link(layout.state, `${layout.state}.damaged-${randomUUID()}`)
-        }
-        await saveState(layout.state, rebuilt)
-        await discard()
-        return rebuilt
-    }
-
-    /** What the changes after `applied` concern, if that is in the history. */
-    async function changesSince(applied: ChangeId | null): Promise<{affected: number; recorded: RecordedFiles}> {
-        const changes = await journal.changes()
-        const index = changes.findIndex(({id}) => id === applied)
-        const affected = new Set<SampleId>()
-        for (const {id} of changes.slice(0, Math.max(index, 0))) {
-            (await journal.deltas(id)).forEach(delta => affected.add(lastSeen(delta).id))
-        }
-        // The note is about the one change that follows its head.
-        const recorded = applied !== null && index === 1 ? await readNote(layout.recorded, applied) : NOTHING_RECORDED
-        return {affected: affected.size, recorded}
-    }
-
-    /** Brings the folder up to date with the head. */
-    async function followHead(head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>, state: FolderState,
-        recorded: RecordedFiles): Promise<Projection> {
-        const projection = await project(head, records.values(), state, recorded)
-        deps.onStep('projected')
-        await saveState(layout.state, projection.state)
-        deps.onStep('state-saved')
-        await dropNote(layout.recorded)
-        return projection
-    }
-
-    async function settle(): Promise<Settled> {
-        const head = await journal.head()
-        const state = await currentState(head)
-        if (state.applied === head) {
-            // Left by a change that was never committed, or that the folder has followed.
-            await dropNote(layout.recorded)
-            return {head, state, finished: null}
-        }
-        await sweepStaging(deps.runner, layout.staging)
-        const {affected, recorded} = await changesSince(state.applied)
-        const {state: next, kept, missing} = await followHead(head, await journal.records(head), state, recorded)
-        return {head, state: next, finished: {change: head, affected, skipped: [], kept, missing}}
-    }
+    const {settle, followHead, peekState} = createPendingChanges(
+        {layout, machine: machine.id, journal, store, project, runner: deps.runner, onStep: deps.onStep})
 
     async function findChange(id: ChangeId): Promise<Change> {
         const change = (await journal.changes()).find(other => other.id === id)
@@ -259,6 +176,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 if (kind === 'init') {
                     throw new ManagerError('NOTHING_TO_DO',
                         'The start of the library cannot be undone', [id])
+                }
+                if (kind === 'merge') {
+                    throw new ManagerError('NOTHING_TO_DO',
+                        'A merge cannot be undone. Undo the changes that it brought instead', [id])
                 }
                 return withSeen(planUndo(operation, input, await journal.deltas(id)), NO_SOURCES)
             }
@@ -319,7 +240,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 'The library has changed since the plan was made; plan again', [plan.expectedHead])
         }
         const {deltas, ingests, skipped, meta} = plan
-        const earlier = finished ?? {kept: [], missing: []}
+        const earlier = finished ?? NOTHING_LEFT
         if (deltas.length + ingests.length === 0) {
             return {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
         }
@@ -334,16 +255,47 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         await writeNote(layout.recorded, head, recorded)
         deps.onStep('noted')
 
-        const change = await journal.commit(head, meta, {records: changed, conflicts: new Map()})
+        // Read at the head that the commit expects, so that no conflict is passed over.
+        const settled = settleChange({records, conflicts: await journal.conflicts(head)}, changed)
+        const change = await journal.commit(head, meta, settled)
         onRecorded(change)
         deps.onStep('committed')
 
         const result = new Map(records)
-        changed.forEach(record => result.set(record.id, record))
+        settled.records.forEach(record => result.set(record.id, record))
         const {kept, missing} = await followHead(change, result, state, recorded)
         return {
             change, affected: changed.length, skipped,
-            kept: [...new Set([...earlier.kept, ...kept])], missing: [...new Set([...earlier.missing, ...missing])],
+            kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
+        }
+    }
+
+    /** Calls `onRecorded` as soon as the head has moved. */
+    async function mergeLocked(from: string, sender: string, onRecorded: (change: ChangeId) => void): Promise<MergeResult> {
+        // First of all, so that a journal that is refused leaves everything as it was, even what is pending.
+        const theirs = await journal.receive(from, sender)
+        deps.onStep('stored')
+        const {head, state, finished} = await settle()
+        const earlier = finished ?? NOTHING_LEFT
+        if (await journal.contains(head, theirs)) {
+            return {change: head, affected: 0, skipped: [], kept: earlier.kept, missing: earlier.missing, merged: 'nothing-new'}
+        }
+        await sweepStaging(deps.runner, layout.staging)
+        const before = await journal.records(head)
+        // It records no files, but it tells where the folder was if its state is lost before it has followed.
+        await writeNote(layout.recorded, head, NOTHING_RECORDED)
+        deps.onStep('noted')
+
+        const {head: change, result} = await mergeHistory(journal, theirs,
+            {version: 1, kind: 'merge', machine: machine.id, summary: `Merge the changes of machine ${sender}`})
+        onRecorded(change)
+        deps.onStep('committed')
+
+        const records = await journal.records(change)
+        const {kept, missing} = await followHead(change, records, state, NOTHING_RECORDED)
+        return {
+            change, affected: countAltered(before, records), skipped: [],
+            kept: union(earlier.kept, kept), missing: union(earlier.missing, missing), merged: result,
         }
     }
 
@@ -352,10 +304,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         return withLock(layout.lock, purpose, work)
     }
 
-    async function apply(plan: Plan): Promise<ApplyResult> {
+    /** Does work that records a change, and tells a failure after that from one before it. */
+    async function recording<T>(purpose: string,
+        work: (onRecorded: (change: ChangeId) => void) => Promise<T>): Promise<T> {
         const recorded: ChangeId[] = []
         try {
-            return await locked(plan.meta.summary, () => applyLocked(plan, change => recorded.push(change)))
+            return await locked(purpose, () => work(change => recorded.push(change)))
         } catch (e) {
             const [change] = recorded
             if (change === undefined) {
@@ -372,15 +326,6 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         return [...(await journal.records()).values()].filter(record => !record.deleted && isWanted(record)).sort(byPath)
     }
 
-    /** What the tool last wrote to the folder, for reading only: a lost note is rebuilt but not saved. */
-    async function peekState(head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>,
-        onUnreadable?: OnUnreadable): Promise<FolderState> {
-        const {state} = await readState(layout.state)
-        const isLate = isBehind(state, new Set((await journal.changes()).map(({id}) => id)))
-        return state && !isLate ? state : rebuildState(folder, journal, records,
-            {onUnreadable, ...isLate ? {} : {pending: head}})
-    }
-
     async function status(): Promise<LibraryStatus> {
         await requireLibrary(layout)
         return readStatus(layout, journal, store, peekState)
@@ -392,6 +337,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         const wanted = filter.path === undefined ? undefined : toLibraryPath(filter.path)
         const found: Change[] = []
         for (const change of await journal.changes()) {
+            if (wanted !== undefined && change.kind === 'merge') {
+                continue
+            }
             if (found.length >= limit) {
                 break
             }
@@ -410,7 +358,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     }
 
     return {
-        folder, status, log, apply,
+        folder, status, log,
+        apply: plan => recording(plan.meta.summary, onRecorded => applyLocked(plan, onRecorded)),
+        mergeFrom: (from, sender) => recording('merging', onRecorded => mergeLocked(from, sender, onRecorded)),
         plan: operation => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle())),
         finishPending: () => locked('finishing a change', async () => (await settle()).finished),
         list: async name => {
