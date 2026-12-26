@@ -99,6 +99,15 @@ const CASES: Record<string, Case> = {
         },
         after: {...MOVED, 'Kit/kick.wav': VERSIONS[0], [copyName('Kit/kick.wav', VERSIONS[1])]: VERSIONS[1]},
     },
+    resolve: {
+        prepare: async library => {
+            const work = await mergeOf(editAndMove)
+            await edit(lab, 'Drums/kick.wav', VERSIONS[0])
+            await work(library)
+            return {kind: 'resolve', path: 'Kit'}
+        },
+        after: {...MOVED, 'Kit/kick.wav': VERSIONS[0], [copyName('Kit/kick.wav', VERSIONS[1])]: VERSIONS[1]},
+    },
 }
 
 const STEPS: readonly ApplyStep[] = ['stored', 'noted', 'committed', 'projected', 'state-saved']

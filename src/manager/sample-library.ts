@@ -1,8 +1,10 @@
 import {randomUUID} from "node:crypto"
 import path from "node:path"
+import {isDeepStrictEqual} from "node:util"
 import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {CheckReport, checkLibrary} from "@/manager/check"
-import {isDeltaUnder} from "@/manager/deltas"
+import {copiedSampleAt, isConflictUnder, resolveUnder} from "@/manager/conflicts"
+import {isDeltaUnder, lastSeen} from "@/manager/deltas"
 import {ManagerError} from "@/manager/errors"
 import {createCloner, createSourceCloner, FileCloner, FreeBytes, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
@@ -14,10 +16,11 @@ import {withLock} from "@/manager/lock"
 import {loadMachine, MachineFile} from "@/manager/machine-file"
 import {MergedHistory, mergeHistory} from "@/manager/merge/history-merger"
 import {settleChange} from "@/manager/merge/settle"
+import {Shown, ShownDelta} from "@/manager/merge/types"
 import {findClashes, isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {ApplyResult, ApplyStep, countAltered, createPendingChanges, Settled} from "@/manager/pending-changes"
 import {findNewFiles, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
-import {pathTaken, planAdd, planDelete, PlanInput, planMove} from "@/manager/planner"
+import {pathTaken, planAdd, planDelete, PlanInput, planMove, planResolve} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {checkOnce, createProjector, Projector} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
@@ -78,7 +81,10 @@ export interface SampleLibrary {
     list(path?: LibraryPath): Promise<readonly SampleRecord[]>
     /** The live samples whose path contains the text, whatever the letter case. */
     find(text: string): Promise<readonly SampleRecord[]>
-    /** Newest first. With a path, without merges: the changes that they brought are listed themselves. */
+    /**
+     * Newest first. With a path, without merges: the changes that they brought are listed themselves. The path of a
+     * conflict copy, which has no changes of its own, gives those of the sample that it is a copy of.
+     */
     log(filter?: LogFilter): Promise<readonly Change[]>
     /** Takes a full change ID. */
     show(change: ChangeId): Promise<{change: Change; deltas: readonly RecordDelta[]}>
@@ -181,6 +187,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                     throw new ManagerError('NOTHING_TO_DO',
                         'A merge cannot be undone. Undo the changes that it brought instead', [id])
                 }
+                if (kind === 'resolve') {
+                    throw new ManagerError('NOTHING_TO_DO', 'Settling conflicts altered no sample, so there is nothing to '
+                        + 'undo, and the conflict cannot be reopened. To choose another version, name or place, use rm and mv', [id])
+                }
                 return withSeen(planUndo(operation, input, await journal.deltas(id)), NO_SOURCES)
             }
             case 'redo': {
@@ -189,6 +199,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                     await findChange(operation.change), wanted, await journal.changes(), id => journal.deltas(id))
                 return withSeen(planRedo(operation, input, {change, deltas: await journal.deltas(change.id)}), NO_SOURCES)
             }
+            case 'resolve':
+                return withSeen(planResolve(operation, input, await journal.conflicts(head)), NO_SOURCES)
         }
     }
 
@@ -232,6 +244,18 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
     }
 
+    /** What to record for a plan. A resolve that would not end just what its plan tells is refused, as it is final. */
+    function settledFor({operation, meta}: Plan, before: Shown, changed: readonly SampleRecord[]): ShownDelta {
+        if (operation.kind !== 'resolve') {
+            return settleChange(before, changed)
+        }
+        const {changed: settled, settles} = resolveUnder(before, operation.path)
+        if (!isDeepStrictEqual(settles, meta.settled)) {
+            throw new ManagerError('STALE_PLAN', 'The plan does not tell which conflicts it would settle; plan again')
+        }
+        return settled
+    }
+
     /** Calls `onRecorded` as soon as the change is in the journal. */
     async function applyLocked(plan: Plan, onRecorded: (change: ChangeId) => void): Promise<ApplyResult> {
         const {head, state, finished} = await settle()
@@ -239,9 +263,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             throw new ManagerError('STALE_PLAN',
                 'The library has changed since the plan was made; plan again', [plan.expectedHead])
         }
-        const {deltas, ingests, skipped, meta} = plan
+        const {deltas, ingests, skipped, settles, meta} = plan
         const earlier = finished ?? NOTHING_LEFT
-        if (deltas.length + ingests.length === 0) {
+        if (deltas.length + ingests.length + settles.length === 0) {
             return {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
         }
         const records = await journal.records(head)
@@ -256,7 +280,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         deps.onStep('noted')
 
         // Read at the head that the commit expects, so that no conflict is passed over.
-        const settled = settleChange({records, conflicts: await journal.conflicts(head)}, changed)
+        const settled = settledFor(plan, {records, conflicts: await journal.conflicts(head)}, changed)
         const change = await journal.commit(head, meta, settled)
         onRecorded(change)
         deps.onStep('committed')
@@ -316,7 +340,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 throw e
             }
             throw new ManagerError('RECORDED_NOT_APPLIED', `Change ${change.slice(0, 10)} is recorded, but the sample `
-                + 'folder may not be up to date with it yet. The next add, mv, rm, record, undo or redo finishes that',
+                + 'folder may not be up to date with it yet. The next add, mv, rm, record, undo, redo or resolve finishes that',
                 [e instanceof Error ? e.message : String(e), ...e instanceof ManagerError ? e.details : []], change)
         }
     }
@@ -335,6 +359,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         await requireLibrary(layout)
         const {since, until, limit = Infinity, machine: wantedMachine} = filter
         const wanted = filter.path === undefined ? undefined : toLibraryPath(filter.path)
+        const copied = wanted === undefined ? null : await copiedSampleAt(journal, wanted)
+        const isAbout = async ({id, settled = []}: Change, name: LibraryPath): Promise<boolean> =>
+            settled.some(conflict => isConflictUnder(conflict, name))
+            || (await journal.deltas(id)).some(delta => isDeltaUnder(delta, name) || lastSeen(delta).id === copied)
         const found: Change[] = []
         for (const change of await journal.changes()) {
             if (wanted !== undefined && change.kind === 'merge') {
@@ -350,7 +378,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
                 && !isSameName(change.machineName, wantedMachine)) {
                 continue
             }
-            if (wanted === undefined || (await journal.deltas(change.id)).some(delta => isDeltaUnder(delta, wanted))) {
+            if (wanted === undefined || await isAbout(change, wanted)) {
                 found.push(change)
             }
         }

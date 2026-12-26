@@ -119,6 +119,18 @@ describe('an entry that names a change which did not make the write', () => {
     })
 })
 
+it('a resolve that also alters a sample is refused, and one that alters none is not', async () => {
+    const message = `Settle\n\n${JSON.stringify({
+        version: 1, kind: 'resolve', machine: 'x', summary: 'Settle', settled: [{kind: 'same-sample', path: 's.wav'}],
+    })}\n`
+    const head = await b.journal.head()
+    await b.commitRaw({[journalFile(S)]: serializeRecord(sample(S, 'elsewhere.wav'))}, {message})
+    await expectRefused([S], 'also alters the record')
+    await b.git(['update-ref', 'refs/heads/main', head])
+    const sound = await b.commitRaw({}, {message})
+    expect(await a.receive(b)).toBe(sound)
+})
+
 describe('an ordinary change that has writes which were replaced', () => {
     it('is refused, whether it brings back all of them or one', async () => {
         const c = await lab.station('c', ours)

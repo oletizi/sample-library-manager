@@ -1,10 +1,12 @@
 import path from "node:path"
+import {resolveUnder} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
+import {ConflictEntry} from "@/manager/merge/types"
 import {isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
 import {
-    ChangeId, ChangeMeta, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
+    ChangeId, ChangeMeta, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
 } from "@/manager/types"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -33,6 +35,7 @@ export interface PlanParts {
     readonly skipped?: readonly Skip[]
     readonly target?: ChangeId
     readonly path?: LibraryPath
+    readonly settles?: readonly Conflict[]
 }
 
 const CONFIRM_ABOVE = 100
@@ -41,16 +44,22 @@ export function samples(count: number): string {
     return `${count} ${count === 1 ? 'sample' : 'samples'}`
 }
 
+export function conflictCount(count: number): string {
+    return `${count} ${count === 1 ? 'conflict' : 'conflicts'}`
+}
+
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
-    const {kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder} = parts
+    const {kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = []} = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
         ...(target === undefined ? {} : {target}),
         ...(folder === undefined ? {} : {path: folder}),
+        ...(settles.length === 0 ? {} : {settled: settles}),
     }
     return {
-        operation, expectedHead: input.head, meta, deltas, ingests, skipped,
-        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE,
+        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles,
+        // Settling cannot be undone, so it asks much sooner.
+        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1,
     }
 }
 
@@ -143,4 +152,21 @@ export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string
     requireRoom(input, ingests.map(i => i.record))
     const where = into === '' ? '' : ` into ${into}`
     return assemblePlan(op, input, {kind: 'add', ingests, summary: `Add ${samples(ingests.length)}${where}`})
+}
+
+/** Accepts what is shown at or below the path. It alters no record, so only its `settles` tells what it does. */
+export function planResolve(op: OperationOf<'resolve'>, input: PlanInput,
+    conflicts: ReadonlyMap<SampleId, ConflictEntry>): DraftPlan {
+    const folder = op.path === '' ? undefined : toLibraryPath(op.path)
+    const {settles} = resolveUnder({records: input.records, conflicts}, folder ?? '')
+    if (settles.length === 0) {
+        if (folder === undefined) {
+            throw new ManagerError('NOTHING_TO_DO', 'There are no conflicts in the library')
+        }
+        liveUnder(input, folder)
+        throw new ManagerError('NOTHING_TO_DO', `There is no conflict at ${JSON.stringify(folder)}`, [folder])
+    }
+    const where = folder === undefined ? '' : ` at ${folder}`
+    return assemblePlan(op, input,
+        {kind: 'resolve', settles, path: folder, summary: `Settle ${conflictCount(settles.length)}${where}`})
 }

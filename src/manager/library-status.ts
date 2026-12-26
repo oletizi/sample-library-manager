@@ -1,12 +1,13 @@
 import {lstat} from "node:fs/promises"
 import {BlobStore} from "@/manager/blob-store"
+import {describeConflicts} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {FolderScan, scanFolder} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
-import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {ChangeId, Conflict, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 export interface LibraryStatus {
     readonly head: ChangeId
@@ -26,6 +27,8 @@ export interface LibraryStatus {
     readonly waiting: readonly LibraryPath[]
     /** Files of deleted samples that stay because the store has lost their content: they may be the only copies. */
     readonly lastCopies: readonly LibraryPath[]
+    /** What machines changed without knowing of one another, by path, as the journal has it. */
+    readonly conflicts: readonly Conflict[]
     readonly scan: FolderScan
 }
 
@@ -83,6 +86,7 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
         const hasChanged = async (): Promise<boolean> => await journal.head() !== head || await markOf(file) !== mark
         try {
             const records = await journal.records(head)
+            const conflicts = describeConflicts({records, conflicts: await journal.conflicts(head)})
             const state = await readState(head, records)
             const found = await scanFolder(folder, state)
             // The file of a deleted sample is not missed.
@@ -97,7 +101,7 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
                 const live = [...records.values()].filter(record => !record.deleted)
                 return {
                     head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
-                    pending: state.applied !== head, scan, ...waiting,
+                    pending: state.applied !== head, conflicts, scan, ...waiting,
                 }
             }
         } catch (e) {

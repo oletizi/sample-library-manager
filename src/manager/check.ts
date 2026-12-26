@@ -9,6 +9,7 @@ import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {findWaiting} from "@/manager/library-status"
+import {findMisshown} from "@/manager/merge/show"
 import {isUnder} from "@/manager/paths"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -27,6 +28,8 @@ export interface CheckReport {
     readonly affected: readonly LibraryPath[]
     /** Where the journal has problems, the other findings may be incomplete. */
     readonly journal: readonly string[]
+    /** Samples that the library has otherwise than its own history and conflicts would show them. */
+    readonly mismatched: readonly LibraryPath[]
     /** Samples whose file differs from what the tool wrote. */
     readonly edited: readonly LibraryPath[]
     /** Live samples that have no file in the folder. Where the folder cannot be read, nothing is said of them. */
@@ -99,6 +102,19 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps,
     }
 }
 
+/** Compares the library with what its own writes would show. If that cannot be worked out, the reason is a problem. */
+async function compareWithWrites(journal: Journal, head: ChangeId): Promise<Pick<CheckReport, 'mismatched' | 'journal'>> {
+    const shown = {records: await journal.records(head), conflicts: await journal.conflicts(head)}
+    try {
+        return {mismatched: findMisshown(shown).map(record => record.path).sort(), journal: []}
+    } catch (e) {
+        if (e instanceof ManagerError && e.code === 'BAD_RECORD') {
+            return {mismatched: [], journal: [e.message]}
+        }
+        throw e
+    }
+}
+
 /**
  * Verifies the journal, every content in the history and every file the tool wrote. Takes no lock, since it
  * can run for hours: it verifies what the history holds when it starts.
@@ -129,6 +145,9 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const live = await unlessReported(
         async () => [...(await journal.records(head)).values()].filter(record => !record.deleted), [])
 
+    const {mismatched, journal: contradictions} = await unlessReported(
+        () => compareWithWrites(journal, head), {mismatched: [], journal: []})
+
     const conditions = (hashes: readonly ContentHash[]): Promise<ContentCondition[]> =>
         mapLimited(hashes, FILES_AT_ONCE, hash => store.condition(hash))
     const first = await conditions(contents)
@@ -145,8 +164,10 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const damaged = found('damaged')
     const bad = new Set([...missing, ...damaged])
     return {
-        ok: bad.size === 0 && unreadable.size === 0 && problems.length === 0 && (sharesBlocks || !deps.sharesBlocks),
-        missing, damaged, journal: problems, edited, absent, unreadable: [...unreadable].sort(), sharesBlocks,
+        ok: bad.size === 0 && unreadable.size === 0 && problems.length + contradictions.length + mismatched.length === 0
+            && (sharesBlocks || !deps.sharesBlocks),
+        missing, damaged, journal: [...problems, ...contradictions], mismatched,
+        edited, absent, unreadable: [...unreadable].sort(), sharesBlocks,
         ...await waitingWithout(bad),
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
     }

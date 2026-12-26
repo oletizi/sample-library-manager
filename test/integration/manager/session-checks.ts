@@ -25,6 +25,7 @@ export interface Tally {
     basesChecked: number
     bypassed: number
     overtaken: number
+    resolved: number
 }
 
 /** What a file held before its owner edited it, and what it holds since. */
