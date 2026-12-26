@@ -1,12 +1,12 @@
 import {BlobStore} from "@/manager/blob-store"
+import {ManagerError} from "@/manager/errors"
 import {DiskFile, hashDiskFiles, listFolder, locate, OnUnreadable, tolerantHash} from "@/manager/folder-scanner"
 import {FolderEntry, FolderState, markEdited} from "@/manager/folder-state"
 import {createFolderWriter, FolderWriter} from "@/manager/folder-writer"
 import {Journal} from "@/manager/journal/git-journal"
-import {alteredFields} from "@/manager/merge/writes"
 import {pathKey} from "@/manager/paths"
-import {addedFile, addsIn, Aside, discardAside, openAside} from "@/manager/projection-manifest"
-import {describeFolder, recover} from "@/manager/projection-recovery"
+import {addedFile, addsIn, Aside, discardAside, openAside, peekAside} from "@/manager/projection-manifest"
+import {describeFolder, foresee, recover} from "@/manager/projection-recovery"
 import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 type Entries = ReadonlyMap<LibraryPath, FolderEntry>
@@ -26,15 +26,26 @@ async function versionsOf(journal: Journal, ids: ReadonlySet<SampleId>): Promise
     return versions
 }
 
-/** Judges a file that does not hold what the journal has for its path. */
-function judge(record: SampleRecord, file: DiskFile, hash: string, versions: readonly Content[]): FolderEntry {
-    const {id, content} = record
+/** A file that does not hold what the journal has for its sample now. */
+interface Unclear {
+    readonly found: Found
+    readonly id: SampleId
+    /** What the sample has now; null if it is not live any more. */
+    readonly current: Content | null
+    /** What the sample had when the folder last followed a change, if that is known. */
+    readonly earlier?: Content
+}
+
+function judge({found: {hash, file}, id, current, earlier}: Unclear, versions: readonly Content[]): FolderEntry {
     const {size, mtimeMs} = file
     if (versions.some(version => version.hash === hash)) {
         return {id, hash, size, mtimeMs}
     }
     // Nobody knows which version was edited. Any but the current one makes `record` keep both.
-    const base = versions.find(version => version.hash !== content.hash) ?? content
+    const base = [...earlier ? [earlier] : [], ...versions].find(other => other.hash !== current?.hash) ?? current
+    if (base === null) {
+        throw new ManagerError('BAD_RECORD', `The history has no version of the sample ${id}`, [id])
+    }
     return markEdited({id, hash: base.hash, size: base.size, mtimeMs})
 }
 
@@ -44,7 +55,7 @@ export interface Hints {
     readonly known?: Entries
     /** The last change, if the folder may not have followed it yet. */
     readonly pending?: ChangeId
-    /** With `pending`, the change that the folder had followed before that, if it is known. */
+    /** The change that the folder had followed before that, or before its last step, if it is known. */
     readonly from?: ChangeId
     /** Given by a caller that goes on past what cannot be read. */
     readonly onUnreadable?: OnUnreadable
@@ -55,14 +66,6 @@ interface Found {
     readonly name: LibraryPath
     readonly file: DiskFile
     readonly hash: string
-}
-
-/** The live samples that are not as they were at `from`, as they were then. */
-function outdated(then: Records, records: Records): SampleRecord[] {
-    return [...then.values()].filter(record => {
-        const now = records.get(record.id)
-        return !record.deleted && (now === undefined || alteredFields(record, now).length > 0)
-    })
 }
 
 function entryFor({file: {size, mtimeMs}, hash}: Found, base: FolderEntry): FolderEntry {
@@ -95,6 +98,7 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
     const hash = onUnreadable && tolerantHash(folder, onUnreadable)
     const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
     const located = new Map<LibraryPath, Found>()
+    const attribution = new Attribution()
 
     /** Reads the files of these paths, unless they have been read already. */
     async function look(paths: Iterable<LibraryPath>): Promise<void> {
@@ -104,29 +108,76 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
         more.forEach(([name, file], index) => located.set(name, {name, file, hash: hashes[index]}))
     }
 
-    await look(live.keys())
-    await look(known.keys())
-    const attribution = new Attribution()
-    for (const found of located.values()) {
-        const record = live.get(found.name)
-        const entry = known.get(found.name)
-        const {size, mtimeMs} = found.file
-        if (record?.content.hash === found.hash) {
-            attribution.give(found, {id: record.id, hash: found.hash, size, mtimeMs})
-        } else if (entry) {
-            attribution.give(found, entryFor(found, entry))
+    async function judgeAll(unclear: readonly Unclear[]): Promise<void> {
+        if (unclear.length > 0) {
+            const versions = await versionsOf(journal, new Set(unclear.map(({id}) => id)))
+            for (const each of unclear) {
+                const had = versions.get(each.id) ?? []
+                // The tool has removed the file of a deleted sample, so that one like it is from the owner.
+                const isPutBack = pending === undefined && each.current === null
+                    && had.some(version => version.hash === each.found.hash)
+                if (!isPutBack) {
+                    attribution.give(each.found, judge(each, had))
+                }
+            }
         }
     }
 
-    // Where the samples that the folder has yet to follow were, if there are files that nothing explains yet.
-    let then: Records | null = null
+    const openAt = (samples: Iterable<SampleRecord>): {found: Found; record: SampleRecord}[] =>
+        [...samples].flatMap(record => {
+            const found = located.get(record.path)
+            return found && attribution.isOpen(found, record.id) ? [{found, record}] : []
+        })
+    const exactly = ({id}: SampleRecord, {hash, file: {size, mtimeMs}}: Found): FolderEntry => ({id, hash, size, mtimeMs})
+
+    /** Gives files to the samples that were at their paths when the folder last followed a change. */
+    async function giveAsThen(samples: readonly SampleRecord[]): Promise<void> {
+        await look(samples.map(record => record.path))
+        const unclear: Unclear[] = []
+        for (const {found, record} of openAt(samples)) {
+            const now = records.get(record.id)
+            const current = now && !now.deleted ? now.content : null
+            if (found.hash === record.content.hash && (current !== null || pending !== undefined)) {
+                attribution.give(found, exactly(record, found))
+            } else {
+                unclear.push({found, id: record.id, current, earlier: record.content})
+            }
+        }
+        await judgeAll(unclear)
+    }
+
+    // The notes come first, then what was there before: identical audio at several paths tells nothing by itself.
+    await look(known.keys())
+    for (const [name, entry] of known) {
+        const found = located.get(name)
+        if (found) {
+            attribution.give(found, entryFor(found, entry))
+        }
+    }
+    const then = from === undefined ? null : await journal.records(from)
+    const before = [...then?.values() ?? []].filter(record => !record.deleted)
+    if (pending !== undefined) {
+        await giveAsThen(before)
+    }
+    await look(live.keys())
+    for (const {found, record} of openAt(live.values())) {
+        if (found.hash === record.content.hash) {
+            attribution.give(found, exactly(record, found))
+        }
+    }
+    if (pending === undefined) {
+        // The notes tell of every file that the folder's last step changed. Any other is where it was, such as one
+        // that something keeps from moving, or an edit of a sample that was deleted.
+        await giveAsThen(before)
+    }
+
+    // Without knowing where the folder was, the last change is all that it can lack, if a file is not explained yet.
     const earlier: {found: Found; base: FolderEntry}[] = []
-    if (pending !== undefined && attribution.entries.size < files.length) {
-        then = from === undefined ? null : await journal.records(from)
-        const before = then ? outdated(then, records) : (await journal.deltas(pending)).flatMap(delta =>
+    if (pending !== undefined && then === null && attribution.entries.size < files.length) {
+        const altered = (await journal.deltas(pending)).flatMap(delta =>
             delta.before && !delta.before.deleted ? [delta.before] : [])
-        await look(before.map(record => record.path))
-        for (const {id, path: name, content} of before) {
+        await look(altered.map(record => record.path))
+        for (const {id, path: name, content} of altered) {
             const found = located.get(name)
             if (found) {
                 earlier.push({found, base: {id, hash: content.hash, size: content.size, mtimeMs: found.file.mtimeMs}})
@@ -141,25 +192,12 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
 
     // If a sample's file is known to be elsewhere, what is at its path is none of the tool's. Nor is it if the
     // folder is known not to have had the sample there.
-    const isUnclear = (found: Found): boolean => {
-        const record = live.get(found.name)
-        return record !== undefined && attribution.isOpen(found, record.id) && wasAt(record.id, found.name)
+    const wasAt = ({id, path: name}: SampleRecord): boolean => {
+        const old = then?.get(id)
+        return then === null || (old?.deleted === false && pathKey(old.path) === pathKey(name))
     }
-    function wasAt(id: SampleId, name: LibraryPath): boolean {
-        const earlier = then?.get(id)
-        return then === null || (earlier?.deleted === false && pathKey(earlier.path) === pathKey(name))
-    }
-    const unclear = [...located.values()].filter(isUnclear)
-    if (unclear.length > 0) {
-        const ids = unclear.flatMap(({name}) => live.get(name)?.id ?? [])
-        const versions = await versionsOf(journal, new Set(ids))
-        for (const found of unclear) {
-            const record = live.get(found.name)
-            if (record) {
-                attribution.give(found, judge(record, found.file, found.hash, versions.get(record.id) ?? []))
-            }
-        }
-    }
+    await judgeAll(openAt(live.values()).filter(({record}) => wasAt(record))
+        .map(({found, record: {id, content}}) => ({found, id, current: content})))
     for (const {found, base} of earlier) {
         if (attribution.isOpen(found, base.id)) {
             attribution.give(found, entryFor(found, base))
@@ -222,9 +260,16 @@ export async function recoverRemains(
         return {pending: head, discard: async () => undefined}
     }
     await bringBack(folder, store, last)
+    return {...await hintsOf(last, head), discard: () => discardAside(last.dir)}
+}
+
+async function hintsOf(last: Aside, head: ChangeId): Promise<Hints> {
     const {entries} = await describeFolder(last, new Map())
-    return {
-        known: entries, discard: () => discardAside(last.dir),
-        ...last.manifest.head === head ? {} : {pending: head},
-    }
+    return {known: entries, ...last.manifest.head === head ? {} : {pending: head}}
+}
+
+/** The same hints for reading only. Files that are still in aside stay there, and so are not in the folder. */
+export async function peekRemains(aside: string, head: ChangeId, history: ReadonlySet<ChangeId>): Promise<Hints> {
+    const last = await peekAside(aside)
+    return last && history.has(last.manifest.head) ? hintsOf(await foresee(last), head) : {pending: head}
 }

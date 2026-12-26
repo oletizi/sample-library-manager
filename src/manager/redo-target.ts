@@ -21,6 +21,18 @@ function areAlike(undos: readonly Change[], changes: readonly Change[]): boolean
     })
 }
 
+/** The same undos, each before those that it was made after, and otherwise the lowest ID first. */
+function latestFirst(undos: readonly Change[], changes: readonly Change[]): readonly Change[] {
+    const histories = new Map(undos.map(({id}) => [id, historyIn(changes, id)]))
+    const left = [...undos].sort((a, b) => a.id < b.id ? -1 : 1)
+    const sorted: Change[] = []
+    while (left.length > 0) {
+        const next = left.findIndex(({id}) => !left.some(other => other.id !== id && histories.get(other.id)?.has(id)))
+        sorted.push(...left.splice(next, 1))
+    }
+    return sorted
+}
+
 function notFound(change: ChangeId, undos: readonly Change[]): ManagerError {
     if (undos.length === 0) {
         return new ManagerError('NOT_FOUND', `Change ${change} was not undone, so there is nothing to redo`, [change])
@@ -35,14 +47,14 @@ function notFound(change: ChangeId, undos: readonly Change[]): ManagerError {
  * the change that still stands or, with a path, the latest of them that covers it. If several machines undid the whole
  * change at once, it is the same one of those on every machine.
  *
- * `changes` are all changes, each before those it was made after.
+ * `changes` are all changes, in any order.
  */
 export async function findUndo(change: Change, path: LibraryPath | undefined, changes: readonly Change[],
     deltasOf: (id: ChangeId) => Promise<readonly RecordDelta[]>): Promise<Change> {
     if (change.kind === 'undo') {
         return change
     }
-    const undos = changes.filter(({kind, target}) => kind === 'undo' && target === change.id)
+    const undos = latestFirst(changes.filter(({kind, target}) => kind === 'undo' && target === change.id), changes)
     const standing = undos.filter(undo => !changes.some(other => takesBack(other, undo)))
     // If all were redone, the latest: its own change may have been undone in another way since.
     const candidates = standing.length > 0 ? standing : undos.slice(0, 1)
@@ -50,7 +62,7 @@ export async function findUndo(change: Change, path: LibraryPath | undefined, ch
         if (candidates.length === 0 || (candidates.length > 1 && !areAlike(candidates, changes))) {
             throw notFound(change.id, candidates)
         }
-        return candidates.reduce((lowest, undo) => undo.id < lowest.id ? undo : lowest)
+        return candidates[0]
     }
 
     const idsAt = (deltas: readonly RecordDelta[]): string[] => deltas.filter(delta => isDeltaUnder(delta, path))
