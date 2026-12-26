@@ -21,11 +21,13 @@ export type Conflict =
 export interface ChangeMeta {
   readonly version: 1; readonly kind: ChangeKind; readonly machine: string
   readonly summary: string; readonly target?: ChangeId; readonly path?: LibraryPath
+  readonly from?: string                       // the ID of the machine whose changes a merge took in: always there for one
   readonly settled?: readonly Conflict[]       // what a resolve ended: always there for one, and never empty
 }
 export interface Change extends ChangeMeta {
   readonly id: ChangeId; readonly at: Date
   readonly machineName: string                 // as it was called then; `machine` is its ID
+  readonly fromName?: string                   // what the machine in `from` was called last, if a change of its own tells
   readonly parents: readonly ChangeId[]        // two for a merge, this machine's own first; none for the first change
 }
 /** A sample added or altered. */

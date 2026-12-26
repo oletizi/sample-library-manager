@@ -58,7 +58,7 @@ const KINDS: Record<ChangeKind, {readonly needs: Checks; readonly may: Checks}> 
     delete: {needs: {}, may: {}},
     undo: REVERSAL,
     redo: REVERSAL,
-    merge: {needs: {}, may: {}},
+    merge: {needs: {from: isMachineId}, may: {}},
     // It cannot be undone, so it must tell what it settled.
     resolve: {
         needs: {settled: value => Array.isArray(value) && value.length > 0 && value.every(isConflict)}, may: {path: isPath},
@@ -96,8 +96,8 @@ function ordered(conflict: Conflict): Conflict {
 }
 
 /** The one text of the metadata. Fields that a change does not have are left out. */
-function serializeMeta({version, kind, machine, summary, target, path, settled}: ChangeMeta): string {
-    return JSON.stringify({version, kind, machine, summary, target, path, settled: settled?.map(ordered)})
+function serializeMeta({version, kind, machine, summary, from, target, path, settled}: ChangeMeta): string {
+    return JSON.stringify({version, kind, machine, summary, from, target, path, settled: settled?.map(ordered)})
 }
 
 /**

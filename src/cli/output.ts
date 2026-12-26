@@ -245,17 +245,23 @@ export function checkLines(report: CheckReport): string[] {
     ]
 }
 
+/** The history has only the ID of the machine that a merge is about, and nobody knows that. */
+function summaryOf({summary, fromName}: Change): string {
+    return fromName === undefined ? summary : `${summary}: ${fromName}`
+}
+
 /** With the conflicts that the change settled under it. */
-export function changeLines({id, at, summary, settled = []}: Change): string[] {
+export function changeLines(change: Change): string[] {
+    const {id, at, settled = []} = change
     return [
-        `${short(id)}  ${localTime(at)}  ${summary}`,
+        `${short(id)}  ${localTime(at)}  ${summaryOf(change)}`,
         ...shortened(conflictLines(settled), `; see: sample-library show ${short(id)}`).map(line => `  ${line}`),
     ]
 }
 
 export function showLines(change: Change, deltas: readonly RecordDelta[]): string[] {
     return [
-        `change ${short(change.id)}`, `date ${localTime(change.at)}`, `machine ${change.machineName}`, change.summary,
+        `change ${short(change.id)}`, `date ${localTime(change.at)}`, `machine ${change.machineName}`, summaryOf(change),
         ...change.target === undefined ? [] : [`reverses ${short(change.target)}`],
         '', ...conflictLines(change.settled ?? []), ...sorted(deltas, wasAt).map(deltaLine),
     ]

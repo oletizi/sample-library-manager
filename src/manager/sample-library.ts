@@ -328,7 +328,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         deps.onStep('noted')
 
         const {head: change, result} = await mergeHistory(journal, theirs,
-            {version: 1, kind: 'merge', machine: machine.id, summary: `Merge the changes of machine ${sender}`})
+            {version: 1, kind: 'merge', machine: machine.id, summary: 'Merge the changes of another machine', from: sender})
         onRecorded(change)
         deps.onStep('committed')
 

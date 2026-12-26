@@ -65,7 +65,9 @@ export async function createJournalLab(): Promise<JournalLab> {
         const clock = {now: new Date()}
         const machine = {id: randomUUID(), name}
         const journal = await openJournal(runner, dir, machine, () => clock.now)
-        const meta = (kind: ChangeKind): ChangeMeta => ({version: 1, kind, machine: machine.id, summary: `${kind} on ${name}`})
+        const meta = (kind: ChangeKind): ChangeMeta => ({
+            version: 1, kind, machine: machine.id, summary: `${kind} on ${name}`, ...kind === 'merge' ? {from: 'another'} : {},
+        })
         const git = async (args: readonly string[], input?: string) =>
             (await runner.run('git', [`--git-dir=${dir}`, ...args], input === undefined ? {} : {input: [input]})).toString().trim()
 

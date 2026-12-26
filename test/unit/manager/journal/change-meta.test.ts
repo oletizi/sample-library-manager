@@ -44,18 +44,20 @@ it('refuses such a list in any other change, and does not write what it would re
 
 const PLAIN = {version: 1, machine: 'm', summary: 'Did it'} as const
 const TARGET = 'b'.repeat(40)
+const BAD_SENDERS: readonly [string, unknown][] = [['from', undefined], ['from', 'My Mac']]
 const BAD_TARGETS: readonly [string, unknown][] = [['target', undefined], ['target', 'b'.repeat(39)]]
 const BAD_PATHS: readonly [string, unknown][] =
     ['', '../k.wav', 'a//b', 'x'.repeat(256), 'e\u0301.wav', 7].map(value => ['path', value])
 /** Everything that a change of each kind can say, in the order in which it is written. */
 const FULL: readonly ChangeMeta[] = [
-    ...(['init', 'add', 'edit', 'move', 'delete', 'merge'] as const).map(kind => ({...PLAIN, kind})),
+    ...(['init', 'add', 'edit', 'move', 'delete'] as const).map(kind => ({...PLAIN, kind})),
+    {...PLAIN, kind: 'merge', from: 'other-1'},
     {...PLAIN, kind: 'undo', target: TARGET, path: 'Drums/k.wav'}, {...PLAIN, kind: 'redo', target: TARGET, path: 'Drums/k.wav'},
     {...PLAIN, kind: 'resolve', path: 'Drums/k.wav', settled: SETTLED},
 ]
 
 describe.each(FULL.map(meta => [meta.kind, meta] as const))('a change of kind %s', (kind, meta) => {
-    const others = {target: TARGET, path: 'Drums/k.wav', settled: SETTLED}
+    const others = {from: 'other-1', target: TARGET, path: 'Drums/k.wav', settled: SETTLED}
 
     it('is read back as it was written, also without the path that it can do without', () => {
         expect(parseMeta(ID, commitMessage(meta))).toEqual(meta)
@@ -72,6 +74,7 @@ describe.each(FULL.map(meta => [meta.kind, meta] as const))('a change of kind %s
     it.each<[string, unknown]>([
         ['version', 2], ['version', undefined], ['machine', undefined], ['machine', ''], ['machine', 'My Mac'], ['machine', '../x'],
         ['machine', 'x'.repeat(65)], ['summary', undefined], ['summary', 1],
+        ...'from' in meta ? BAD_SENDERS : [],
         ...'target' in meta ? BAD_TARGETS : [],
         ...'path' in meta ? BAD_PATHS : [],
     ])('is refused with the %s %j', (name, value) => {

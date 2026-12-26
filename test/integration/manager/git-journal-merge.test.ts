@@ -12,7 +12,7 @@ import {createLibraryLab, LibraryLab, runner} from "./library-lab"
 
 const MACHINE = {id: '00000000-0000-4000-8000-000000000001', name: 'test machine'}
 const META: ChangeMeta = {version: 1, kind: 'add', machine: MACHINE.id, summary: 'add samples'}
-const MERGE: ChangeMeta = {...META, kind: 'merge', summary: 'merge'}
+const MERGE: ChangeMeta = {...META, kind: 'merge', summary: 'merge', from: 'another'}
 /** Must tell what it settled. */
 const RESOLVE: ChangeMeta = {...META, kind: 'resolve', settled: [{kind: 'same-sample', path: 'x.wav'}]}
 const NONE: ReadonlyMap<string, ConflictEntry> = new Map()

@@ -235,7 +235,7 @@ async function session(seed: number, stations: readonly [Station, Station], tall
         deliver(from.lab, to.lab)
         const journal = await openJournalOf(to.lab)
         await mergeHistory(journal, await journal.receive(journalOf(from.lab), machineOf(from.lab)),
-            {version: 1, kind: 'merge', machine: machineOf(to.lab), summary: 'merge'})
+            {version: 1, kind: 'merge', machine: machineOf(to.lab), summary: 'merge', from: machineOf(from.lab)})
         tally.bypassed++
         await carryOut(to, library => library.finishPending())
     }

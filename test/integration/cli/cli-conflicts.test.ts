@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {Operation} from "@/manager/types"
 import {carryOut, createLibraryLab, LibraryLab} from "../manager/library-lab"
-import {copyName, createTwin, edit, inHashOrder, journalOf, pull} from "../manager/twin-lab"
+import {copyName, createTwin, edit, inHashOrder, journalOf, machineOf, pull} from "../manager/twin-lab"
 import {Ran, run, RunOptions} from "./cli-lab"
 
 // Its files are not flushed, which takes most of the time and shows nothing where no power is cut.
@@ -294,8 +294,21 @@ it.each<[string, unknown]>([
     const refused = await cliOf(theirs, {}, 'log', '--json')
     expect(refused.code).toBe(1)
     expect(JSON.parse(refused.out).error.code).toBe('BAD_RECORD')
-    await expect(pull(ours, theirs)).rejects.toMatchObject({code: 'BAD_RECORD'})
+    await expect(pull(ours, theirs)).rejects.toMatchObject({code: 'JOURNAL_REFUSED'})
     expect(headOf(ours)).toBe(start)
+})
+
+it('log and show tell of a merge with the name of the other machine, not with its ID', async () => {
+    await editKick()
+    await exchange()
+    for (const lab of [ours, theirs]) {
+        const [{id, from}] = JSON.parse(await okOn(lab, 'log', '--json', '--limit', '1'))
+        expect(from).toBe(machineOf(theirs))
+        for (const out of [await okOn(lab, 'log'), await okOn(lab, 'show', id)]) {
+            expect(out).toContain(`Merge the changes of another machine: laptop`)
+            expect(out).not.toContain(from)
+        }
+    }
 })
 
 it('check lists the samples that the history shows otherwise than it records them', async () => {

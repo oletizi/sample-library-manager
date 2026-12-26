@@ -47,7 +47,7 @@ export function inventRecords(seed: number, count: number): SampleRecord[] {
 }
 
 export function meta(station: Station, kind: ChangeKind, summary: string): ChangeMeta {
-    return {version: 1, kind, machine: station.id, summary}
+    return {version: 1, kind, machine: station.id, summary, ...kind === 'merge' ? {from: 'another'} : {}}
 }
 
 async function stationAt(runner: CommandRunner, dir: string, name: string, isNew: boolean): Promise<Station> {

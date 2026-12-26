@@ -62,7 +62,8 @@ it('does so too when this library has changes of its own', async () => {
     expect(result).toMatchObject({affected: 4, kept: [], missing: [], merged: 'merged'})
     expect((await library.status()).head).toBe(result.change)
     expect((await library.show(result.change)).change)
-        .toMatchObject({kind: 'merge', machine: machineOf(ours), machineName: 'studio'})
+        .toMatchObject({kind: 'merge', machine: machineOf(ours), machineName: 'studio',
+            summary: 'Merge the changes of another machine', from: machineOf(theirs), fromName: 'laptop'})
     expect(await pull(theirs, ours)).toMatchObject({change: result.change, affected: 1, merged: 'forwarded'})
     await expectAlike({...CHANGED, 'Pads/pad.wav': 'pad'})
 })

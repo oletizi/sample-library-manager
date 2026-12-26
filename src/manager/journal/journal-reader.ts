@@ -74,8 +74,19 @@ export class JournalReader {
     }
 
     async changes(): Promise<readonly Change[]> {
-        return (await this.log()).map(({id, parents, seconds, machineName, message}) =>
+        const changes = (await this.log()).map(({id, parents, seconds, machineName, message}): Change =>
             ({...parseMeta(id, message), id, at: dateOf(id, seconds), machineName, parents}))
+        // What a machine is called now can differ from what it was when it was merged, so that only its ID is recorded.
+        const names = new Map<string, string>()
+        for (const {machine, machineName} of changes) {
+            if (!names.has(machine)) {
+                names.set(machine, machineName)
+            }
+        }
+        return changes.map(change => {
+            const fromName = change.from === undefined ? undefined : names.get(change.from)
+            return fromName === undefined ? change : {...change, fromName}
+        })
     }
 
     async deltas(change: ChangeId): Promise<readonly RecordDelta[]> {
