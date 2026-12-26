@@ -120,16 +120,24 @@ async function checkNamedWrites(git: Git, entries: readonly ConflictEntry[], his
 }
 
 /**
- * Refuses an ordinary change after which a field has several writes other than those it had before. Such a change can
- * only leave them as they are or replace them all by one of its own.
+ * Refuses an ordinary change that gives a sample an entry which it cannot have: one without a record, one that makes a
+ * copy of what was a sample of its own, or several writes of a field other than those it had before. Such a change
+ * leaves every sample one, and can only leave the writes of a field as they are or replace them all by one of its own.
  */
-async function checkKeptWrites(git: Git, changes: readonly LoggedChange[]): Promise<void> {
+async function checkAlteredEntries(git: Git, changes: readonly LoggedChange[]): Promise<void> {
     const altered = changes.filter(({parents}) => parents.length === 1).flatMap(({id: at, parents: [parent], files}) =>
         [...files].filter(([file, {after}]) => after !== null && isIn(CONFLICTS, file))
             .map(([file]) => ({id: path.posix.basename(file), at, parent})))
     await withSamples(git, altered, ({id, at, parent}) => [{id, at}, {id, at: parent}], ({id, at, parent}, sampleAt) => {
-        const [before, after] = [sampleAt({id, at: parent}), sampleAt({id, at})].map(({conflicts}) => conflicts.get(id))
-        const field = FIELDS.find(name => (after?.[name]?.length ?? 0) > 1 && !isDeepStrictEqual(before?.[name], after?.[name]))
+        const [before, after] = [sampleAt({id, at: parent}), sampleAt({id, at})]
+        if (!after.records.has(id)) {
+            throw bad(`The change ${at} has a conflict entry but no record for the sample ${id}`, id)
+        }
+        const [old, entry] = [before, after].map(({conflicts}) => conflicts.get(id))
+        if (entry?.copyOf !== undefined && before.records.has(id) && old?.copyOf === undefined) {
+            throw bad(`The change ${at} has ${id} as a copy, though it was a sample of its own`, id)
+        }
+        const field = FIELDS.find(name => (entry?.[name]?.length ?? 0) > 1 && !isDeepStrictEqual(old?.[name], entry?.[name]))
         if (field !== undefined) {
             throw bad(`The change ${at} gives ${id} several writes of its ${field} that it did not have before`, id)
         }
@@ -287,7 +295,7 @@ export async function checkReceived(git: Git, known: readonly string[], head: Ch
     // From here on, the name of every file that a change altered is known to be that of a sample's.
     const entries = await readTexts(git, changes)
     await checkNamedWrites(git, entries, history)
-    await checkKeptWrites(git, changes)
+    await checkAlteredEntries(git, changes)
     await checkMerges(git, changes)
     checkShown(head, await readShown(git, head))
 }
