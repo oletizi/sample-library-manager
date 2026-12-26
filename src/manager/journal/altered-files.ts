@@ -22,7 +22,8 @@ export interface LoggedChange {
     readonly folders: readonly string[]
 }
 
-const ALTERED = /^\n?:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*$/
+/** How git tells of one altered file with '--raw': modes and objects before and after. Its name comes next. */
+export const ALTERED = /^\n?:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*$/
 const NO_FILE = '000000'
 const FOLDER = '040000'
 
