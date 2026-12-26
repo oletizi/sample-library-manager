@@ -4,6 +4,7 @@
  */
 import fs from "node:fs"
 import path from "node:path"
+import {withCurrentFiles} from "@/manager/current-files"
 import {FolderScan} from "@/manager/folder-scanner"
 import {SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
@@ -198,6 +199,55 @@ describe('how long an edit is uncertain', () => {
     })
 })
 
+describe.each([
+    ['was recorded here', async () => edit(ours, KICK, 'kick 2')],
+    ['came by a merge', async () => {
+        await edit(theirs, KICK, 'kick 2')
+        return pull(ours, theirs)
+    }],
+])('an edit that is taken back to a second version, which %s,', (_, happen) => {
+    beforeEach(async () => {
+        await happen()
+        // So that no notes of the last change tell of the file.
+        await edit(ours, 'Bass/sub.wav', 'sub 2')
+        ours.write(KICK, 'mine')
+        loseState()
+        await library.finishPending()
+        expect(await edits()).toEqual({[KICK]: true})
+        ours.write(KICK, 'kick 2')
+    })
+
+    it('is none any more, and status writes nothing', async () => {
+        const before = filesIn(ours.data)
+        expect(await library.status()).toMatchObject({waiting: [], scan: {edited: [], unknown: [], missing: []}})
+        expect(filesIn(ours.data)).toEqual(before)
+        expect(await library.check()).toMatchObject({edited: [], waiting: []})
+    })
+
+    it('is not recorded, and what is edited then is certain', async () => {
+        for (const operation of [RECORD, recordOf(KICK)]) {
+            await expect(library.plan(operation)).rejects.toMatchObject({code: 'NOTHING_TO_DO'})
+        }
+        ours.write(KICK, 'mine 2')
+        expect(await edits()).toEqual({[KICK]: false})
+        await carryOut(library, RECORD)
+        expect(ours.snapshot()).toEqual({...FILES, 'Bass/sub.wav': 'sub 2', [KICK]: 'mine 2'})
+    })
+
+    it('is deleted with its sample', async () => {
+        await carryOut(library, {kind: 'delete', path: KICK})
+        expect(ours.has(KICK)).toBe(false)
+        expect(await library.status()).toMatchObject({waiting: [], scan: {edited: [], unknown: []}})
+    })
+
+    it('follows the next version that a merge brings', async () => {
+        await pull(theirs, ours)
+        await edit(theirs, KICK, 'kick 3')
+        await pull(ours, theirs)
+        await expectBoth([ours, theirs], {...FILES, 'Bass/sub.wav': 'sub 2', [KICK]: 'kick 3'})
+    })
+})
+
 it('what was found by its content is certain, and so are later edits of it', async () => {
     ours.write(KICK, 'mine')
     loseState()
@@ -252,4 +302,19 @@ it('stays uncertain when a merge that moves its sample is killed at any moment, 
         }
     }
     expect(count).toBeGreaterThan(5)
+})
+
+it('a second file of a sample is still told of, though it holds what the sample has now', async () => {
+    const [record] = (await library.list()).filter(({path: name}) => name === KICK)
+    ours.write('second.wav', 'kick')
+    const entry = {id: record.id, hash: '0'.repeat(64), size: 9, mtimeMs: 0}
+    const records = new Map([[record.id, record]])
+    const withBoth = {applied: null, entries: new Map([['second.wav', entry], [KICK, entry]])}
+    const {entries} = await withCurrentFiles(ours.folder, withBoth, records)
+    expect(entries.get('second.wav')).toBe(entry)
+    expect(entries.get(KICK)).toMatchObject({id: record.id, hash: record.content.hash})
+    // Where it is the only one, it is the sample's own, and goes where the sample belongs.
+    ours.remove(KICK)
+    expect((await withCurrentFiles(ours.folder, withBoth, records)).entries.get('second.wav'))
+        .toMatchObject({id: record.id, hash: record.content.hash})
 })

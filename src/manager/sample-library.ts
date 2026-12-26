@@ -146,7 +146,7 @@ function isSameName(one: string, other: string): boolean {
 function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     const {layout, machine, journal, store, cloner, project} = parts
     const {folder} = layout
-    const {settle, followHead, peekState} = createPendingChanges(
+    const {settle, noteCurrent, followHead, peekState} = createPendingChanges(
         {layout, machine: machine.id, journal, store, project, runner: deps.runner, onStep: deps.onStep})
 
     async function findChange(id: ChangeId): Promise<Change> {
@@ -158,9 +158,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     }
 
     async function planFor(operation: Operation, {head, state}: Settled): Promise<Plan> {
-        const view = await viewFolder(folder, state, deps.now(), deps.settleMs)
+        const records = await journal.records(head)
+        const view = await viewFolder(folder, await noteCurrent(state, records), deps.now(), deps.settleMs)
         const input: PlanInput = {
-            head, records: await journal.records(head), machine: machine.id, scan: view.scan, newId: randomUUID,
+            head, records, machine: machine.id, scan: view.scan, newId: randomUUID,
         }
         switch (operation.kind) {
             case 'move':
@@ -271,6 +272,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         const records = await journal.records(head)
         requireNoClashes(records, plan)
         await requireContent(records, deltas)
+        const current = await noteCurrent(state, records)
         await sweepStaging(deps.runner, layout.staging)
         const {added, recorded} = await takeIn(plan)
         const changed = [...deltas.map(({after}) => after), ...added]
@@ -287,7 +289,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
 
         const result = new Map(records)
         settled.records.forEach(record => result.set(record.id, record))
-        const {kept, missing} = await followHead(change, result, state, recorded)
+        const {kept, missing} = await followHead(change, result, current, recorded)
         return {
             change, affected: changed.length, skipped,
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
@@ -306,6 +308,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         }
         await sweepStaging(deps.runner, layout.staging)
         const before = await journal.records(head)
+        const current = await noteCurrent(state, before)
         // It records no files, but it tells where the folder was if its state is lost before it has followed.
         await writeNote(layout.recorded, head, NOTHING_RECORDED)
         deps.onStep('noted')
@@ -316,7 +319,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         deps.onStep('committed')
 
         const records = await journal.records(change)
-        const {kept, missing} = await followHead(change, records, state, NOTHING_RECORDED)
+        const {kept, missing} = await followHead(change, records, current, NOTHING_RECORDED)
         return {
             change, affected: countAltered(before, records), skipped: [],
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing), merged: result,

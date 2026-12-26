@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto"
 import {link} from "node:fs/promises"
 import {historyIn} from "@/manager/ancestry"
 import {BlobStore} from "@/manager/blob-store"
+import {withCurrentFiles} from "@/manager/current-files"
 import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
 import {OnUnreadable} from "@/manager/folder-scanner"
@@ -46,6 +47,8 @@ export interface Settled {
 export interface PendingChanges {
     /** Brings the folder up to date with what was recorded before, if it is not. */
     settle(): Promise<Settled>
+    /** Notes which files hold what their samples have now, given the state that `settle` returned and its records. */
+    noteCurrent(state: FolderState, records: Records): Promise<FolderState>
     /** Brings the folder up to date with the head, which has just moved there from what the state applies. */
     followHead(head: ChangeId, records: Records, state: FolderState, recorded: RecordedFiles): Promise<Projection>
     /** What the tool last wrote to the folder, for reading only: a lost note is rebuilt but not saved. */
@@ -167,7 +170,20 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         return {head, state: next, finished: {change: head, affected, skipped: [], kept, missing}}
     }
 
+    async function noteCurrent(state: FolderState, records: Records): Promise<FolderState> {
+        const next = await withCurrentFiles(folder, state, records)
+        // Saved at once, since a projection has to begin from the state that is on the disk.
+        if (next !== state) {
+            await saveState(layout.state, next)
+        }
+        return next
+    }
+
     async function peekState(head: ChangeId, records: Records, onUnreadable?: OnUnreadable): Promise<FolderState> {
+        return withCurrentFiles(folder, await peekWritten(head, records, onUnreadable), records, onUnreadable)
+    }
+
+    async function peekWritten(head: ChangeId, records: Records, onUnreadable?: OnUnreadable): Promise<FolderState> {
         const {state} = await readState(layout.state)
         const history = new Set((await journal.changes()).map(({id}) => id))
         const isLate = isBehind(state, history)
@@ -180,5 +196,5 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         return rebuildState(folder, journal, records, {known, onUnreadable, ...hints})
     }
 
-    return {settle, followHead, peekState}
+    return {settle, noteCurrent, followHead, peekState}
 }
