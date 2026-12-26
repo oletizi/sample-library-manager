@@ -99,7 +99,7 @@ it('status lists each conflict with what was done and what to do about it', asyn
             [`${COMMAND} resolve '${renamed()}'`],
         'same.wav: the same audio came to this name from more than one machine, and is kept once':
             [`${COMMAND} resolve same.wav`],
-        'Bass/sub.wav: edited on one machine and deleted on another, so it was kept':
+        'Bass/sub.wav: edited, or settled with resolve, on one machine and deleted on another, so it was kept':
             [`${COMMAND} resolve Bass/sub.wav`, `${COMMAND} rm Bass/sub.wav`],
     }
     for (const [line, commands] of Object.entries(expected)) {

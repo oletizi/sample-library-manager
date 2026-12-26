@@ -26,7 +26,7 @@ Phase 2 holds several subsystems that can each be built and tested alone. This i
 Carried into later parts:
 
 - Part 2: rsync must leave out `*.damaged-*` files in the store. A folder that cannot be read must not stop a sync without saying which one it is.
-- Part 3: each machine's choice of folders goes in `machines/<machine id>` in the journal. Format 2 leaves room for it.
+- Part 3: each machine's choice of folders is to go in the journal, but format 2 has no room for `machines/<machine id>`: receiving refuses a change with any file outside `records/` and `conflicts/`. It needs a new format or a change to this one, which is decided in part 2, before a real library is made.
 - Part 4: needed only if a machine's disk cannot share blocks. Look at the real disks before planning it.
 
 No real library is converted until all the parts that the owner's machines need pass on copies.

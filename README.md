@@ -129,7 +129,7 @@ kind, the commands that settle it; the others of that kind are settled in the sa
 | A sample was moved to different places | It is in one of them | `mv` it to the other. If another sample or a folder is there by now, `mv` or `rm` that first, or choose a new place |
 | Two different samples got the same name, or one got the name of a folder | One keeps the name, the other is renamed: `new (conflict 5e6f7a8b).wav` | `mv` it to a name of your choice |
 | The same audio got the same name on both | It is kept once | Nothing to choose |
-| A sample was edited on one machine and deleted on another | The edited sample is kept | `rm` it |
+| A sample was edited, or settled with `resolve`, on one machine and deleted on another | The sample is kept, with the edit if there was one | `rm` it |
 
 Which version keeps the name or the place is arbitrary, and says nothing about which is newer or better. Listen before
 you delete one.

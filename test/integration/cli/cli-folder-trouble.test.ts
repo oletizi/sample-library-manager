@@ -65,6 +65,21 @@ describe('a change that was stopped before the folder had followed it', () => {
     })
 })
 
+it('check does not promise to put back a sample whose stored audio is missing', async () => {
+    await lab.init({'kick.wav': 'kick', 'pad.wav': 'pad'})
+    const store = path.join(`${lab.folder}.library-data`, 'store')
+    const {content: {hash}} = JSON.parse(await lab.ok('ls', '--json'))[0]
+    fs.rmSync(path.join(store, hash.slice(0, 2), hash))
+    fs.rmSync(path.join(lab.folder, 'kick.wav'))
+    fs.rmSync(path.join(lab.folder, 'pad.wav'))
+    const {code, out} = await lab.cli('check')
+    expect(code).toBe(1)
+    const groups = out.split('\n').reduce<string[]>((found, line) =>
+        line.startsWith('  ') ? [...found.slice(0, -1), `${found[found.length - 1]}\n${line}`] : [...found, line], [])
+    expect(groups.filter(group => group.includes('the next change puts them back'))).toEqual([expect.stringMatching(/\(1\):\n  pad\.wav$/)])
+    expect(groups.filter(group => group.includes('cannot be put back'))).toEqual([expect.stringMatching(/\(1\):\n  kick\.wav$/)])
+})
+
 // Root can read everything.
 ;(isRoot ? describe.skip : describe)('what cannot be read', () => {
     const at = (name: string): string => path.join(lab.folder, name)

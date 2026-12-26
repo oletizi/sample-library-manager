@@ -27,7 +27,7 @@ function conflictLine(conflict: Conflict): string {
         case 'same-sample':
             return `${path}: the same audio came to this name from more than one machine, and is kept once`
         case 'edited-and-deleted':
-            return `${path}: edited on one machine and deleted on another, so it was kept`
+            return `${path}: edited, or settled with resolve, on one machine and deleted on another, so it was kept`
     }
 }
 
@@ -49,7 +49,7 @@ const TITLES: Record<Conflict['kind'], string> = {
     'moved-twice': 'Moved twice: one of the places was used',
     'name-taken': 'Same name: one kept it and the other was renamed',
     'same-sample': 'Same sample: nothing to choose',
-    'edited-and-deleted': 'Edited and deleted: the edit was kept',
+    'edited-and-deleted': 'Edited or settled on one machine and deleted on another: it was kept',
 }
 
 const KINDS: readonly Conflict['kind'][] = ['edited-twice', 'moved-twice', 'name-taken', 'same-sample', 'edited-and-deleted']

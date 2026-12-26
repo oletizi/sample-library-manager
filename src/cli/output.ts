@@ -134,6 +134,9 @@ const EDITED = 'Edited but not recorded; run: sample-library record'
 const ABSENT = 'Missing from the folder; they are still in the library, and the next change puts them back '
     + '(to delete one, use sample-library rm)'
 
+const LOST = 'Missing from the folder, and cannot be put back, as their stored audio is missing or damaged; they are still in the '
+    + 'library, without their audio'
+
 const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
     + 'its folder read-only (unlock it), its file cannot be read, or the audio is missing (run: sample-library check). The next change '
     + 'tries again'
@@ -227,7 +230,8 @@ export function checkLines(report: CheckReport): string[] {
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
     const isTooLong = new Set(tooLong)
-    // The next change does not put one back whose path is too long.
+    const isLost = new Set(affected)
+    // The next change does not put one back whose path is too long, or whose audio is not there.
     const gone = absent.filter(name => !isTooLong.has(name))
     const told = new Set([...edited, ...absent, ...tooLong])
     const headline = !ok ? 'Problems were found.'
@@ -240,7 +244,8 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Problems in the history', journal),
         ...group('Samples that are not shown as the history says they should be', mismatched),
         ...group('Could not be read in the folder, so nobody can tell whether they were edited (see status)', unreadable),
-        ...group(ABSENT, gone, true),
+        ...group(ABSENT, gone.filter(name => !isLost.has(name)), true),
+        ...group(LOST, gone.filter(name => isLost.has(name)), true),
         ...group(EDITED, edited, true),
         ...tooLongGroup(tooLong, quoted),
         ...group(WAITING, waiting.filter(name => !told.has(name)), true),

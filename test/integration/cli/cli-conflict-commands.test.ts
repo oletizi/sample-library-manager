@@ -59,7 +59,7 @@ interface Printed {
 
 const TITLES: Record<string, Conflict['kind']> = {
     'Edited twice': 'edited-twice', 'Moved twice': 'moved-twice', 'Same name': 'name-taken', 'Same sample': 'same-sample',
-    'Edited and deleted': 'edited-and-deleted',
+    'Edited or settled on one machine and deleted on another': 'edited-and-deleted',
 }
 
 function printedIn(out: string): readonly Printed[] {
