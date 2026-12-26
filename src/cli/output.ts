@@ -1,5 +1,6 @@
 /** How results are put into words, or into JSON. */
 import path from "node:path"
+import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
 import {uncertainGroup} from "@/cli/uncertain-lines"
 import {CheckReport} from "@/manager/check"
@@ -8,7 +9,7 @@ import {LibraryStatus} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
-import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
 
 const PREVIEWED = 20
 
@@ -132,8 +133,8 @@ const WAITING = 'Not up to date in the folder. Another file is in the way (recor
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
-/** `live` are the live samples, and `typed` gives a path as it is to be typed after a command. */
-export function statusLines(folder: string, status: LibraryStatus, live: readonly SampleRecord[],
+/** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
+export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
     const {samples, bytes, pending, waiting, lastCopies, conflicts, scan: {edited, unknown, missing, unsupported}} = status
     const changed = edited.map(edit => edit.path)
@@ -158,7 +159,7 @@ export function statusLines(folder: string, status: LibraryStatus, live: readonl
         ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo, redo '
         + 'or resolve finishes it.'] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
-        ...conflictGroups(conflicts, {samples: live, scan: status.scan}, typed),
+        ...conflictGroups(conflicts, {...around, scan: status.scan}, typed),
     ]
 }
 

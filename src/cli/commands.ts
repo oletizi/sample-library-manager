@@ -6,6 +6,7 @@ import {
     Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
     requireChangeForm, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
+import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
     changeLines, checkLines, count, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
@@ -18,7 +19,7 @@ import {isUnder, pathKey} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {createCommandRunner} from "@/manager/process"
 import {DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
-import {ChangeId, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
+import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
 
 export interface CliIo {
     readonly out: (line: string) => void
@@ -273,15 +274,30 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
     return done(changes, changes.flatMap(changeLines))
 }
 
+const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Set()}
+
+/** What decides what can be typed about conflicts, which is all that it is for. */
+async function surroundings(library: SampleLibrary, conflicts: readonly Conflict[]): Promise<Omit<Surroundings, 'scan'>> {
+    if (conflicts.length === 0) {
+        return NOTHING_AROUND
+    }
+    const folders = new Set<LibraryPath>()
+    for (const place of conflicts.flatMap(conflict => conflict.kind === 'moved-twice' ? conflict.others : [])) {
+        if ((await statsIfAny(stat, path.join(library.folder, place)))?.isDirectory()) {
+            folders.add(place)
+        }
+    }
+    return {samples: await library.list(), folders}
+}
+
 async function read(context: Context, library: SampleLibrary, name: string): Promise<Outcome> {
     const {args, io} = context
     const [first] = args.positionals
     switch (name) {
         case 'status': {
             const status = await library.status()
-            // Only what to type about conflicts depends on them.
-            const live = status.conflicts.length === 0 || context.json ? [] : await library.list()
-            return done(status, statusLines(library.folder, status, live, await typedFrom(library.folder, io.cwd)))
+            const around = context.json ? NOTHING_AROUND : await surroundings(library, status.conflicts)
+            return done(status, statusLines(library.folder, status, around, await typedFrom(library.folder, io.cwd)))
         }
         case 'ls': {
             const wanted = await part(context, library, first)

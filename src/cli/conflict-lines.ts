@@ -78,13 +78,14 @@ export function conflictGroups(conflicts: readonly Conflict[], around: Surroundi
         const found = conflicts.filter(conflict => conflict.kind === kind)
         return found.length === 0 ? [] : [
             `${TITLES[kind]} (${found.length}):`, ...conflictLines(found).map(line => `  ${line}`),
-            ...exampleLines(found, conflict => choicesFor(conflict, conflicts, around), typed),
+            ...exampleLines(found, conflict => choicesFor(conflict, around), typed),
         ]
     })
     return [
         `Conflicts (${conflicts.length}): machines changed the same thing without knowing of one another. Every version is kept, and `
         + 'you can go on working. To accept what is shown, run sample-library resolve with the path of a sample or '
-        + `a folder, or for the whole library: sample-library resolve ${typed('')} (this cannot be undone)`,
+        + `a folder, or for the whole library: sample-library resolve ${typed('')} (this cannot be undone). `
+        + 'It lists all that it accepts, and asks first if there are several',
         ...groups,
     ]
 }
