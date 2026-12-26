@@ -165,6 +165,29 @@ describe('an ordinary change that has writes which were replaced', () => {
     })
 })
 
+describe('an ordinary change that gives an entry to a sample which cannot have it', () => {
+    it('one that makes a copy of a sample of its own, also after a repair', async () => {
+        const c = await lab.station('c', ours)
+        await b.change(sample(S, 's.wav', '2'))
+        await c.change(sample(S, 's.wav', '3'))
+        await b.pull(c)
+        const [copy] = [...(await b.shown()).conflicts.values()].filter(({copyOf}) => copyOf === S)
+        // The copy becomes a sample, which leaves S as it is: what is shown is right each time.
+        const own = await b.commitRaw({[conflictFile(copy.id)]: null})
+        expect(await (await lab.station('d', ours)).receive(b)).toBe(own)
+        const wrong = await b.commitRaw({[conflictFile(copy.id)]: serializeConflict(copy)})
+        await expectRefused([copy.id], `${wrong} has ${copy.id} as a copy`)
+        await b.commitRaw({[conflictFile(copy.id)]: null})
+        await expectRefused([copy.id], `${wrong} has ${copy.id} as a copy`)
+    })
+
+    it('one for a sample without a record, also after a repair', async () => {
+        const wrong = await b.commitRaw({[conflictFile(U)]: serializeConflict({id: U, copyOf: S})})
+        await b.commitRaw({[conflictFile(U)]: null})
+        await expectRefused([U], `${wrong} has a conflict entry but no record`)
+    })
+})
+
 describe('a folder where the format has none', () => {
     /** The tree with an empty folder put in, which git's own commands leave out. */
     async function treeWith(tree: string | null, [name, ...rest]: readonly string[]): Promise<string> {
