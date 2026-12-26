@@ -9,13 +9,13 @@ import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {mergeHistory} from "@/manager/merge/history-merger"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
-import {Operation} from "@/manager/types"
+import {Operation, SampleRecord} from "@/manager/types"
 import {runAndKill} from "./kill-switch"
 import {Contents, createLibraryLab, hashes, isStop, LibraryLab, listed, stoppingAt} from "./library-lab"
 import {createRandom, Random} from "./random"
 import {hashOf} from "./sample-folder"
 import {
-    checkBases, checkFolder, checkNothingLost, checkPlan, inode, openJournalOf, originOf, recordedContents, Station,
+    checkBases, checkFolder, checkNothingLost, checkPlan, editsOutOfPlace, inode, openJournalOf, originOf, recordedContents, Station,
     storedHere, Tally,
 } from "./session-checks"
 import {createTwin, deliver, journalOf, machineOf, stateOf} from "./twin-lab"
@@ -72,7 +72,7 @@ function createOwner(random: Random, made: {count: number}, station: Station, ta
         const sample = (await library.list(name)).find(record => record.path === name && record.content.hash === hashOf(old))
         const isOfTool = !pending && !waiting.includes(name) && !unknown.includes(name)
         const origin = !isRecorded ? originOf(station, file)
-            : sample && isOfTool ? {id: sample.id, hash: sample.content.hash} : null
+            : sample && isOfTool ? {id: sample.id, hash: sample.content.hash, isSure: true} : null
         await giveUp(name)
         if (isSecret) {
             lab.editSecretly(name, content)
@@ -84,7 +84,7 @@ function createOwner(random: Random, made: {count: number}, station: Station, ta
         precious.add(content)
         origins.delete(inode(file))
         if (origin) {
-            origins.set(inode(file), {content, id: origin.id, hash: origin.hash})
+            origins.set(inode(file), {...origin, content})
         }
     }
 
@@ -142,6 +142,17 @@ async function randomOperation(random: Random, made: {count: number}, {lab, libr
     return {kind: kind <= 8 ? 'undo' : 'redo', change: random.pick(changes).id}
 }
 
+/** The owner can leave an empty folder where a sample belongs, and the tool does not remove what it did not empty. */
+function removeEmptyFolders(folder: string): void {
+    for (const entry of fs.readdirSync(folder, {withFileTypes: true}).filter(entry => entry.isDirectory())) {
+        const inner = path.join(folder, entry.name)
+        removeEmptyFolders(inner)
+        if (fs.readdirSync(inner).length === 0) {
+            fs.rmdirSync(inner)
+        }
+    }
+}
+
 async function session(seed: number, stations: readonly [Station, Station], tally: Tally): Promise<void> {
     const random = createRandom(seed)
     const made = {count: 0}
@@ -150,7 +161,8 @@ async function session(seed: number, stations: readonly [Station, Station], tall
     /** Does the work, perhaps with an interruption, after which another program finishes it. */
     async function carryOut(station: Station, work: Work): Promise<void> {
         const {lab, library} = station
-        const {head} = await library.status()
+        const {head, scan} = await library.status()
+        const outOfPlace = await editsOutOfPlace(station, scan.edited)
         const removedBefore = station.removed
         station.removed = new Set()
         const owner = createOwner(random, made, station, tally)
@@ -179,7 +191,7 @@ async function session(seed: number, stations: readonly [Station, Station], tall
                     await owner()
                 }
                 if (random.chance(0.35)) {
-                    loseState(station)
+                    loseState(station, outOfPlace)
                 }
                 if (random.chance(0.3)) {
                     const dying = await lab.open()
@@ -207,14 +219,15 @@ async function session(seed: number, stations: readonly [Station, Station], tall
     })
 
     /** The state is gone or cut short. */
-    function loseState(station: Station): void {
+    function loseState(station: Station, outOfPlace: readonly number[]): void {
         const file = stateOf(station.lab)
         if (fs.existsSync(file) && random.chance(0.5)) {
             fs.truncateSync(file, Math.floor(fs.statSync(file).size / 2))
         } else {
             fs.rmSync(file, {force: true})
         }
-        station.hasLostState = true
+        outOfPlace.forEach(file => station.origins.delete(file))
+        station.origins.forEach((origin, file) => station.origins.set(file, {...origin, isSure: false}))
         tally.stateLost++
     }
 
@@ -231,22 +244,51 @@ async function session(seed: number, stations: readonly [Station, Station], tall
         }
     }
 
+    /** A sample that both have in the same version at the same path, in files that nobody edited. */
+    async function sameOnBoth(to: Station, from: Station): Promise<SampleRecord | undefined> {
+        const there = new Map((await from.library.list()).map(record => [record.id, record]))
+        const isUntouched = ({lab}: Station, {path: name, content: {hash}}: SampleRecord): boolean =>
+            lab.has(name) && hashOf(lab.read(name)) === hash
+        const {waiting, scan: {unknown}} = await to.library.status()
+        return (await to.library.list()).find(record => {
+            const other = there.get(record.id)
+            return other?.path === record.path && other.content.hash === record.content.hash
+                && isUntouched(to, record) && isUntouched(from, record) && ![...waiting, ...unknown].includes(record.path)
+        })
+    }
+
+    function editSample({lab, precious, origins}: Station, {id, path: name, content: {hash}}: SampleRecord): void {
+        const content = `edit ${++made.count} by the owner`
+        lab.write(name, content)
+        precious.add(content)
+        origins.set(inode(path.join(lab.folder, name)), {content, id, hash, isSure: true})
+    }
+
+    /** A newer version of a sample arrives while its file has an edit of the old one, which is recorded later. */
+    async function overtake(to: Station, from: Station): Promise<void> {
+        const sample = await sameOnBoth(to, from)
+        if (sample !== undefined) {
+            editSample(from, sample)
+            await apply(from, {kind: 'record', paths: [sample.path]})
+            editSample(to, sample)
+            await merge(to, from, random.chance(0.7))
+            await apply(to, {kind: 'record'})
+            tally.overtaken++
+        }
+    }
+
     /**
      * An edit is about to be recorded when the program dies. Its journal then gets the other machine's edit of that
      * sample in another way than through the library, which leaves the note of what was to be recorded.
      */
     async function bypass(to: Station, from: Station): Promise<void> {
-        const [here, there] = [await listed(to.library), await listed(from.library)]
-        const name = Object.keys(here).find(each => here[each] === there[each] && to.lab.has(each) && from.lab.has(each)
-            && hashOf(to.lab.read(each)) === here[each] && hashOf(from.lab.read(each)) === here[each])
-        if (name === undefined) {
+        const sample = await sameOnBoth(to, from)
+        if (sample === undefined) {
             return
         }
+        const name = sample.path
         for (const station of [to, from]) {
-            const content = `edit ${++made.count} by the owner`
-            station.lab.write(name, content)
-            station.precious.add(content)
-            station.origins.delete(inode(path.join(station.lab.folder, name)))
+            editSample(station, sample)
         }
         const record: Operation = {kind: 'record', paths: [name]}
         const stopping = await to.lab.open(stoppingAt('noted'))
@@ -315,6 +357,10 @@ async function session(seed: number, stations: readonly [Station, Station], tall
             const [to, from] = random.chance(0.5) ? stations : [stations[1], stations[0]]
             await bypass(to, from)
         }
+        if (random.chance(0.2)) {
+            const [to, from] = random.chance(0.5) ? stations : [stations[1], stations[0]]
+            await overtake(to, from)
+        }
         const index = random.below(2)
         const station = stations[index]
         const owner = createOwner(random, made, station, tally)
@@ -336,6 +382,9 @@ async function session(seed: number, stations: readonly [Station, Station], tall
         Object.keys(lab.snapshot()).forEach((name, index) => fs.utimesSync(path.join(lab.folder, name), 1e9 + index, 1e9 + index))
         for (const isMoved of [false, true]) {
             const {scan: {unknown}} = await library.status()
+            if (isMoved) {
+                removeEmptyFolders(lab.folder)
+            }
             for (const name of isMoved ? unknown : []) {
                 const content = lab.read(name)
                 lab.remove(name)
@@ -371,7 +420,7 @@ const [first, count] = (process.env.SESSION_SEEDS ?? '1:3').split(':').map(Numbe
 test(`two machines that merge at random keep every edit and end alike (${count} seeds from ${first})`, async () => {
     const tally: Tally = {
         changed: 0, refused: 0, merged: 0, forwarded: 0, interrupted: 0, withoutAudio: 0, withConflicts: 0, withEdits: 0,
-        stateLost: 0, secret: 0, swapped: 0, basesChecked: 0, bypassed: 0,
+        stateLost: 0, secret: 0, swapped: 0, basesChecked: 0, bypassed: 0, overtaken: 0,
     }
     const original: Contents = {'k.wav': 'first', 'A/k.wav': 'the second', 'A/B/l.wav': 'the second', 'C/m': 'fourth one', 'l.wav': 'first'}
     for (let seed = first; seed < first + count; seed++) {
@@ -381,7 +430,7 @@ test(`two machines that merge at random keep every edit and end alike (${count} 
             labs.push(createTwin(labs[0]))
             const [one, two] = await Promise.all(labs.map(async (lab): Promise<Station> => ({
                 lab, library: await lab.open(), precious: new Set(Object.values(original)), removed: new Set(), lacking: new Set(),
-                secret: new Set(), origins: new Map(), hasLostState: false,
+                secret: new Set(), origins: new Map(),
             })))
             await session(seed, [one, two], tally)
         } catch (e) {
@@ -395,4 +444,4 @@ test(`two machines that merge at random keep every edit and end alike (${count} 
     } else {
         Object.entries(tally).forEach(([what, times]) => expect({what, happened: times > 0}).toEqual({what, happened: true}))
     }
-}, 60000 + count * 30000)
+}, 60000 + count * 90000)

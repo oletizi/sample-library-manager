@@ -378,15 +378,16 @@ describe('identical audio, when a merge was killed before the folder followed an
         await expectAlike({'b.wav': 'mine', 'c.wav': 'same'})
     })
 
-    it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
+    // From the tenth on, everything is done.
+    it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])(
         'so it is when the folder followed only partly, killed at %i, and status says so beforehand', async left => {
             const ids = {a: await idAt('a.wav'), b: await idAt('b.wav')}
             await swapThere()
             ours.write('a.wav', 'mine a')
             ours.write('b.wav', 'mine b')
             await stopped(pull(ours, theirs, stoppingAt('committed')))
-            await runAndKill({left, afterwards: left % 2 === 0, only: ['rename', 'link', 'unlink']},
-                () => library.finishPending())
+            expect(await runAndKill({left, afterwards: left % 2 === 0, only: ['rename', 'link', 'unlink']},
+                () => library.finishPending())).toBe(true)
             fs.rmSync(stateOf(ours), {force: true})
             const before = {data: filesIn(ours.data), folder: ours.snapshot()}
             const {scan} = await library.status()
