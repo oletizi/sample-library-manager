@@ -102,13 +102,13 @@ Names that differ only in letter case or Unicode form count as the same, as they
 ### Conflicts
 
 When machines change the same thing without knowing of one another, there is a conflict. Every version is kept, every
-machine shows the same result, and you can go on working. `status` lists each conflict with the commands that settle
-it.
+machine shows the same result, and you can go on working. `status` lists every conflict and, for the first of each
+kind, the commands that settle it; the others of that kind are settled in the same way.
 
 | What happened | What you see | How to choose otherwise |
 |---|---|---|
 | A sample was edited on both machines | One version keeps the name, the other is beside it: `kick.wav` and `kick (conflict 1a2b3c4d).wav` | `rm` the version you do not want; `mv` the other to the name you want |
-| A sample was moved to different places | It is in one of them | `mv` it to the other |
+| A sample was moved to different places | It is in one of them | `mv` it to the other. If another sample or a folder is there by now, `mv` or `rm` that first, or choose a new place |
 | Two different samples got the same name, or one got the name of a folder | One keeps the name, the other is renamed: `new (conflict 5e6f7a8b).wav` | `mv` it to a name of your choice |
 | The same audio got the same name on both | It is kept once | Nothing to choose |
 | A sample was edited on one machine and deleted on another | The edited sample is kept | `rm` it |

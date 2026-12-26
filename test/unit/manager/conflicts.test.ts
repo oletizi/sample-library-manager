@@ -48,6 +48,12 @@ describe('each kind of conflict', () => {
         ])
     })
 
+    it('moved twice: leaves out the place where it is shown as another sample', () => {
+        expect(told({[S]: sample({path: 'k.wav'}), [T]: sample({path: [[C1, 'K.WAV'], [C2, 'K.wav'], [C3, 'z.wav']]})})).toEqual([
+            {kind: 'moved-twice', path: 'k.wav', others: ['z.wav']}, {kind: 'same-sample', path: 'k.wav'},
+        ])
+    })
+
     it('name taken: names the wanted name and who has it', () => {
         expect(told({[S]: sample({path: 'K.wav'}), [T]: sample({path: 'k.wav', content: HIGH})})).toEqual([
             {kind: 'name-taken', path: 'k (conflict bbbbbbbb).wav', wanted: 'k.wav', holder: 'K.wav'},

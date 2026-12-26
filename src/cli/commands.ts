@@ -268,7 +268,9 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
     switch (name) {
         case 'status': {
             const status = await library.status()
-            return done(status, statusLines(library.folder, status, await typedFrom(library.folder, io.cwd)))
+            // Only what to type about conflicts depends on them.
+            const live = status.conflicts.length === 0 || context.json ? [] : await library.list()
+            return done(status, statusLines(library.folder, status, live, await typedFrom(library.folder, io.cwd)))
         }
         case 'ls': {
             const wanted = await part(context, library, first)
