@@ -101,8 +101,10 @@ third machine receives all of that at once.
 | --- | ---: | ---: | ---: | ---: |
 | one-way merges: receive | 4.13 | 716 / 17 | 10.46 | 1439 / 99 |
 
-`receive` used to look up every conflict copy at every merge. With 2,000 samples and the same conflicts and merges it
-took 28.6 s then, and takes 3.2 s now.
+`receive` used to look up every conflict copy at every merge. With 2,000 samples, 500 conflicts and 400 merges it took
+28.6 s then, and takes 3.2 s now. That was not measured with `npm run scale:merge`, which makes only 100 of each for so
+few samples, but with a small script around the same function (`mergeOneWay` in `test/scale/invented-journals.ts`), called
+with these numbers. The script is not kept.
 
 ## A library with files and conflicts
 
