@@ -97,10 +97,10 @@ describe('refuses received records, entries or messages that cannot be read', ()
 
     it.each<[string, Record<string, string | null>, readonly string[]]>([
         ['a record with other text', {[journalFile(T)]: 'nonsense\n'}, [T]],
-        ['a record in the wrong folder', {[`records/zz/zz/${T}`]: text(T)}, [T]],
+        ['a record in the wrong folder', {[`records/00/00/${T}`]: text(T)}, [T]],
         ['a record under no ID', {'records/aa/aa/x': text(T)}, ['x']],
         ['an entry with other text', {[conflictFile(T)]: 'nonsense\n'}, [T]],
-        ['an entry in the wrong folder', {[`conflicts/zz/zz/${T}`]: serializeConflict({id: T, copyOf: S})}, [T]],
+        ['an entry in the wrong folder', {[`conflicts/00/00/${T}`]: serializeConflict({id: T, copyOf: S})}, [T]],
         ['an entry with changes that its history lacks', {[conflictFile(T)]: entry('1'.repeat(40))}, [T]],
     ])('%s, also after a repair', async (_, files, details) => {
         await b.commitRaw(files)

@@ -3,6 +3,7 @@ import {ManagerError} from "@/manager/errors"
 import {changesSince, LoggedChange} from "@/manager/journal/altered-files"
 import {CONFLICTS, Entry, Kind, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
+import {lookedUp} from "@/manager/journal/sample-reader"
 import {Side} from "@/manager/merge/merge"
 import {ConflictEntry, Field, Shown} from "@/manager/merge/types"
 import {writtenFields} from "@/manager/merge/writes"
@@ -30,10 +31,9 @@ interface Altered {
 
 /** The versions of one file. What the change left alone is not in the log, and is read from the change's own tree. */
 function versionsOf(kind: Kind<unknown>, {id: change, files}: LoggedChange, id: SampleId): Versions {
-    const file = kind.fileOf(id)
-    const altered = files.get(file)
+    const altered = files.get(kind.fileOf(id))
     if (altered === undefined) {
-        const same = {file, mode: '100644', oid: `${change}:${file}`, isLookedUp: true}
+        const same = {...lookedUp(kind, {id, at: change}), isLookedUp: true}
         return {before: same, after: same}
     }
     const {before, after} = altered

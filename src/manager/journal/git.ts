@@ -10,12 +10,15 @@ export interface Git {
     text(args: readonly string[]): Promise<string>
 }
 
-/** Every git call goes through here, so that none can run a hook, whatever the journal's config says. */
+/**
+ * Every git call goes through here, so that none can run a hook, whatever the journal's config says, or be given
+ * something else in the place of what was recorded.
+ */
 export function runGit(runner: CommandRunner, dir: string | null, args: readonly string[],
                        input?: Iterable<string>, env?: Record<string, string>): Promise<Buffer> {
     const where = dir === null ? [] : [`--git-dir=${dir}`]
     return runner.run('git', [...where, '-c', 'core.hooksPath=/dev/null', ...args],
-        {...input === undefined ? {} : {input}, ...env === undefined ? {} : {env}})
+        {...input === undefined ? {} : {input}, env: {...env, GIT_NO_REPLACE_OBJECTS: '1'}})
 }
 
 export function createGit(runner: CommandRunner, dir: string): Git {
