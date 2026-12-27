@@ -1,4 +1,4 @@
-/** What the random sessions of two machines know of each machine, and what must hold for it at any time. */
+/** What the random sessions of several machines know of each machine, and what must hold for it at any time. */
 import fs from "node:fs"
 import path from "node:path"
 import {Journal, openJournal} from "@/manager/journal/git-journal"
@@ -39,6 +39,8 @@ export interface Tally {
     overtaken: number
     contested: number
     resolved: number
+    /** Samples of which all three machines had a place or a version of their own at the end. */
+    threeVersions: number
 }
 
 /** A machine, and what the test knows of it. */
