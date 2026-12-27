@@ -1,4 +1,6 @@
 /** What status says while another command moves files in the folder: it takes no lock, so its two looks can differ. */
+import fs from "node:fs"
+import path from "node:path"
 import {statusLines} from "@/cli/output"
 import {LibraryStatus} from "@/manager/library-status"
 import {createLibraryLab, carryOut, filesIn, LibraryLab, stoppingAt, stopped} from "./library-lab"
@@ -153,6 +155,12 @@ it('says that the folder is being changed if the update goes on whenever it look
     expect(told).not.toContain('are in none of the lists')
     await update.finish()
     expect(ours.snapshot()).toEqual(AFTER)
+})
+
+it('passes over what is not of the program where it keeps its notes', async () => {
+    fs.mkdirSync(path.join(ours.data, 'aside'), {recursive: true})
+    fs.writeFileSync(path.join(ours.data, 'aside/._x'), 'stray')
+    expect(await (await ours.open()).status()).toMatchObject({updating: false, pending: true, scan: CLEAN})
 })
 
 it('tells an update that was stopped from one that goes on, and writes nothing', async () => {

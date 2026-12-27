@@ -227,6 +227,11 @@ async function namesIn(dir: string): Promise<string[]> {
     }
 }
 
+/** The names of the projections' own folders. Anything else there is not of this program. */
+async function projectionsIn(aside: string): Promise<string[]> {
+    return (await namesIn(aside)).filter(name => UUID.test(name))
+}
+
 async function indexesIn(dir: string): Promise<Set<number>> {
     return new Set((await namesIn(dir)).filter(name => INDEX.test(name)).map(Number).sort((a, b) => a - b))
 }
@@ -300,7 +305,7 @@ async function readManifest(file: string): Promise<Manifest> {
 async function findAside(aside: string): Promise<{current: Aside | null; left: readonly string[]}> {
     const found: Aside[] = []
     const left: string[] = []
-    for (const name of (await namesIn(aside)).filter(name => UUID.test(name))) {
+    for (const name of await projectionsIn(aside)) {
         const dir = path.join(aside, name)
         if ((await namesIn(dir)).includes(MANIFEST)) {
             found.push(asAside(dir, await readManifest(path.join(dir, MANIFEST)), await readNotes(path.join(dir, NOTES))))
@@ -345,7 +350,7 @@ export async function peekAside(aside: string): Promise<Aside | null> {
  */
 export async function progressOf(aside: string): Promise<string> {
     const digest = createHash('sha256')
-    for (const name of (await namesIn(aside)).sort()) {
+    for (const name of (await projectionsIn(aside)).sort()) {
         const names = (await namesIn(path.join(aside, name))).sort()
         // Without its manifest it has not begun, and only gathers what it will need.
         if (!names.includes(MANIFEST)) {
