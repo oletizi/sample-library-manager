@@ -5,10 +5,24 @@ import {Writable} from "node:stream"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 
+/** How a program ended that did not succeed. */
+export interface FailedRun {
+    /** Null if a signal ended it. */
+    readonly status: number | null
+    readonly stdout: Buffer
+    readonly stderr: Buffer
+    /** It was stopped because it printed more than `maxOutput`. What it had printed until then is here. */
+    readonly isTooMuch: boolean
+}
+
 export interface RunOptions {
     readonly cwd?: string
     readonly input?: Iterable<string | Buffer>
     readonly env?: Record<string, string>
+    /** The program is stopped, and has failed, once it has printed more bytes than this on one of its two outputs. */
+    readonly maxOutput?: number
+    /** Gives the error for a program that ran but failed, in the place of COMMAND_FAILED. */
+    readonly failure?: (failed: FailedRun) => Error
 }
 
 export interface CommandRunner {
@@ -102,11 +116,27 @@ export function startProgram(
 
 async function run(command: string, args: readonly string[], options: RunOptions = {}): Promise<Buffer> {
     const child = await startProgram(command, args, {cwd: options.cwd, env: environment(command, options.env)})
+    const {maxOutput = Infinity} = options
     const out: Buffer[] = []
     const err: Buffer[] = []
+    let isTooMuch = false
+    const keepIn = (kept: Buffer[]): (chunk: Buffer) => void => {
+        let size = 0
+        return chunk => {
+            size += chunk.length
+            if (size > maxOutput) {
+                isTooMuch = true
+                child.kill('SIGKILL')
+            }
+            // What still comes until it is gone is dropped.
+            if (!isTooMuch) {
+                kept.push(chunk)
+            }
+        }
+    }
     let brokenPipe: Error | undefined
-    child.stdout.on('data', (chunk: Buffer) => out.push(chunk))
-    child.stderr.on('data', (chunk: Buffer) => err.push(chunk))
+    child.stdout.on('data', keepIn(out))
+    child.stderr.on('data', keepIn(err))
     child.stdin.on('error', error => brokenPipe = error)
     const closed = new Promise<number | null>(resolve => child.on('close', code => resolve(code)))
 
@@ -121,12 +151,16 @@ async function run(command: string, args: readonly string[], options: RunOptions
     }
 
     const status = await closed
-    if (status === 0 && fedAll && !brokenPipe) {
+    if (status === 0 && fedAll && !brokenPipe && !isTooMuch) {
         return Buffer.concat(out)
+    }
+    if (options.failure) {
+        throw options.failure({status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), isTooMuch})
     }
     const stderr = Buffer.concat(err).toString()
     const stdout = Buffer.concat(out).subarray(-FAILED_OUTPUT_LIMIT).toString()
-    const reason = status === 0 ? 'stopped before taking all its input' : `failed (${status ?? child.signalCode})`
+    const reason = isTooMuch ? `was stopped, as it printed more than ${maxOutput} bytes`
+        : status === 0 ? 'stopped before taking all its input' : `failed (${status ?? child.signalCode})`
     throw new ManagerError('COMMAND_FAILED', `${command} ${quoted(args)} ${reason}: ${stderr}`,
         stdout === '' ? [stderr] : [stderr, stdout])
 }

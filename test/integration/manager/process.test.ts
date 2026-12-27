@@ -62,6 +62,36 @@ describe('command runner', () => {
         fs.rmSync(dir, {recursive: true})
     })
 
+    test.each(['stdout', 'stderr'])('a program that prints too much on %s is stopped, and what comes too late is dropped', async stream => {
+        const endless = `const more = () => process.${stream}.write('x'.repeat(1000), more); more()`
+        const failure = runner.run(node, script(endless), {maxOutput: 100_000})
+        await expect(failure).rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('100000 bytes')})
+        let kept = -1
+        await expect(runner.run(node, script(endless), {
+            maxOutput: 100_000, failure: ({stdout, stderr, isTooMuch}) => {
+                kept = stdout.length + stderr.length
+                return new Error(`too much: ${isTooMuch}`)
+            },
+        })).rejects.toThrow('too much: true')
+        expect(kept).toBeGreaterThanOrEqual(0)
+        expect(kept).toBeLessThanOrEqual(100_000)
+    })
+
+    test('output up to the limit is returned', async () => {
+        const out = await runner.run(node, script('process.stdout.write("x".repeat(1000))'), {maxOutput: 1000})
+        expect(out.length).toBe(1000)
+    })
+
+    test('whoever runs a program can tell its failures apart', async () => {
+        const failed = new Error('mine')
+        await expect(runner.run(node, script('console.log("out"); console.error("err"); process.exitCode = 5'), {
+            failure: ({status, stdout, stderr, isTooMuch}) => {
+                expect([status, String(stdout), String(stderr), isTooMuch]).toEqual([5, 'out\n', 'err\n', false])
+                return failed
+            },
+        })).rejects.toBe(failed)
+    })
+
     test('a missing program is TOOL_MISSING', async () => {
         await expect(runner.run('no-such-program-here', [])).rejects.toMatchObject({code: 'TOOL_MISSING'})
     })
