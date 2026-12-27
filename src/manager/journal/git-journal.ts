@@ -28,8 +28,14 @@ export interface Journal {
     /**
      * Records everything given as one change, or nothing. With `mergedWith` the change has that as its second
      * parent, and `changed` is what differs from `expectedHead`. A change of kind merge must have it, and no
-     * other may. Only a merge may drop records. What is dropped or removed must be there. The head does not move, and
-     * the error is BAD_RECORD, if another machine would refuse the change.
+     * other may. Only a merge may drop records. What is dropped or removed must be there.
+     *
+     * The change is checked before the head moves, and is BAD_RECORD if it fails. A merge is checked for all that other
+     * machines refuse. An ordinary change is checked only in itself: that its records and entries can be read, and that
+     * the entries say nothing which such a change cannot do. It is not checked whether the whole library is then shown
+     * as its writes would have it. Other machines do refuse one that is not, such as one with two samples at one path,
+     * so whoever calls this must prevent it: `requireNoClashes` does so for paths, and `settleChange` makes the entries
+     * that belong to the records.
      */
     commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta, mergedWith?: ChangeId): Promise<ChangeId>
 
@@ -220,9 +226,10 @@ export class GitJournal implements Journal {
     }
 
     /**
-     * Commits files on a temporary ref, checks the change there as another machine will when it receives it, then moves
-     * the branch only if it is still at the first parent. The first change of a journal is not checked: it is of a kind
-     * of its own, and no machine ever receives it as a new one.
+     * Commits files on a temporary ref, checks the change there, then moves the branch only if it is still at the first
+     * parent. A merge is checked as another machine will check it. For an ordinary change the comparison of the whole
+     * library with its own writes is left out, as `commit` tells, since it would read everything for every change.
+     * The first change of a journal is not checked: it is of a kind of its own, and no machine ever receives it as new.
      */
     private async write(parents: readonly ChangeId[], message: string,
                 files: Iterable<FileChange>): Promise<ChangeId> {
