@@ -6,6 +6,7 @@ import {CHANGE_ID, dateOf, parseMeta} from "@/manager/journal/change-meta"
 import {historyOf} from "@/manager/journal/altered-files"
 import {CONFLICTS, Entry, listFolders, readEntry, readFolder, readObjects, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
+import {faultsInHistory} from "@/manager/journal/object-check"
 import {readSide} from "@/manager/journal/side-reader"
 import {Side} from "@/manager/merge/merge"
 import {ConflictEntry} from "@/manager/merge/types"
@@ -16,8 +17,6 @@ export const BRANCH = 'refs/heads/main'
 export const RECEIVED = 'refs/machines'
 /** Whatever these lead to was made here, or was checked when it came. What is in the inbox was not. */
 export const CHECKED: readonly string[] = [BRANCH, `--glob=${RECEIVED}/*`]
-/** Run through a shell because fsck writes its warnings to stderr, which is only returned on failure. */
-const FSCK = '!git fsck --full --no-progress --no-dangling 2>&1'
 
 /** A commit as git tells of it. */
 interface LogEntry {
@@ -176,8 +175,7 @@ export class JournalReader {
             found.add('info/grafts gives changes other parents than they were recorded with')
         }
         await attempt(async () => {
-            const report = await this.git.text(['-c', `alias.fsck-merged=${FSCK}`, 'fsck-merged'])
-            report.split('\n').filter(line => line !== '').forEach(line => found.add(line))
+            (await faultsInHistory(this.git, CHECKED)).forEach(line => found.add(line))
         })
         await attempt(async () => {
             for (const {id, seconds, message} of await this.log()) {

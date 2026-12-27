@@ -81,7 +81,10 @@ export interface Journal {
     /** Every content in any version, with its size. */
     contents(): Promise<ReadonlyMap<ContentHash, number>>
 
-    /** What git fsck finds, hook files, and anything in the history that cannot be read. */
+    /**
+     * What git fsck finds in our own history and in those received, hook files, and anything in our own that cannot be
+     * read. What is left here of a history that was refused is no problem.
+     */
     problems(): Promise<readonly string[]>
 }
 

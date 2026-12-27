@@ -8,6 +8,7 @@ import {readWrites} from "@/manager/merge/writes"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {ChangeId, Content, SampleId, SampleRecord} from "@/manager/types"
 import {createJournalLab, JournalLab, RawOptions, Station} from "./journal-lab"
+import {MALFORMED} from "./malformed"
 
 const S = 'aaaaaaaa-0000-4000-8000-000000000001'
 const T = 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -220,6 +221,17 @@ describe('a folder where the format has none', () => {
         await b.git(['update-ref', 'refs/heads/main', repaired])
         await expectRefused([bad, file])
     })
+})
+
+it('refuses a file mode that git does not use, also after a repair', async () => {
+    const tree = await b.git(['rev-parse', 'main^{tree}'])
+    await MALFORMED['a file mode that git does not use'](b)
+    await expectRefused(expect.anything(), 'badFilemode')
+    const repaired = await b.git(['-c', 'user.name=x', '-c', 'user.email=x@machine.invalid', 'commit-tree', tree, '-p', 'main',
+        '-m', JSON.stringify(b.meta('edit'))])
+    await b.git(['update-ref', 'refs/heads/main', repaired])
+    await expectRefused(expect.anything(), 'badFilemode')
+    expect(await a.journal.problems()).toEqual([])
 })
 
 describe('a head that is not what its writes would show', () => {

@@ -429,7 +429,44 @@ describe('git settings and hooks', () => {
     test('problems() reports a warning from a successful fsck', async () => {
         const blob = await git(['hash-object', '-w', '--stdin'], 'x')
         const tree = await git(['mktree'], `100644 blob ${blob}\t.\n`)
+        // Nothing leads to it, as to what is left of a history that was refused.
+        expect(await journal.problems()).toEqual([])
+        const id = await git(['-c', 'user.name=x', '-c', 'user.email=x@machine.invalid', 'commit-tree', tree, '-m', goodMessage])
+        await git(['update-ref', `refs/machines/${randomUUID()}`, id])
         expect(await journal.problems()).toEqual([expect.stringContaining(tree)])
+    })
+
+    test.each(['main', 'received'])('problems() reports a missing and a damaged object that %s leads to, among others', async from => {
+        const ref = from === 'main' ? 'refs/heads/main' : `refs/machines/${randomUUID()}`
+        const start = await journal.head()
+        await journal.commit(start, meta, records(a))
+        if (from === 'received') {
+            await git(['update-ref', ref, 'main'])
+            await git(['update-ref', 'refs/heads/main', start])
+        }
+        const file = (oid: string) => path.join(dir, 'objects', oid.slice(0, 2), oid.slice(2))
+        // Damaged itself, and left by nobody that we know of.
+        const [stray, lost] = [await git(['hash-object', '-w', '--stdin'], 'stray'), await git(['hash-object', '-w', '--stdin'], 'lost')]
+        const tree = await git(['mktree'], `100644 blob ${lost}\tx\n`)
+        fs.chmodSync(file(stray), 0o644)
+        fs.writeFileSync(file(stray), 'nonsense')
+        fs.rmSync(file(lost))
+        expect(await journal.problems()).toEqual([])
+        expect(tree).not.toBe('')
+
+        for (const name of [`${ref}:${journalFile(a.id)}`, `${ref}:records`, ref]) {
+            const oid = await git(['rev-parse', name])
+            const whole = fs.readFileSync(file(oid))
+            fs.chmodSync(file(oid), 0o644)
+            for (const damaged of [whole.subarray(0, 12), Buffer.from('nonsense'), fs.readFileSync(file(tree))]) {
+                fs.writeFileSync(file(oid), damaged)
+                expect((await journal.problems()).join('\n')).toContain(oid)
+            }
+            fs.rmSync(file(oid))
+            expect((await journal.problems()).join('\n')).toContain(oid)
+            fs.writeFileSync(file(oid), whole)
+        }
+        expect(await journal.problems()).toEqual([])
     })
 
     test('problems() reports a hook file', async () => {

@@ -6,8 +6,12 @@ import {Git, NO_COMMIT} from "@/manager/journal/git"
 import {badHistory, fetchHistory, HistorySource, Origin, readingHistory, refused} from "@/manager/journal/history-source"
 import {BRANCH, CHECKED, RECEIVED} from "@/manager/journal/journal-reader"
 import {dropRef, isInboxRef, sweepRefs, temporaryRef} from "@/manager/journal/passing-refs"
+import {faultsInNew} from "@/manager/journal/object-check"
 import {checkReceived} from "@/manager/journal/received-check"
 import {ChangeId} from "@/manager/types"
+
+/** How many of what can be thousands. */
+const FAULTS_TOLD = 10
 
 const ID_ADVICE = 'Every machine has an ID of its own, which is in machine.json in its library data'
 
@@ -48,17 +52,14 @@ function requireNotOlder(history: Parents, earlier: ChangeId | null, {where, det
     }
 }
 
-/**
- * Has git check every object that is new to us, as it does when it fetches with fsckObjects. What was delivered came
- * without that if the other machine left it out, and a fetch passes over what an earlier, refused one left here.
- */
+/** Refuses a history with any new object that `problems` would tell of once it is ours. */
 async function requireSoundObjects(git: Git, head: ChangeId, origin: Origin): Promise<void> {
-    const known = await lines(git, ['for-each-ref', '--format=^%(objectname)', BRANCH, RECEIVED])
-    await readingHistory(origin, async () => {
-        const pack = await git.run(['pack-objects', '--revs', '--stdout', '-q'], [[head, ...known, ''].join('\n')])
-        // All of it is here already, so this writes nothing.
-        await git.run(['unpack-objects', '--strict', '-q'], [pack])
-    })
+    const known = await lines(git, ['for-each-ref', '--format=%(objectname)', BRANCH, RECEIVED])
+    const faults = await readingHistory(origin, () => faultsInNew(git, head, known))
+    if (faults.length > 0) {
+        throw badHistory(`The history of the journal ${origin.where} cannot be read as git should have written it: ${faults[0]}`,
+            origin.detail, ...faults.slice(0, FAULTS_TOLD))
+    }
 }
 
 /** Refuses what is not a change in our format, and gives the first changes of its history. */
@@ -188,6 +189,7 @@ export async function beginFrom(git: Git, from: HistorySource, now: Date): Promi
             if (others.length > 0) {
                 throw badHistory(`The history of the journal ${origin.where} has more than one beginning`, origin.detail)
             }
+            await requireSoundObjects(git, head, origin)
             await checkFirst(git, first)
             await checkReceived(git, [first], head, await historyOf(git, head), 'whole-library')
         })

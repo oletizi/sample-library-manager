@@ -10,6 +10,7 @@ import {CommandRunner} from "@/manager/process"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {SampleId, SampleRecord} from "@/manager/types"
 import {createJournalLab, JournalLab, NONE, runner, Station} from "./journal-lab"
+import {MALFORMED} from "./malformed"
 
 const S = 'aaaaaaaa-0000-4000-8000-000000000001'
 const T = 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -44,14 +45,7 @@ const accept = (ref: string) => a.journal.accept(ref, b.machine.id)
 const ssh = (journal: string, address = 'other'): HistorySource & {kind: 'ssh'} =>
     ({kind: 'ssh', address, journal, ssh: lab.ssh.words})
 
-/** Commits a commit object that git finds malformed, since its author has no address. */
-async function commitMalformed(station: Station): Promise<string> {
-    const [tree, parent] = [await station.git(['rev-parse', 'main^{tree}']), await station.journal.head()]
-    const id = await station.git(['hash-object', '-t', 'commit', '-w', '--stdin', '--literally'],
-        `tree ${tree}\nparent ${parent}\nauthor x 0 +0000\ncommitter x 0 +0000\n\n${JSON.stringify(station.meta('edit'))}\n`)
-    await station.git(['update-ref', 'refs/heads/main', id])
-    return id
-}
+const commitMalformed = MALFORMED['an author without an address']
 
 describe('the inbox', () => {
     it('accept checks what is in the inbox, keeps it as refs/machines/<id>, and empties the inbox', async () => {
@@ -106,16 +100,63 @@ describe('the inbox', () => {
         expect(await mergeHistory(a.journal, head, a.meta('merge'))).toMatchObject({result: 'merged'})
     })
 
-    it('checks the objects itself if the other machine did not have git do so', async () => {
-        const mine = await a.journal.head()
-        await commitMalformed(b)
-        const ref = inboxRef(b.machine.id, new Date())
-        await b.git(['push', '--quiet', a.dir, `main:${ref}`])
-        await expect(accept(ref)).rejects.toMatchObject(
-            {code: 'JOURNAL_REFUSED', message: expect.stringContaining('cannot be read')})
-        // Git has them now, so a fetch would not look at them again.
-        await expect(a.receive(b)).rejects.toMatchObject({code: 'JOURNAL_REFUSED'})
-        expect(await a.refs()).toBe(`refs/heads/main ${mine}`)
+    describe.each(Object.entries(MALFORMED))('%s', (_, commit) => {
+        it('is refused however it comes, and our journal stays without problems', async () => {
+            const mine = await a.journal.head()
+            await commit(b)
+            const ref = inboxRef(b.machine.id, new Date())
+            // The other machine did not have git look at the objects.
+            await b.git(['push', '--quiet', a.dir, `main:${ref}`])
+            const refused = {code: 'JOURNAL_REFUSED', message: expect.stringContaining('cannot be read')}
+            await expect(accept(ref)).rejects.toMatchObject(refused)
+            // Git has them now, so a fetch would not look at them again.
+            await expect(a.receive(b)).rejects.toMatchObject(refused)
+            await expect(a.receiveOverSsh(b)).rejects.toMatchObject(refused)
+            await expect(b.deliver(a).then(accept)).rejects.toMatchObject({name: 'ManagerError'})
+            expect(await a.refs()).toBe(`refs/heads/main ${mine}`)
+            expect(await a.journal.problems()).toEqual([])
+            await a.change(sample(U, 'later.wav'))
+            expect(await a.journal.problems()).toEqual([])
+            // Its own journal does have it.
+            expect(await b.journal.problems()).not.toEqual([])
+        })
+
+        it('is refused when a journal is made from it', async () => {
+            await commit(b)
+            const dir = path.join(lab.root, `refused-${randomUUID()}`)
+            await expect(createJournalFrom(runner, dir, {id: randomUUID(), name: 'new'}, () => new Date(), ssh(b.dir)))
+                .rejects.toMatchObject({code: 'JOURNAL_REFUSED'})
+        })
+    })
+
+    it('a kill between keeping a history and emptying the inbox does no harm', async () => {
+        const [head, ref] = [await b.journal.head(), await b.deliver(a)]
+        let isKept = false
+        const killed: CommandRunner = {
+            async run(command, args, options) {
+                if (isKept) {
+                    throw new Error('killed')
+                }
+                const out = await runner.run(command, args, options)
+                isKept = args.includes('update-ref') && args.includes('--stdin')
+                return out
+            },
+        }
+        const journal = await openJournal(killed, a.dir, a.machine, () => a.clock.now)
+        await journal.accept(ref, b.machine.id)
+        expect(isKept).toBe(true)
+        expect(await a.journal.received()).toEqual(new Map([[b.machine.id, head]]))
+        expect(await a.git(['rev-parse', ref])).toBe(head)
+        expect(await a.journal.problems()).toEqual([])
+
+        // Asked again, it is accepted again; if not, it is swept.
+        const again = await b.deliver(a)
+        expect(await accept(ref)).toBe(head)
+        a.clock.now = new Date(a.clock.now.getTime() + 25 * 60 * 60 * 1000)
+        await a.receive(b)
+        expect(await a.git(['for-each-ref', 'refs/inbox', 'refs/tmp'])).toBe('')
+        expect(again).not.toBe(ref)
+        expect(await a.journal.received()).toEqual(new Map([[b.machine.id, head]]))
     })
 
     it.each([[false], [true]])('two deliveries from one machine at once end with the newer one, if that is first: %s', async first => {
