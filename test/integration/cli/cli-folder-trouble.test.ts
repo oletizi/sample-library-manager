@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {carryOut, createLibraryLab, depsWith, stoppingAt} from "../manager/library-lab"
 import {isRoot} from "../manager/locks"
-import {createTwin, edit, pull} from "../manager/twin-lab"
+import {createTwin, edit, mergeOnly, pull} from "../manager/twin-lab"
 import {CliLab, createCliLab, run} from "./cli-lab"
 
 let lab: CliLab
@@ -107,6 +107,26 @@ unlessRoot('check says when a sample behind an unreadable file comes back, and i
         fs.rmSync(file)
         await carryOut(await ours.open(), {kind: 'move', from: 'pad.wav', to: 'Pads/pad.wav'})
         expect(ours.read('Hats/hat.wav')).toBe('hat')
+    } finally {
+        ours.cleanUp()
+        theirs.cleanUp()
+    }
+})
+
+unlessRoot('check does not promise that a sample behind an unreadable file comes back if its audio is missing', async () => {
+    const ours = createLibraryLab()
+    await ours.init({'pad.wav': 'pad'})
+    const theirs = createTwin(ours)
+    try {
+        await carryOut(await theirs.open(), {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Hats'})
+        ours.write('Hats', 'a file of the owner')
+        fs.chmodSync(path.join(ours.folder, 'Hats'), 0o000)
+        await mergeOnly(ours, theirs)
+        fs.writeFileSync(lab.config, JSON.stringify({version: 1, folder: ours.folder}))
+        const {out} = await lab.cli('check')
+        expect(out).not.toContain('puts them in place')
+        expect(out).toMatch(/Samples affected by that \(1\):\n {2}Hats\/hat\.wav/)
+        expect(out).toMatch(/or the audio is missing.*\(1\):\n {2}Hats\/hat\.wav/)
     } finally {
         ours.cleanUp()
         theirs.cleanUp()

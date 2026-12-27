@@ -44,7 +44,7 @@ test('changes nothing when nothing changed', async () => {
     const state = await given({'k.wav': 'one'})
     const before = inode('k.wav')
     const result = await lab.project(HEAD_2, [record(1, 'k.wav', 'one')], state)
-    expect(result).toEqual({state: {applied: HEAD_2, entries: state.entries}, written: 0, removed: 0, kept: [], missing: []})
+    expect(result).toEqual({state: {applied: HEAD_2, entries: state.entries}, written: 0, placed: [], removed: 0, kept: [], missing: []})
     expect(inode('k.wav')).toBe(before)
     expect(fs.existsSync(lab.aside)).toBe(false)
 })

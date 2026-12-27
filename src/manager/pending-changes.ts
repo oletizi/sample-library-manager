@@ -216,17 +216,19 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
     async function projectAgain(head: ChangeId, state: FolderState): Promise<Settled> {
         await sweepStaging(runner, layout.staging)
         const records = await journal.records(head)
-        const {state: next, kept, missing, written, removed} = await followHead(head, records, state, NOTHING_RECORDED)
+        const {state: next, kept, missing, placed, removed} = await followHead(head, records, state, NOTHING_RECORDED)
         const last = await openAside(layout.aside)
         if (last && !await isSaved(last, next)) {
             // The state came out as it was before, so that nothing else tells that this is done.
             await discardAside(last.dir)
         }
+        const written = new Set(placed)
         const affected = [...records.values()].filter(record => {
             const shown = record.deleted ? null : shownAt(record, next)
-            return shown !== null && shown !== shownAt(record, state)
+            // One that the owner had removed is shown as before in the state, but is there again.
+            return shown !== null && (shown !== shownAt(record, state) || written.has(record.path))
         }).length
-        const isDone = affected + written + removed > 0
+        const isDone = affected + removed > 0
         return {head, state: next, finished: isDone ? {change: head, affected, skipped: [], kept, missing} : null}
     }
 

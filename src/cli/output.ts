@@ -182,10 +182,13 @@ const PENDING = 'A change is not finished in the folder yet. Files that are on t
     + 'sample-library record --dry-run (it may say that there is nothing to record). Then look at the status again. The next '
     + 'add, mv, rm, record, undo, redo or resolve finishes it too'
 
+const UPDATING = 'Another command is changing the folder right now, so the lists below can name its files as new, edited, missing '
+    + 'or not up to date though they are only on their way. Look at the status again when that command is done'
+
 /** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
 export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
-    const {samples, bytes, pending, waiting, tooLong, inTheWay, lastCopies, conflicts, scan} = status
+    const {samples, bytes, pending, updating, waiting, tooLong, inTheWay, lastCopies, conflicts, scan} = status
     const {edited, unknown, missing, unsupported, unreadable} = scan
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
@@ -214,7 +217,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
     return [
         `Library: ${folder}`,
         `${count(samples)}, ${size(bytes)}`,
-        ...pending ? [PENDING] : [],
+        ...updating ? [UPDATING] : pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
         ...conflictGroups(conflicts, {...around, scan}, typed),
     ]
@@ -237,6 +240,8 @@ export function checkLines(report: CheckReport): string[] {
     const gone = absent.filter(name => !isTooLong.has(name))
     const told = new Set([...edited, ...absent, ...tooLong])
     const isHidden = hiddenBy(unreadable.map(name => ({path: name})))
+    // One without its audio does not come back when the file can be read.
+    const isBehind = (name: LibraryPath): boolean => isHidden(name) !== undefined && !isLost.has(name)
     const late = waiting.filter(name => !told.has(name))
     const headline = !ok ? 'Problems were found.'
         : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
@@ -252,8 +257,8 @@ export function checkLines(report: CheckReport): string[] {
         ...group(LOST, gone.filter(name => isLost.has(name)), true),
         ...group(EDITED, edited, true),
         ...tooLongGroup(tooLong, quoted),
-        ...group(BEHIND, late.filter(name => isHidden(name)), true),
-        ...group(WAITING, late.filter(name => !isHidden(name)), true),
+        ...group(BEHIND, late.filter(isBehind), true),
+        ...group(WAITING, late.filter(name => !isBehind(name)), true),
         ...group(LAST_COPIES, lastCopies, true),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]

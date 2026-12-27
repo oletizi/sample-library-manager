@@ -122,6 +122,27 @@ describe('audio that arrives after its merge', () => {
         await expectAlike({...ARRIVED, 'Drums/snare (edited copy).wav': 'mine!'})
     })
 
+    it('finishPending counts a file that the owner had removed, and that comes back with the audio', async () => {
+        await carryOut(other, {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Drums'})
+        await mergeOnly(ours, theirs)
+        ours.remove('Bass/sub.wav')
+        deliver(theirs, ours)
+        expect(await library.finishPending()).toMatchObject({affected: 2, kept: [], missing: []})
+        expect(ours.snapshot()).toEqual({...FILES, 'Drums/hat.wav': 'hat'})
+    })
+
+    it('finishPending counts it also if the audio that arrived cannot be placed', async () => {
+        await carryOut(other, {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Drums'})
+        await mergeOnly(ours, theirs)
+        ours.write('Drums/hat.wav', 'mine')
+        ours.remove('Bass/sub.wav')
+        deliver(theirs, ours)
+        expect(await library.finishPending()).toMatchObject({affected: 1, kept: ['Drums/hat.wav']})
+        expect(ours.snapshot()).toEqual({...FILES, 'Drums/hat.wav': 'mine'})
+        expect(await library.status()).toMatchObject({pending: false})
+        expect(await library.finishPending()).toBeNull()
+    })
+
     it.each([false, true])('is put in place after a kill at any file operation, and an edit stays (state lost: %s)', async isLost => {
         await mergeWithoutAudio()
         ours.write('Drums/snare.wav', 'mine')

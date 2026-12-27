@@ -25,6 +25,8 @@ export interface Projection {
     readonly state: FolderState
     /** Files written from the store. */
     readonly written: number
+    /** The paths that they were written to. */
+    readonly placed: readonly LibraryPath[]
     readonly removed: number
     /**
      * Paths that do not hold what the journal wants, because of an unrecorded edit, an unknown file, something
@@ -60,10 +62,7 @@ interface Traveller extends Move {
     readonly index: number
 }
 
-interface Counts {
-    readonly written: number
-    readonly removed: number
-}
+type Counts = Pick<Projection, 'placed' | 'removed'>
 
 const FILES_AT_ONCE = 8
 
@@ -118,7 +117,7 @@ export function createProjector(deps: {
         })
     }
 
-    /** Carries out the plan and returns how many files were written and removed. */
+    /** Carries out the plan and returns which files were written, and how many removed. */
     async function carryOut(current: Aside, {moves, removals, kept, staying}: Plan, staged: readonly Staged[],
         writer: FolderWriter, isStored: StoredCheck): Promise<Counts> {
         const {dir, manifest: {files, emptied}} = current
@@ -128,7 +127,7 @@ export function createProjector(deps: {
             await flushPath(dir)
         }
         let removed = 0
-        let written = 0
+        const placed: LibraryPath[] = []
         const back = (index: number, {file: {name, line}, entry}: Outgoing): Note =>
             ({index, goes: 'back', name, line: {...entry, path: line.path}})
         const addAt = new Map(staged.map(add => [add.line.path, add]))
@@ -238,7 +237,7 @@ export function createProjector(deps: {
         }
         for (const {file, to} of free.adds) {
             if (await writer.place(file, to.name)) {
-                written++
+                placed.push(to.path)
             } else {
                 kept.add(to.path)
             }
@@ -246,7 +245,7 @@ export function createProjector(deps: {
         }
         (await writer.removeEmpty(emptied, new Set())).forEach(name => kept.add(name.normalize('NFC')))
         await flushMoves()
-        return {written, removed}
+        return {placed, removed}
     }
 
     async function project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
@@ -274,7 +273,7 @@ export function createProjector(deps: {
             ...unfinished?.manifest.emptied ?? [],
         ])
         const result = (entries: FolderState['entries'], beside: readonly LibraryPath[], counts: Counts): Projection =>
-            ({state: {applied: head, entries}, ...counts, kept: [...new Set([...kept, ...beside])],
+            ({state: {applied: head, entries}, ...counts, written: counts.placed.length, kept: [...new Set([...kept, ...beside])],
                 missing: [...missing]})
 
         const isIdle = moves.length + removals.length + adds.length === 0
@@ -284,7 +283,7 @@ export function createProjector(deps: {
                 await writer.flush()
                 await discardAside(unfinished.dir)
             }
-            return result(plan.entries, before.beside, {written: 0, removed: 0})
+            return result(plan.entries, before.beside, {placed: [], removed: 0})
         }
 
         const dir = await makeAsideFolder(aside)

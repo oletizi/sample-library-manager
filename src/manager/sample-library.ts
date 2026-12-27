@@ -67,7 +67,8 @@ export interface SampleLibrary {
     mergeFrom(journal: string, machine: string): Promise<MergeResult>
     /**
      * Brings the folder up to date with a recorded change that was interrupted, and puts audio in place that has come
-     * into the store since its change was recorded. Records nothing itself. Null if there was nothing to do.
+     * into the store since its change was recorded. As with any change, files that the owner removed from the folder come
+     * back then. Records nothing itself. Null if there was nothing to do.
      */
     finishPending(): Promise<ApplyResult | null>
     /** LOCKED if another process keeps changing the library meanwhile. */

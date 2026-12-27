@@ -9,6 +9,7 @@ import {FolderState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {occupancyOf} from "@/manager/planner"
+import {progressOf} from "@/manager/projection-manifest"
 import {ChangeId, Conflict, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 /** A file that the library does not know, where it has samples of its own, or needs a folder for them or is one. */
@@ -28,6 +29,11 @@ export interface LibraryStatus {
      * `scan` compares with what the tool has put there so far. A file that is on its way is not in the folder, nor in `scan`.
      */
     readonly pending: boolean
+    /**
+     * Whether another command was changing the folder while it was looked at, each time that was tried. Then `scan` and
+     * `waiting` can name files that are only on their way. Otherwise they are true, also if `pending` is.
+     */
+    readonly updating: boolean
     /**
      * Live samples whose current content the tool has not put at their path: another file or an edit of an
      * older version is in the way, its file cannot be read, the content is missing, or the system does not allow it. Also files of
@@ -102,14 +108,17 @@ async function markOf(file: string): Promise<string> {
 }
 
 /**
- * Compares journal, state and folder without taking the lock. If a change is applied meanwhile, the parts
- * would be of different moments, so it looks again; if that goes on, the library is LOCKED.
+ * Compares journal, state and folder without taking the lock. If a change is applied meanwhile, or files are moved in the
+ * folder, the parts would be of different moments, so it looks again. If files are still being moved the last time, that
+ * is `updating`; if change follows change, the library is LOCKED.
  */
-export async function readStatus({folder, state: file}: Layout, journal: Journal, store: BlobStore,
+export async function readStatus({folder, state: file, aside}: Layout, journal: Journal, store: BlobStore,
     readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>):
     Promise<LibraryStatus> {
+    let last: LibraryStatus | null = null
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         const mark = await markOf(file)
+        const progress = await progressOf(aside)
         const head = await journal.head()
         const hasChanged = async (): Promise<boolean> => await journal.head() !== head || await markOf(file) !== mark
         try {
@@ -125,19 +134,28 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
             const scan = {...found, missing}
             const changed = new Set([...found.missing, ...[...found.edited, ...found.unjudged].map(file => file.path)])
             const waiting = await findWaiting(folder, records, state, changed, store.holds)
-            if (!await hasChanged()) {
+            const updating = await progressOf(aside) !== progress
+            const isStale = await hasChanged()
+            if (updating || !isStale) {
                 const live = [...records.values()].filter(record => !record.deleted)
-                return {
+                const status = {
                     head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
-                    pending: state.applied !== head, conflicts, scan, inTheWay: findInTheWay(live, scan.unknown), ...waiting,
+                    pending: state.applied !== head, updating, conflicts, scan, inTheWay: findInTheWay(live, scan.unknown), ...waiting,
                 }
+                if (!updating) {
+                    return status
+                }
+                last = status
             }
         } catch (e) {
             // A file that was listed can be moved away before it is read.
-            if (errorCode(e) !== 'ENOENT' && !await hasChanged()) {
+            if (errorCode(e) !== 'ENOENT' && !await hasChanged() && await progressOf(aside) === progress) {
                 throw e
             }
         }
+    }
+    if (last !== null && last.head === await journal.head()) {
+        return last
     }
     throw new ManagerError('LOCKED', `The library is being changed, so its status cannot be told: try again. `
         + `Folder: ${folder}`, [folder])
