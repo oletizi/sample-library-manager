@@ -8,6 +8,7 @@ import {ConflictEntry} from "@/manager/merge/types"
 import {CommandRunner} from "@/manager/process"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {ChangeMeta, SampleRecord} from "@/manager/types"
+import {createJournalLab} from "./journal-lab"
 import {createLibraryLab, LibraryLab, runner} from "./library-lab"
 
 const MACHINE = {id: '00000000-0000-4000-8000-000000000001', name: 'test machine'}
@@ -75,11 +76,12 @@ async function expectUntouched(expected: string): Promise<void> {
 
 describe('conflict entries', () => {
     it('keeps conflict entries beside the records, and removes them', async () => {
-        const one = await journal.commit(head, META, {records: [A], conflicts: new Map([[A.id, ENTRY]])})
-        expect(await journal.conflicts()).toEqual(new Map([[A.id, ENTRY]]))
+        const renamed: ConflictEntry = {id: A.id, path: [{value: 'drums/wanted.wav', change: null}]}
+        const one = await journal.commit(head, META, {records: [A], conflicts: new Map([[A.id, renamed]])})
+        expect(await journal.conflicts()).toEqual(new Map([[A.id, renamed]]))
         const two = await journal.commit(one, RESOLVE, {records: [], conflicts: new Map([[A.id, null]])})
         expect((await journal.conflicts()).size).toBe(0)
-        expect(await journal.conflicts(one)).toEqual(new Map([[A.id, ENTRY]]))
+        expect(await journal.conflicts(one)).toEqual(new Map([[A.id, renamed]]))
         expect(await journal.records()).toEqual(new Map([[A.id, A]]))
         expect(await journal.deltas(two)).toEqual([])
         expect((await journal.changes())[0].kind).toBe('resolve')
@@ -126,15 +128,6 @@ describe('merges', () => {
         expect(await journal.records()).toEqual(new Map([A, B, COPY].map(r => [r.id, r])))
         expect(await journal.records(theirs)).toEqual(new Map([[B.id, B]]))
         expect(await journal.problems()).toEqual([])
-    })
-
-    it('removes the record of a copy that a merge drops, and gives it as a delta with no after', async () => {
-        const merge = await journal.commit(ours, MERGE, {records: [B], conflicts: NONE, dropped: [COPY.id]}, theirs)
-        expect(await journal.records()).toEqual(new Map([A, B].map(r => [r.id, r])))
-        const deltas = await journal.deltas(merge)
-        expect(deltas).toHaveLength(2)
-        expect(deltas).toEqual(expect.arrayContaining([{before: null, after: B}, {before: COPY, after: null}]))
-        expect((await journal.contents()).has(COPY.content.hash)).toBe(true)
     })
 
     it('refuses to drop a record in an ordinary change', async () => {
@@ -191,6 +184,30 @@ describe('merges', () => {
         }
         await expectUntouched(ours)
     })
+})
+
+it('removes the record of a copy that a merge drops, and gives it as a delta with no after', async () => {
+    const journals = await createJournalLab()
+    try {
+        const start = await journals.station('start')
+        await start.change(A)
+        const [one, two] = [await journals.station('one', start), await journals.station('two', start)]
+        await one.change({...A, content: {hash: 'c'.repeat(64), size: 10}})
+        await two.change({...A, content: {hash: 'b'.repeat(64), size: 10}})
+        await one.pull(two)
+        const copy = [...(await one.shown()).records.values()].find(({id}) => id !== A.id)
+        // Its next version replaces the one that it had, so the two now differ in another way.
+        await two.change({...A, content: {hash: 'd'.repeat(64), size: 10}})
+        const {head: merge} = await one.pull(two)
+        const deltas = await one.journal.deltas(merge)
+        expect(copy).toMatchObject({content: {hash: 'c'.repeat(64)}})
+        expect(deltas.filter(({after}) => after === null)).toEqual([{before: copy, after: null}])
+        expect([...(await one.shown()).records.values()].map(({content}) => content.hash[0]).sort()).toEqual(['c', 'd'])
+        expect((await one.journal.contents()).has('b'.repeat(64))).toBe(true)
+        expect(await one.journal.problems()).toEqual([])
+    } finally {
+        journals.cleanUp()
+    }
 })
 
 /** Every file with its content and time of change. */

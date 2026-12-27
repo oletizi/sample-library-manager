@@ -89,7 +89,7 @@ async function check(git: Git, folder: string, head: ChangeId, earlier: ChangeId
             + 'it had then: perhaps it was restored from a backup',
             'On that machine, merge the changes of this machine into it first; then its own can be merged here', folder, earlier)
     }
-    await checkReceived(git, CHECKED, head, history)
+    await checkReceived(git, CHECKED, head, history, 'whole-library')
 }
 
 /**

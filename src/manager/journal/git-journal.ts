@@ -5,10 +5,12 @@ import {conflictFile, serializeConflict} from "@/manager/conflict-record"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {FileChange, importStream, Machine, signature} from "@/manager/import-stream"
+import {historyOf} from "@/manager/journal/altered-files"
 import {commitMessage} from "@/manager/journal/change-meta"
 import {FORMAT, readFormat, requireFormat} from "@/manager/journal/format"
 import {createGit, Git, NO_COMMIT, runGit} from "@/manager/journal/git"
-import {BRANCH, entriesOf, JournalReader} from "@/manager/journal/journal-reader"
+import {BRANCH, CHECKED, entriesOf, JournalReader} from "@/manager/journal/journal-reader"
+import {checkReceived} from "@/manager/journal/received-check"
 import {receiveHistory} from "@/manager/journal/receiver"
 import {Side} from "@/manager/merge/merge"
 import {ConflictEntry, ShownDelta} from "@/manager/merge/types"
@@ -26,7 +28,8 @@ export interface Journal {
     /**
      * Records everything given as one change, or nothing. With `mergedWith` the change has that as its second
      * parent, and `changed` is what differs from `expectedHead`. A change of kind merge must have it, and no
-     * other may. Only a merge may drop records. What is dropped or removed must be there.
+     * other may. Only a merge may drop records. What is dropped or removed must be there. The head does not move, and
+     * the error is BAD_RECORD, if another machine would refuse the change.
      */
     commit(expectedHead: ChangeId, meta: ChangeMeta, changed: ShownDelta, mergedWith?: ChangeId): Promise<ChangeId>
 
@@ -216,7 +219,11 @@ export class GitJournal implements Journal {
         }
     }
 
-    /** Commits files on a temporary ref, then moves the branch only if it is still at the first parent. */
+    /**
+     * Commits files on a temporary ref, checks the change there as another machine will when it receives it, then moves
+     * the branch only if it is still at the first parent. The first change of a journal is not checked: it is of a kind
+     * of its own, and no machine ever receives it as a new one.
+     */
     private async write(parents: readonly ChangeId[], message: string,
                 files: Iterable<FileChange>): Promise<ChangeId> {
         const from = parents.length > 0 ? parents[0] : null
@@ -226,6 +233,10 @@ export class GitJournal implements Journal {
             const input = importStream(ref, parents, signature(this.machine, this.now()), message, files)
             await this.git.run(['fast-import', '--quiet', '--done'], input)
             id = (await this.git.text(['rev-parse', '--verify', ref])).trim()
+            if (from !== null) {
+                await checkReceived(this.git, CHECKED, id, await historyOf(this.git, id),
+                    parents.length > 1 ? 'whole-library' : 'changes')
+            }
             await this.git.run(['update-ref', '--stdin'],
                 [`update ${BRANCH} ${id} ${from ?? NO_COMMIT}\ndelete ${ref} ${id}\n`])
             return id

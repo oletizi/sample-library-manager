@@ -307,6 +307,38 @@ describe('commit', () => {
         expect(await tmpRefs()).toBe('')
     })
 
+    it('refuses to record a change that others would refuse: the branch stays, and no temporary ref is left', async () => {
+        const first = await journal.commit(await journal.head(), meta, records(a))
+        const second = await journal.commit(first, meta, records(b))
+        const paths = [{value: 'drums/a.wav', change: first}, {value: 'drums/z.wav', change: second}]
+            .sort((one, other) => one.change < other.change ? -1 : 1)
+        const naming: ShownDelta = {records: [], conflicts: new Map([[a.id, {id: a.id, path: paths}]])}
+        await expect(journal.commit(second, meta, naming)).rejects.toMatchObject({
+            code: 'BAD_RECORD', message: expect.stringContaining('did not write that'), details: [a.id],
+        })
+        expect(await journal.head()).toBe(second)
+        expect(await tmpRefs()).toBe('')
+    })
+
+    it('checks a merge of its own against the whole library before the branch moves', async () => {
+        const start = await journal.head()
+        const otherDir = path.join(root, 'other.git')
+        fs.cpSync(dir, otherDir, {recursive: true})
+        const otherMachine = {id: '00000000-0000-4000-8000-000000000002', name: 'other machine'}
+        const other = await openJournal(runner, otherDir, otherMachine, () => new Date())
+        const samePlace = {...b, path: a.path}
+        await other.commit(start, {...meta, machine: otherMachine.id}, records(samePlace))
+        const ours = await journal.commit(start, meta, records(a))
+        const theirs = await journal.receive(otherDir, otherMachine.id)
+        // Each is as one of the two has it, but no folder can show both, so one would hide the other.
+        const merge: ChangeMeta = {...meta, kind: 'merge', from: otherMachine.id}
+        await expect(journal.commit(ours, merge, records(samePlace), theirs)).rejects.toMatchObject({
+            code: 'BAD_RECORD', message: expect.stringContaining('is not shown'),
+        })
+        expect(await journal.head()).toBe(ours)
+        expect(await tmpRefs()).toBe('')
+    })
+
     test('signs with the machine', async () => {
         await journal.commit(await journal.head(), meta, records(a))
         const line = 'test machine <00000000-0000-4000-8000-000000000001@machine.invalid>'

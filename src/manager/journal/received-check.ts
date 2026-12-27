@@ -286,10 +286,12 @@ function checkShown(head: ChangeId, shown: Shown): void {
 }
 
 /**
- * Checks every change that `head` leads to and `known` does not. This is meant to stop what a faulty program on
- * another of the owner's machines made. Its cost depends on what the changes altered; only the head is read whole.
+ * Checks every change that `head` leads to and `known` does not. This is meant to stop what a faulty program made, on
+ * another of the owner's machines or on this one. `history` is all that `head` leads to. The cost depends on what the
+ * changes altered; only with 'whole-library' is the head read whole, and compared with its own writes.
  */
-export async function checkReceived(git: Git, known: readonly string[], head: ChangeId, history: Parents): Promise<void> {
+export async function checkReceived(git: Git, known: readonly string[], head: ChangeId, history: Parents,
+                                    scope: 'changes' | 'whole-library'): Promise<void> {
     const changes = await changesSince(git, known, head, ['-t'])
     changes.forEach(checkChange)
     // From here on, the name of every file that a change altered is known to be that of a sample's.
@@ -297,5 +299,7 @@ export async function checkReceived(git: Git, known: readonly string[], head: Ch
     await checkNamedWrites(git, entries, history)
     await checkAlteredEntries(git, changes)
     await checkMerges(git, changes)
-    checkShown(head, await readShown(git, head))
+    if (scope === 'whole-library') {
+        checkShown(head, await readShown(git, head))
+    }
 }
