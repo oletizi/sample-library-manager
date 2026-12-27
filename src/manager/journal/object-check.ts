@@ -10,12 +10,16 @@ import {ChangeId} from "@/manager/types"
 const UNPACK = '!git unpack-objects --strict -q 2>&1'
 /** The status is told as text, so that no output is cut short for a failure. */
 const FSCK = '!git fsck --full --no-progress --no-dangling 2>&1; echo "status $?"'
-/** The bits for a bad object and for a missing one, of which the output tells. */
+/** The bits for a bad and for a missing object. Lines of the output tell of each. */
 const TOLD = 3
+/** The bit for trouble with a pack, which git also sets for a bad object that is in one. */
+const IN_PACK = 4
 
 const OBJECT = /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/g
 /** A fault in one object. What follows can quote the object, and so say anything. */
-const IN_OBJECT = /^(?:error|warning) in \w+ ([0-9a-f]{40})\b/
+const IN_OBJECT = /^(error|warning) in (\w+) ([0-9a-f]{40})\b/
+/** Git first tells why it cannot read a folder, on a line without a name, and then one of these. */
+const UNREAD_FOLDER = /^error in tree [0-9a-f]{40}: (?:badTree: |broken links$)/
 /** About a ref that is kept, or about a pack, which can hold objects of any history. */
 const OF_KEPT = /^\w+: (?:HEAD|refs\/(?:heads|machines)\/)|\/pack-[0-9a-f]{40}/
 
@@ -33,32 +37,67 @@ export async function faultsInNew(git: Git, head: ChangeId, known: readonly Chan
     return linesOf(await git.run(['-c', `alias.unpack-merged=${UNPACK}`, 'unpack-merged'], [pack]))
 }
 
-/** The objects that one line names, or null if it must be told whatever they are. */
-function objectsIn(line: string): readonly string[] | null {
-    const [, id] = IN_OBJECT.exec(line) ?? []
-    if (id !== undefined) {
-        return [id]
+/**
+ * How many of the lines after a message still belong to it. Git quotes settings from a blob as they are, and a line break
+ * in one makes several lines, which can say anything. Only what the blob really holds is taken for such a quote.
+ */
+async function quotedAfter(git: Git, message: string, blob: string, next: readonly string[]): Promise<number> {
+    let settings: string
+    try {
+        settings = await git.text(['config', `--blob=${blob}`, '--list', '-z'])
+    } catch (e) {
+        if (e instanceof ManagerError && e.code === 'COMMAND_FAILED') {
+            return 0
+        }
+        throw e
     }
-    return OF_KEPT.test(line) ? null : line.match(OBJECT) ?? []
+    const lengths = settings.split('\0').map(setting => {
+        // The name of the setting is on a line of its own, and empty lines are not among those told.
+        const [, first, ...others] = setting.split('\n')
+        const rest = others.filter(line => line !== '')
+        return message.endsWith(`: ${first}`) && rest.every((line, index) => line === next[index]) ? rest.length : 0
+    })
+    return Math.max(...lengths)
+}
+
+interface Sorted {
+    readonly told: readonly string[]
+    /** Whether an error in an object was left out, which can be why git speaks of trouble with a pack. */
+    readonly hasOtherError: boolean
 }
 
 /** Leaves out what is said only of objects that are not in the history. */
-function onlyOf(lines: readonly string[], history: ReadonlySet<string>): readonly string[] {
+async function sortOut(git: Git, lines: readonly string[], history: ReadonlySet<string>): Promise<Sorted> {
     const told: string[] = []
+    let hasOtherError = false
     // Git tells what went wrong in reading an object before it names the object.
     let unnamed: string[] = []
-    for (const line of lines) {
-        const objects = objectsIn(line)
-        if (objects?.length === 0) {
-            unnamed.push(line)
+    for (let at = 0; at < lines.length; at++) {
+        const line = lines[at]
+        const [, kind, type, id] = IN_OBJECT.exec(line) ?? []
+        if (id !== undefined) {
+            // What was said just before is about this object only if that is a folder which git could not read.
+            told.push(...!history.has(id) && UNREAD_FOLDER.test(line) ? unnamed.slice(0, -1) : unnamed)
+            unnamed = []
+            if (history.has(id)) {
+                told.push(line)
+            } else {
+                hasOtherError ||= kind === 'error'
+                at += type === 'blob' ? await quotedAfter(git, line, id, lines.slice(at + 1)) : 0
+            }
             continue
         }
-        if (objects === null || objects.some(id => history.has(id))) {
+        const objects = line.match(OBJECT) ?? []
+        if (OF_KEPT.test(line) || objects.some(object => history.has(object))) {
             told.push(...unnamed, line)
+            unnamed = []
+        } else if (objects.length === 0) {
+            unnamed.push(line)
+        } else {
+            unnamed = []
         }
-        unnamed = []
     }
-    return [...told, ...unnamed]
+    return {told: [...told, ...unnamed], hasOtherError}
 }
 
 /** Every object that the refs lead to, or null if git cannot tell, since one of them is missing or damaged. */
@@ -85,7 +124,9 @@ export async function faultsInHistory(git: Git, refs: readonly string[]): Promis
         return []
     }
     const history = await objectsOf(git, refs)
-    const told = history === null ? lines : onlyOf(lines, history)
-    const isExplained = lines.length > 0 && (status & ~TOLD) === 0
-    return isExplained && !Number.isNaN(status) ? told : [...told, `git fsck failed (${status})`]
+    const {told, hasOtherError} = history === null ? {told: lines, hasOtherError: false} : await sortOut(git, lines, history)
+    // Damage to a pack always gives a line too. If none is told, the trouble is only that a refused object is in one.
+    const explained = told.length === 0 && hasOtherError ? TOLD | IN_PACK : TOLD
+    const isExplained = lines.length > 0 && !Number.isNaN(status) && (status & ~explained) === 0
+    return isExplained ? told : [...told, `git fsck failed (${status})`]
 }
