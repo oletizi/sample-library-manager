@@ -6,8 +6,8 @@ export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const RECORD = /^sample-record 1\n\n\n\npath ([^\n]+)\n\n\n\ncontent ([0-9a-f]{64}) (0|[1-9][0-9]*)\n\n\n\nstate (live|deleted)\n$/
 
 /**
- * The one text form of a record. The three blank lines between fields let git merge
- * a change to one field with a change to another. The id is the file name, not part of the text.
+ * The one text form of a record, which belongs to the format of the journal. The blank lines have no use: git merges no
+ * text here, as merging works with the values of the fields. The id is the file name, not part of the text.
  */
 export function serializeRecord(r: SampleRecord): string {
     return [

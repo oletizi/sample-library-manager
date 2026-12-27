@@ -59,3 +59,102 @@ given, since the machine was busy with other work. No run of 260,000 has made th
 - A cold cache, such as right after a restart.
 - `add`, `delete` and `redo`.
 - The space the library's own data takes.
+
+# Merging
+
+Measured with `npm run scale:merge` (`test/scale/merge-scale.ts`) on invented samples, at 20,000 and at 260,000.
+One run of each, on the same machine as above. Each part ran by itself (`--part`), so its memory is its own. Load
+average at the start: 4.79 to 4.98 (20,000) and 3.51 to 4.96 (260,000). One processor core was busy with another program
+all the while.
+
+"Git" is the most memory that the git processes were seen to have together during the step. It is looked at five
+times a second, so a short peak can be missed, and 0 means that none was seen. "Program" is as above.
+
+## Two machines that changed one library
+
+Journals only: records without audio, and no sample folder. One machine moves the folder that holds 70% of the
+samples. The other edits 1,000 samples in it, moves 1,000 more out of it, and deletes another folder (1,043 samples in
+the smaller run, 14,129 in the larger). The 1,000 that both moved are in conflict afterwards.
+
+| step | 20,000: seconds | 20,000: program / git MiB | 260,000: seconds | 260,000: program / git MiB |
+| --- | ---: | ---: | ---: | ---: |
+| merge: make the journal | 0.50 | 126 / 14 | 4.21 | 257 / 87 |
+| ordinary change without conflicts: move a folder | 0.59 | 164 / 8 | 6.30 | 755 / 105 |
+| ordinary change without conflicts: edit, move apart and delete | 0.42 | 179 / 0 | 3.60 | 995 / 99 |
+| receive, by the one that moved the folder | 0.61 | 243 / 10 | 5.14 | 1225 / 106 |
+| merge, by the one that moved the folder | 1.24 | 281 / 16 | 13.78 | 1854 / 171 |
+| receive, by the other | 0.98 | 331 / 32 | 12.88 | 1854 / 237 |
+| merge, by the other | 1.26 | 331 / 15 | 14.85 | 1854 / 187 |
+| ordinary change with 1000 conflicts: edit one sample | 0.44 | 342 / 15 | 3.76 | 1854 / 155 |
+| ordinary change with 1000 conflicts: move a folder | 0.59 | 367 / 17 | 5.53 | 1854 / 156 |
+| look for problems in the journal (part of `check`) | 1.18 | 390 / 18 | 13.30 | 1854 / 313 |
+
+After the first merge, every record was what the script expects. After both, the two machines had the same records and
+conflict entries, all of them compared.
+
+## Receiving many merges that never went back
+
+One machine has 500 open conflicts and has then merged 400 changes of the other, which never took anything back. A
+third machine receives all of that at once.
+
+| step | 20,000: seconds | 20,000: program / git MiB | 260,000: seconds | 260,000: program / git MiB |
+| --- | ---: | ---: | ---: | ---: |
+| one-way merges: receive | 4.13 | 716 / 17 | 10.46 | 1439 / 99 |
+
+`receive` used to look up every conflict copy at every merge. With 2,000 samples, 500 conflicts and 400 merges it took
+28.6 s then, and takes 3.2 s now. That was not measured with `npm run scale:merge`, which makes only 100 of each for so
+few samples, but with a small script around the same function (`mergeOneWay` in `test/scale/invented-journals.ts`), called
+with these numbers. The script is not kept.
+
+## A library with files and conflicts
+
+A sample folder with files of 4,096 bytes. Both machines edit the same 500 samples, and the other one's audio is
+already there. So the folder shows 500 conflicts, each with a copy beside its sample.
+
+| step | 20,000: seconds | 20,000: program / git MiB | 260,000: seconds | 260,000: program / git MiB |
+| --- | ---: | ---: | ---: | ---: |
+| library: init | 61.24 | 254 / 17 | 882.76 | 1202 / 91 |
+| library without conflicts: move one sample: plan | 0.48 | 254 / 12 | 6.67 | 1202 / 114 |
+| library without conflicts: move one sample: apply | 0.70 | 254 / 0 | 7.06 | 1381 / 114 |
+| library without conflicts: move one sample: both | 1.18 | 254 / - | 13.73 | 1381 / - |
+| library: record 500 edits: plan | 0.48 | 265 / 11 | 6.27 | 1430 / 115 |
+| library: record 500 edits: apply | 2.33 | 286 / 0 | 8.85 | 1565 / 115 |
+| library: record 500 edits: both | 2.80 | 286 / - | 15.12 | 1565 / - |
+| library: merge | 3.37 | 320 / 14 | 23.20 | 1957 / 116 |
+| library with 500 conflicts: status | 0.49 | 327 / 0 | 6.01 | 1957 / 116 |
+| library with 500 conflicts: move one sample: plan | 0.45 | 357 / 0 | 6.24 | 1957 / 116 |
+| library with 500 conflicts: move one sample: apply | 0.78 | 382 / 13 | 7.93 | 2063 / 116 |
+| library with 500 conflicts: move one sample: both | 1.24 | 382 / - | 14.17 | 2063 / - |
+| library with 500 conflicts: check | 5.19 | 454 / 12 | 84.51 | 2126 / 178 |
+
+Every path and content of the folder at the end matched what the script expected, and `check` reported `ok`.
+
+The seconds of `init` at 260,000 are from an earlier run, since the computer slept during that step of this one.
+
+Moving one sample at 260,000 takes about 14 s, with or without conflicts, close to the 15 s above which the plan wants it
+looked at. In that earlier run, on battery, it took 18.35 s with conflicts, the merge 30.49 s, `status` 7.81 s and
+`check` 100.00 s. Where the 14.17 s went:
+
+| part | seconds |
+| --- | ---: |
+| plan: look at the folder and read the library | 6.24 |
+| apply: look again and read again, until the change can be recorded | 3.84 |
+| apply: record it in the journal | 0.75 |
+| apply: bring the folder up to date | 3.03 |
+| apply: save the folder's state | 0.31 |
+
+With conflicts present, recording took 0.75 s instead of 0.13 s. The other parts took about as long without them.
+
+## Listing the history once
+
+The journal's part of `check` lists the objects of the whole history twice, once for records and once for conflict
+entries. Tried at 260,000 samples in a scratch copy, one list for both took 16.43 s, and two take 16.38 s and 16.46 s. So it
+stays as it is.
+
+## Not measured for merging
+
+- Fetching from another machine: both journals were on one disk. Nor is the audio that has to come with a merge.
+- A merge after which the folder has to follow a large move of the other machine.
+- More than two machines, more than 1,000 conflicts, or a long history of large changes.
+- A real library's folders and names, Linux, and a cold cache.
+- `undo`, `redo` and `resolve` with conflicts present, and `status` while a change is unfinished.

@@ -94,6 +94,6 @@ describe('record', () => {
         lab.write(decomposed, 'edited')
         await carryOut(library, {kind: 'record', paths: ['Caf\u00e9']})
         expect(lab.snapshot()).toEqual({'u.wav': 'u', 'Caf\u00e9/\u00e9.wav': 'edited'})
-        expect((await library.status()).scan).toEqual({missing: [], edited: [], unknown: [], unsupported: []})
+        expect((await library.status()).scan).toEqual({missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []})
     })
 })

@@ -1,8 +1,10 @@
 /** What the words on the command line mean. Reading them uses no library. */
+import {Stats} from "node:fs"
 import {realpath, stat} from "node:fs/promises"
 import path from "node:path"
 import yargs, {Options} from "yargs"
 import {ManagerError} from "@/manager/errors"
+import {isDenied} from "@/manager/files"
 import {statsIfAny} from "@/manager/layout"
 import {Change, ChangeId, LibraryPath} from "@/manager/types"
 
@@ -51,13 +53,14 @@ export const COMMANDS: readonly Command[] = [
     command('mv <from> <to>', 'Move or rename; <to> is the whole new path', 2, 2),
     command('rm <path>', 'Delete a sample or a folder', 1, 1),
     command('record [paths..]', 'Record files edited or created in the library folder', 0, Infinity),
-    command('status', 'Show what is not recorded, and anything wrong', 0, 0),
+    command('status', 'Show what is not recorded, conflicts between machines, and anything wrong', 0, 0),
     command('ls [path]', 'List samples', 0, 1),
     command('find <text>', 'List samples whose path contains the text', 1, 1),
     command('log [path]', 'Show the history, newest first', 0, 1, 'since', 'until', 'limit', 'machine'),
     command('show <change>', 'Show what a change did', 1, 1),
     command('undo <change> [path]', 'Reverse a change, or its part under a path', 1, 2),
     command('redo <change> [path]', 'Reapply an undone change', 1, 2),
+    command('resolve <path>', 'Accept what is shown where machines changed the same thing; this cannot be undone', 1, 1),
     command('restore --at <change> --to <folder>', 'Rebuild an earlier state in another folder', 0, 0, 'at', 'to'),
     command('check', 'Verify the stored audio and history, and compare the folder with them (can take hours)', 0, 0),
 ]
@@ -250,8 +253,20 @@ export function matchChange(start: string, changes: readonly Change[]): ChangeId
         found.map(({id}) => id))
 }
 
+/** Null also for what is in a folder that is closed: what a word means can be told without it. */
+export async function statsIfAllowed(file: string): Promise<Stats | null> {
+    try {
+        return await statsIfAny(stat, file)
+    } catch (e) {
+        if (isDenied(e)) {
+            return null
+        }
+        throw e
+    }
+}
+
 async function identityOf(file: string): Promise<string | null> {
-    const found = await statsIfAny(stat, file)
+    const found = await statsIfAllowed(file)
     return found ? `${found.dev}:${found.ino}` : null
 }
 
@@ -273,7 +288,7 @@ async function namesBelow(folder: string, file: string): Promise<string[] | null
 
 /** The real name of the part of a path that exists, followed by the rest. */
 async function realName(file: string): Promise<string> {
-    if (await statsIfAny(stat, file)) {
+    if (await statsIfAllowed(file)) {
         return realpath(file)
     }
     const above = path.dirname(file)
@@ -296,4 +311,21 @@ export async function libraryPath(word: string, folder: string, cwd: string): Pr
         throw new UsageError(`${JSON.stringify(word)} is not inside the library folder ${folder}`)
     }
     return names.join('/')
+}
+
+/** A word as it is typed in a shell. */
+export function quoted(word: string): string {
+    return /^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
+}
+
+/**
+ * Gives library paths as they are to be typed in the current folder, so that libraryPath reads them back; '' is the
+ * library folder itself.
+ */
+export async function typedFrom(folder: string, cwd: string): Promise<(file: LibraryPath) => string> {
+    const names = await namesBelow(folder, await realName(cwd))
+    return file => {
+        const word = names === null ? file : path.posix.relative(names.join('/'), file)
+        return quoted(word.startsWith('-') ? `./${word}` : word || '.')
+    }
 }

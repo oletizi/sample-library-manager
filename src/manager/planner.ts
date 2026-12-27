@@ -1,11 +1,14 @@
 import path from "node:path"
+import {resolveUnder} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
+import {ConflictEntry} from "@/manager/merge/types"
 import {isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
 import {
-    ChangeId, ChangeMeta, Ingest, LibraryPath, Operation, Plan, RecordDelta, SampleId, SampleRecord, Skip,
+    ChangeId, ChangeMeta, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
 } from "@/manager/types"
+import {cannotRead} from "@/manager/unreadable"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
 
 export interface PlanInput {
@@ -28,11 +31,13 @@ export type OperationOf<K extends Operation['kind']> = Extract<Operation, {kind:
 export interface PlanParts {
     readonly kind: ChangeMeta['kind']
     readonly summary: string
-    readonly deltas?: readonly RecordDelta[]
+    readonly deltas?: readonly SampleDelta[]
     readonly ingests?: readonly DraftIngest[]
     readonly skipped?: readonly Skip[]
     readonly target?: ChangeId
     readonly path?: LibraryPath
+    readonly settles?: readonly Conflict[]
+    readonly uncertain?: readonly LibraryPath[]
 }
 
 const CONFIRM_ABOVE = 100
@@ -41,16 +46,24 @@ export function samples(count: number): string {
     return `${count} ${count === 1 ? 'sample' : 'samples'}`
 }
 
+export function conflictCount(count: number): string {
+    return `${count} ${count === 1 ? 'conflict' : 'conflicts'}`
+}
+
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
-    const {kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder} = parts
+    const {
+        kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = [], uncertain = [],
+    } = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
         ...(target === undefined ? {} : {target}),
         ...(folder === undefined ? {} : {path: folder}),
+        ...(settles.length === 0 ? {} : {settled: settles}),
     }
     return {
-        operation, expectedHead: input.head, meta, deltas, ingests, skipped,
-        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE,
+        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain,
+        // Settling cannot be undone, so it asks much sooner. A guess can give every machine the wrong audio.
+        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1 || uncertain.length > 0,
     }
 }
 
@@ -88,8 +101,13 @@ function requireRoom(input: PlanInput, changed: readonly Position[]): void {
     const occupancy = occupancyOf(result.values())
     const unrecorded = new UnrecordedFiles(input.scan)
     const moving = new Set(changed.map(r => r.id))
+    const isBlocked = ({path: at}: Position): boolean => unrecorded.blocks(at, id => moving.has(id))
+    const hidden = changed.filter(r => !r.deleted && isBlocked(r)).flatMap(r => unrecorded.hiddenBy(r.path) ?? [])
+    if (hidden.length > 0) {
+        throw cannotRead([...new Set(hidden)])
+    }
     const taken = changed.filter(r => !r.deleted
-        && (!occupancy.isFree(r.path, r.id) || unrecorded.blocks(r.path, id => moving.has(id)))).map(r => r.path)
+        && (!occupancy.isFree(r.path, r.id) || isBlocked(r))).map(r => r.path)
     if (taken.length > 0) {
         throw pathTaken([...new Set(taken)])
     }
@@ -143,4 +161,21 @@ export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string
     requireRoom(input, ingests.map(i => i.record))
     const where = into === '' ? '' : ` into ${into}`
     return assemblePlan(op, input, {kind: 'add', ingests, summary: `Add ${samples(ingests.length)}${where}`})
+}
+
+/** Accepts what is shown at or below the path. It alters no record, so only its `settles` tells what it does. */
+export function planResolve(op: OperationOf<'resolve'>, input: PlanInput,
+    conflicts: ReadonlyMap<SampleId, ConflictEntry>): DraftPlan {
+    const folder = op.path === '' ? undefined : toLibraryPath(op.path)
+    const {settles} = resolveUnder({records: input.records, conflicts}, folder ?? '')
+    if (settles.length === 0) {
+        if (folder === undefined) {
+            throw new ManagerError('NOTHING_TO_DO', 'There are no conflicts in the library')
+        }
+        liveUnder(input, folder)
+        throw new ManagerError('NOTHING_TO_DO', `There is no conflict at ${JSON.stringify(folder)}`, [folder])
+    }
+    const where = folder === undefined ? '' : ` at ${folder}`
+    return assemblePlan(op, input,
+        {kind: 'resolve', settles, path: folder, summary: `Settle ${conflictCount(settles.length)}${where}`})
 }

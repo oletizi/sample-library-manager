@@ -23,12 +23,13 @@ export type {ErrorCode} from "@/manager/errors"
 export type {FolderScan} from "@/manager/folder-scanner"
 export type {FolderEntry} from "@/manager/folder-state"
 export type {InitOptions} from "@/manager/library-init"
-export type {LibraryStatus} from "@/manager/library-status"
+export type {FileInTheWay, LibraryStatus} from "@/manager/library-status"
 export type {CommandRunner, RunOptions} from "@/manager/process"
 export type {
-  ApplyResult, ApplyStep, LibraryDeps, LogFilter, SampleLibrary
+  ApplyResult, ApplyStep, LibraryDeps, LogFilter, MergeResult, SampleLibrary
 } from "@/manager/sample-library"
 export type {
-  Change, ChangeId, ChangeKind, ChangeMeta, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,
-  SampleId, SampleRecord, Seen, Skip
+  Change, ChangeId, ChangeKind, ChangeMeta, Conflict, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,
+  DroppedCopy, SampleDelta, SampleId, SampleRecord, Seen, Skip, SkipReason
 } from "@/manager/types"
+export type {Unreadable} from "@/manager/unreadable"

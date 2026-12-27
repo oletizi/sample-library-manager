@@ -1,20 +1,25 @@
 /** The commands of `sample-library`. What they do to a library is all the manager's doing. */
-import {lstat, readFile, stat} from "node:fs/promises"
+import {lstat, readFile} from "node:fs/promises"
 import {hostname} from "node:os"
 import path from "node:path"
 import {
-    Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, requireChangeForm,
-    UsageError, wantsJson,
+    Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
+    requireChangeForm, statsIfAllowed, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
+import {Surroundings} from "@/cli/conflict-choices"
+import {conflictLines} from "@/cli/conflict-lines"
 import {
-    changeLine, checkLines, count, paths, plain, planLines, previewLines, resultLines, showLines, statusLines, toJson,
+    changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
+import {plain} from "@/cli/plain"
+import {uncertainWarning} from "@/cli/uncertain-lines"
 import {ErrorCode, ManagerError} from "@/manager/errors"
 import {configFile, findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
+import {conflictCount} from "@/manager/planner"
 import {createCommandRunner} from "@/manager/process"
 import {DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
-import {ChangeId, LibraryPath, Operation} from "@/manager/types"
+import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
 
 export interface CliIo {
     readonly out: (line: string) => void
@@ -66,7 +71,7 @@ async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
 }
 
 async function isSameFolder(one: string, other: string): Promise<boolean> {
-    const [a, b] = [await statsIfAny(stat, one), await statsIfAny(stat, other)]
+    const [a, b] = [await statsIfAllowed(one), await statsIfAllowed(other)]
     return one === other || (a !== null && b !== null && a.dev === b.dev && a.ino === b.ino)
 }
 
@@ -114,9 +119,36 @@ async function init(context: Context): Promise<Outcome> {
     }
     // Last, so that the config never names a library that was not made.
     await saveConfig(file, {version: 1, folder: library.folder})
-    const samples = (await library.list()).length
-    return done({folder: library.folder, config: file, samples, existing: false},
-        [`The library is ready: ${library.folder}`, `Samples: ${samples}`])
+    const {samples, scan: {unsupported: leftOut}} = await library.status()
+    return done({folder: library.folder, config: file, samples, existing: false, leftOut},
+        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...leftOutLines(leftOut)])
+}
+
+/** What a plan would do, in words. */
+interface Effect {
+    readonly lines: readonly string[]
+    readonly preview: readonly string[]
+    /** What is said before the question, warnings included. */
+    readonly affects: string
+    readonly warnings: readonly string[]
+    readonly total: string
+}
+
+/** What a plan would do, and what to ask before it does. A resolve is final, so all that it settles is listed. */
+function effectOf(plan: Plan, known: ReadonlySet<SampleId>, folder: string): Effect {
+    if (plan.operation.kind === 'resolve') {
+        const lines = conflictLines(plan.settles)
+        return {
+            lines, preview: lines.map(line => `  ${line}`), warnings: [], total: `Conflicts that would be settled: ${lines.length}`,
+            affects: `This settles ${conflictCount(lines.length)} as shown, which cannot be undone.`,
+        }
+    }
+    const lines = planLines(plan, known, folder)
+    const warnings = plan.uncertain.length === 0 ? [] : [uncertainWarning(plan.uncertain)]
+    return {
+        lines, preview: previewLines(lines, []), warnings, total: `Samples that would be affected: ${lines.length}`,
+        affects: [`This affects ${count(lines.length)}.`, ...warnings].join(' '),
+    }
 }
 
 /** Plans, shows the effect, asks if it is a large one, and applies. */
@@ -124,29 +156,27 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const {args, io, json, say} = context
     const plan = await library.plan(operation)
     const known = new Set((await library.list()).map(record => record.id))
-    const lines = planLines(plan, known, library.folder)
+    const {lines, preview, affects, warnings, total} = effectOf(plan, known, library.folder)
+    const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
-        return done(plan, [...previewLines(lines, plan.skipped),
-            `Dry run: nothing was changed. Samples that would be affected: ${lines.length}`])
+        return done(plan, [...preview, ...leftOut, ...warnings, `Dry run: nothing was changed. ${total}`])
     }
-    previewLines(lines, asks ? plan.skipped : []).forEach(say)
+    [...preview, ...asks ? leftOut : []].forEach(say)
     if (asks) {
         if (json || !io.confirm) {
-            throw new ManagerError('NEEDS_CONFIRMATION', `This affects ${lines.length} samples. Nothing was changed. `
+            throw new ManagerError('NEEDS_CONFIRMATION', `${affects} Nothing was changed. `
                 + 'Run it again with --yes to go ahead', lines)
         }
-        if (!await io.confirm(`This affects ${lines.length} samples. Continue?`)) {
+        if (!await io.confirm(`${affects} Continue?`)) {
             throw new ManagerError('NEEDS_CONFIRMATION', 'Nothing was changed', lines)
         }
     }
     const result = await library.apply(plan)
     const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
-    return done(result, resultLines(result), isPartial ? 4 : 0)
-}
-
-function quoted(word: string): string {
-    return /^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
+    // With --json nothing was listed before, so the result tells what cannot be undone.
+    const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
+    return done(value, resultLines(result, plan.settles.length), isPartial ? 4 : 0)
 }
 
 /** `mv` takes the whole new path; a folder as the target is taken for a slip. */
@@ -160,7 +190,7 @@ async function requireNewPath({args}: Context, library: SampleLibrary, from: Lib
     if (!isIntoNew && to !== '' && isUnder(to, from)) {
         return
     }
-    const isFolder = isIntoNew || to === '' || (await statsIfAny(stat, path.join(library.folder, to)))?.isDirectory()
+    const isFolder = isIntoNew || to === '' || (await statsIfAllowed(path.join(library.folder, to)))?.isDirectory()
         || (await library.list(to)).some(record => isUnder(record.path, to) && pathKey(record.path) !== pathKey(to))
     if (isFolder) {
         // The name of a sample with a slash after it can only mean that name.
@@ -219,6 +249,8 @@ async function operationFor(context: Context, library: SampleLibrary, name: stri
             }
             return {kind: 'record', paths: named.length === 0 || named.includes('') ? undefined : named}
         }
+        case 'resolve':
+            return {kind: 'resolve', path: await libraryPath(first, library.folder, io.cwd)}
         case 'undo':
         case 'redo':
             return {kind: name, change: await fullId(library, first), path: await part(context, library, second)}
@@ -239,7 +271,23 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
     if (changes.length === 0 && !context.json) {
         context.io.err('No changes match.')
     }
-    return done(changes, changes.map(changeLine))
+    return done(changes, changes.flatMap(changeLines))
+}
+
+const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Set()}
+
+/** What decides what can be typed about conflicts, which is all that it is for. */
+async function surroundings(library: SampleLibrary, conflicts: readonly Conflict[]): Promise<Omit<Surroundings, 'scan'>> {
+    if (conflicts.length === 0) {
+        return NOTHING_AROUND
+    }
+    const folders = new Set<LibraryPath>()
+    for (const place of conflicts.flatMap(conflict => conflict.kind === 'moved-twice' ? conflict.others : [])) {
+        if ((await statsIfAllowed(path.join(library.folder, place)))?.isDirectory()) {
+            folders.add(place)
+        }
+    }
+    return {samples: await library.list(), folders}
 }
 
 async function read(context: Context, library: SampleLibrary, name: string): Promise<Outcome> {
@@ -248,7 +296,8 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
     switch (name) {
         case 'status': {
             const status = await library.status()
-            return done(status, statusLines(library.folder, status))
+            const around = context.json ? NOTHING_AROUND : await surroundings(library, status.conflicts)
+            return done(status, statusLines(library.folder, status, around, await typedFrom(library.folder, io.cwd)))
         }
         case 'ls': {
             const wanted = await part(context, library, first)

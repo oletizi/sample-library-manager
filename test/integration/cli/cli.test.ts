@@ -45,6 +45,17 @@ test('a full session', async () => {
     expect(await lab.ok('status')).toContain('Nothing unrecorded')
 })
 
+test('init says which files it left out because their names are too long', async () => {
+    const name = `${'\u00e9'.repeat(100)}.wav`
+    lab.write(path.join('Samples', name), 'x')
+    lab.write('Samples/pad.wav', 'pad')
+    const out = (await lab.ok('init', lab.folder, '--accept-double-space')).normalize('NFC')
+    expect(out).toContain('Samples: 1')
+    expect(out).toContain('not in the library, as their names are too long')
+    expect(out).toContain(`  ${name}`)
+    expect((await lab.ok('status')).normalize('NFC')).toContain(name)
+})
+
 test('rm of 101 samples without a terminal needs --yes', async () => {
     await lab.init(many(101))
     const before = lab.snapshot()

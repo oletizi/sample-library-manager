@@ -118,7 +118,7 @@ test('log finds changes by path, date and number, and show gives what one did', 
 
     const {change, deltas} = await library.show(moved.change)
     expect(change).toMatchObject({kind: 'move', summary: 'Move Drums to Kit (2 samples)'})
-    expect(deltas.map(({before, after}) => [before?.path, after.path]).sort())
+    expect(deltas.map(({before, after}) => [before?.path, after?.path]).sort())
         .toEqual([['Drums/kick.wav', 'Kit/kick.wav'], ['Drums/snare.wav', 'Kit/snare.wav']])
     await expect(library.show(deleted.change.slice(0, 7))).rejects.toMatchObject({code: 'NOT_FOUND'})
 })
@@ -306,7 +306,7 @@ describe('samples whose file cannot be at its path yet', () => {
         lab.write('Drums/kick.wav', 'mine')
         const {head} = await library.status()
         const nothing: Plan = {operation: {kind: 'record'}, expectedHead: head, deltas: [], ingests: [], skipped: [],
-            needsConfirmation: false, meta: {version: 1, kind: 'add', machine: 'm', summary: 'Nothing'}}
+            settles: [], uncertain: [], needsConfirmation: false, meta: {version: 1, kind: 'add', machine: 'm', summary: 'Nothing'}}
         expect(await library.apply(nothing)).toMatchObject({affected: 0, kept: ['Drums/kick.wav'], missing: []})
     })
 })

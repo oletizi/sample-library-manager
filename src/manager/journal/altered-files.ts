@@ -1,0 +1,85 @@
+import {ManagerError} from "@/manager/errors"
+import {CHANGE_ID} from "@/manager/journal/change-meta"
+import {Entry} from "@/manager/journal/entries"
+import {Git} from "@/manager/journal/git"
+import {ChangeId} from "@/manager/types"
+
+/** What a change did to one file; null where there was none, or is none any more. */
+export interface AlteredFile {
+    readonly before: Entry | null
+    readonly after: Entry | null
+}
+
+export interface LoggedChange {
+    readonly id: ChangeId
+    readonly parents: readonly ChangeId[]
+    /** When it was made, as git tells it. */
+    readonly seconds: string
+    readonly message: string
+    /** By name. A merge is compared with its first parent. */
+    readonly files: ReadonlyMap<string, AlteredFile>
+    /** With '-t', the folders that it added or altered something in. Git lists an empty one only here. */
+    readonly folders: readonly string[]
+}
+
+/** How git tells of one altered file with '--raw': modes and objects before and after. Its name comes next. */
+export const ALTERED = /^\n?:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*$/
+const NO_FILE = '000000'
+const FOLDER = '040000'
+
+/** Changes, each with those it was made from. */
+export type Parents = ReadonlyMap<ChangeId, readonly ChangeId[]>
+
+/** Every change that these lead to. Only a walk of the whole history is sure to be right: see changesSince. */
+export async function historyOf(git: Git, ...heads: readonly string[]): Promise<Parents> {
+    const lines = (await git.text(['rev-list', '--parents', ...heads])).split('\n').filter(line => line !== '')
+    return new Map(lines.map(line => {
+        const [id, ...parents] = line.split(' ')
+        return [id, parents]
+    }))
+}
+
+/**
+ * The changes that `head` leads to and `known` does not, with the files that each altered. A change always comes
+ * before those it was made after, whatever the clocks of the machines said. Git is given no path, or it would leave
+ * out sides of merges.
+ */
+export async function changesSince(git: Git, known: readonly string[], head: ChangeId,
+                                   options: readonly ('--no-merges' | '-t')[] = []): Promise<readonly LoggedChange[]> {
+    // Where clocks were wrong, git stops too early when it looks for what to leave out, and lists changes that
+    // `known` does lead to. Taken for new, those would make a merge lose writes.
+    const old = await historyOf(git, ...known)
+    const out = await git.text(['log', '--raw', '--root', '--no-renames', '--no-abbrev', '-z', '--topo-order',
+        '--diff-merges=first-parent', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%P%x00%ct%x00%B',
+        ...options, head, '--not', ...known])
+    const parts = out.split('\0')
+    const found: LoggedChange[] = []
+    let at = 0
+    while (at + 1 < parts.length) {
+        const [id, parents, seconds, message] = parts.slice(at, at + 4)
+        if (!CHANGE_ID.test(id)) {
+            throw new ManagerError('BAD_RECORD', `Cannot read what git tells of the history: ${JSON.stringify(id)}`, [id])
+        }
+        at += 4
+        const files = new Map<string, AlteredFile>()
+        const folders: string[] = []
+        for (let match = ALTERED.exec(parts[at]); match !== null; match = ALTERED.exec(parts[at])) {
+            const [, oldMode, mode, oldOid, oid] = match
+            const file = parts[at + 1]
+            at += 2
+            if (mode === FOLDER) {
+                folders.push(file)
+            } else if (oldMode !== FOLDER) {
+                files.set(file, {
+                    before: oldMode === NO_FILE ? null : {file, mode: oldMode, oid: oldOid},
+                    after: mode === NO_FILE ? null : {file, mode, oid},
+                })
+            }
+        }
+        if (old.has(id)) {
+            continue
+        }
+        found.push({id, parents: parents === '' ? [] : parents.split(' '), seconds, message, files, folders})
+    }
+    return found
+}

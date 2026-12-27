@@ -18,6 +18,19 @@ describe('toLibraryPath', () => {
         '.', '..', '.DS_Store/x', 'a/./b', 'a\ud800b'])('refuses %j', p =>
         expect(() => toLibraryPath(p)).toThrow(badPath))
 
+    test.each([
+        ['plain letters', 'a'.repeat(255), 'a'.repeat(256)],
+        // Three bytes each when they are taken apart, as some disks keep them, though two as they are written.
+        ['letters with accents', '\u00e9'.repeat(85), '\u00e9'.repeat(86)],
+        ['another script', '\u4f60'.repeat(85), '\u4f60'.repeat(86)],
+    ])('takes names of up to 255 bytes: %s', (_, longest, tooLong) => {
+        expect(toLibraryPath(`${longest}/${longest}/${longest}`)).toHaveLength(3 * longest.length + 2)
+        for (const name of [tooLong, `${tooLong}/k.wav`, `Drums/${tooLong}`]) {
+            expect(() => toLibraryPath(name)).toThrow(badPath)
+            expect(() => toLibraryPath(name)).toThrow(/too long/)
+        }
+    })
+
     test('stores one Unicode form', () => expect(toLibraryPath('Cafe\u0301/k.wav')).toBe('Caf\u00e9/k.wav'))
 
     test.each(['-kick.wav', ' a "b" .wav ', "it's.wav", '\ud83e\udd41/k.wav', '..a', '.hidden'])('keeps %j', p =>
@@ -60,6 +73,10 @@ describe('rebase', () => {
         expect(rebase('\u0130/K.wav', '\u0130', 'b')).toBe('b/K.wav'))
 
     test('refuses a path outside the folder', () => expect(() => rebase('ab/k.wav', 'a', 'b')).toThrow(badPath))
+
+    test('refuses a name that becomes too long', () => {
+        expect(() => rebase('a/k.wav', 'a', 'x'.repeat(256))).toThrow(badPath)
+    })
 
     test('refuses an empty result', () => expect(() => rebase('a', 'a', '')).toThrow(badPath))
 })

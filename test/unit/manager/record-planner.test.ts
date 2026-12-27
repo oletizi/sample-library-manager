@@ -1,3 +1,4 @@
+import {toLibraryPath} from "@/manager/paths"
 import {planRecord} from "@/manager/record-planner"
 import {edit, inputOf, sample, thrown, uuid} from "./plan-fixtures"
 
@@ -79,7 +80,7 @@ describe('planRecord', () => {
         const plan = planRecord(record(), input, sourceOf, settled)
         expect(plan.ingests.map(i => i.record.path)).toEqual(['new.wav'])
         expect(plan.skipped).toEqual(
-            ['A.wav', 'B', 'New.wav'].map(path => ({path, reason: 'path-taken'})))
+            ['A.wav', 'B', 'New.wav'].map(path => ({path, reason: 'sample-there'})))
         expect(thrown(() => planRecord(record('a.wav', 'B'), input, sourceOf, settled)))
             .toMatchObject({code: 'PATH_TAKEN', details: ['A.wav', 'B']})
     })
@@ -131,6 +132,21 @@ describe('planRecord', () => {
         const plan = planRecord(record(), input, sourceOf, settled)
         expect(plan.ingests[n - 1].record.path).toBe(`k (edited copy ${n}).wav`)
         expect(Date.now() - started).toBeLessThan(5000)
+    })
+
+    test.each([
+        ['a long name', `${'x'.repeat(250)}.wav`, `${'x'.repeat(226)} (edited copy).wav`],
+        ['a name in another script', `${'\u4f60'.repeat(83)}.wav`, `${'\u4f60'.repeat(75)} (edited copy).wav`],
+        ['a long name with only a dot in it', `a.${'x'.repeat(250)}`, `a.${'x'.repeat(228)} (edited copy)`],
+    ])('shortens %s where the words for a copy would make it too long', (_, name, copy) => {
+        const input = inputOf([sample(1, `Drums/${name}`, 9)], {edited: [edit(1, `Drums/${name}`), edit(1, 'other.wav')]})
+        const paths = planRecord(record(), input, sourceOf, settled).ingests.map(i => i.record.path)
+        expect(paths[0]).toBe(`Drums/${copy}`)
+        expect(paths[1]).toBe(`Drums/${copy.replace('copy)', 'copy 2)')}`)
+        paths.forEach(at => expect(toLibraryPath(at)).toBe(at))
+        // One that has its name already keeps it.
+        const again = inputOf([sample(1, `Drums/${name}`, 9)], {edited: [edit(1, `Drums/${copy}`)]})
+        expect(planRecord(record(), again, sourceOf, settled).ingests[0].record.path).toBe(`Drums/${copy}`)
     })
 
     test('waits for a stray edit while the file of the sample itself is still changing', () => {

@@ -1,17 +1,21 @@
 /** How results are put into words, or into JSON. */
 import path from "node:path"
+import {quoted} from "@/cli/args"
+import {Surroundings} from "@/cli/conflict-choices"
+import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
+import {inTheWayGroup} from "@/cli/in-the-way-lines"
+import {plain} from "@/cli/plain"
+import {uncertainGroup} from "@/cli/uncertain-lines"
 import {CheckReport} from "@/manager/check"
+import {lastSeen} from "@/manager/deltas"
 import {LibraryStatus} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
+import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
 import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
+import {hiddenBy, Unreadable} from "@/manager/unreadable"
 
 const PREVIEWED = 20
-
-/** A name must not be able to send escape codes to the terminal. */
-export function plain(line: string): string {
-    return line.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?')
-}
 
 /** JSON.stringify leaves DEL and the C1 codes as they are, and a terminal would act on them. */
 export function toJson(value: unknown): string {
@@ -39,9 +43,10 @@ function size(bytes: number): string {
     return `${unit === 0 ? bytes : (bytes / 1000 ** unit).toFixed(1)} ${units[unit]}`
 }
 
-function shortened(lines: readonly string[]): string[] {
+/** `where` tells after the last line where all of them are. */
+function shortened(lines: readonly string[], where = ''): string[] {
     const rest = lines.length - PREVIEWED
-    return rest > 0 ? [...lines.slice(0, PREVIEWED), `and ${rest} more`] : [...lines]
+    return rest > 0 ? [...lines.slice(0, PREVIEWED), `and ${rest} more${where}`] : [...lines]
 }
 
 /** A titled list, or nothing at all when it is empty. */
@@ -58,9 +63,12 @@ function sorted<T>(items: readonly T[], pathOf: (item: T) => LibraryPath): T[] {
 }
 
 /** Where the sample of a delta was, which is where the owner knows it. */
-const wasAt = ({before, after}: RecordDelta): LibraryPath => before?.path ?? after.path
+const wasAt = (delta: RecordDelta): LibraryPath => (delta.before ?? lastSeen(delta)).path
 
 export function deltaLine({before, after}: RecordDelta): string {
+    if (after === null) {
+        return `drop the conflict copy ${before.path}`
+    }
     if (before === null) {
         return `add ${after.path}`
     }
@@ -96,6 +104,9 @@ export function planLines({deltas, ingests, operation}: Plan, known: ReadonlySet
 const REASONS: Record<Skip['reason'], string> = {
     'changed-since': 'a later change altered it, so that part was left as it is now',
     'path-taken': 'another file is in the way',
+    unreadable: 'it cannot be read, or is in a folder that cannot; make that readable',
+    'sample-there': 'the library has a sample of its own there; give your file another name and record it under that, and the '
+        + 'sample is put in its place',
     'still-changing': 'it was written moments ago and may still be being written; try again shortly',
 }
 
@@ -107,12 +118,14 @@ export function previewLines(lines: readonly string[], skipped: readonly Skip[])
     return [...shortened(lines).map(line => `  ${line}`), ...group('Would be left out', skipLines(skipped), true)]
 }
 
-export function resultLines({change, affected, skipped, kept, missing}: ApplyResult): string[] {
+/** `settled` is how many conflicts the change settled. */
+export function resultLines({change, affected, skipped, kept, missing}: ApplyResult, settled = 0): string[] {
     return [
-        affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
+        settled > 0 ? `Done: change ${short(change)}, ${conflictCount(settled)} settled.`
+            : affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
         ...group('Left out', skipLines(skipped)),
-        ...group('Left as they were in the folder: another file or an edit is there, or the file is locked or in a '
-            + 'read-only folder (see status)', kept),
+        ...group('Left as they were in the folder: another file or an edit is there, the file is locked, in a '
+            + 'read-only folder or cannot be read, or the path is too long for this disk (see status)', kept),
         ...group('The stored audio is missing, so these were not written (see check)', missing),
     ]
 }
@@ -121,44 +134,106 @@ const EDITED = 'Edited but not recorded; run: sample-library record'
 const ABSENT = 'Missing from the folder; they are still in the library, and the next change puts them back '
     + '(to delete one, use sample-library rm)'
 
+const LOST = 'Missing from the folder, and cannot be put back, as their stored audio is missing or damaged; they are still in the '
+    + 'library, without their audio'
+
 const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
-    + 'its folder read-only (unlock it), or the audio is missing (run: sample-library check). The next change '
+    + 'its folder read-only (unlock it), its file cannot be read, or the audio is missing (run: sample-library check). The next change '
     + 'tries again'
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
-export function statusLines(folder: string, status: LibraryStatus): string[] {
-    const {samples, bytes, pending, waiting, lastCopies, scan: {edited, unknown, missing, unsupported}} = status
+const TOO_LONG = 'Their path is too long for this disk, so these samples are in the library, but not in the folder under that '
+    + 'path; a file that a sample already had stays where it was. Give them shorter paths, or move the library folder to a '
+    + 'place with a shorter path'
+
+const CLOSED_FILES = 'Cannot be read, so nobody can tell whether they were edited; make them readable or move them out of the '
+    + 'library folder. Until then nothing touches them, and their samples cannot be deleted or replaced'
+const CLOSED_FOLDERS = 'Folders that cannot be read, so it is not known which files are in them; make them readable. Until then '
+    + 'nothing touches what may be in them, and the samples there cannot be deleted or replaced'
+const OUT_OF_REACH = 'Cannot be read, as their whole path is too long for this disk; give the folders that they are in shorter '
+    + 'names, or move the library folder to a place with a shorter path. Until then nothing touches them, and their samples '
+    + 'cannot be deleted or replaced'
+
+function unreadableGroups(unreadable: readonly Unreadable[]): string[] {
+    const named = (isWanted: (each: Unreadable) => boolean): string[] =>
+        unreadable.filter(isWanted).map(each => each.path === '.' ? '. (the library folder itself)' : each.path)
+    return [
+        ...group(CLOSED_FILES, named(({kind, isTooLong}) => kind === 'file' && !isTooLong), true),
+        ...group(CLOSED_FOLDERS, named(({kind, isTooLong}) => kind === 'folder' && !isTooLong), true),
+        ...group(OUT_OF_REACH, named(({isTooLong}) => isTooLong), true),
+    ]
+}
+
+/** Samples whose path the disk cannot hold, and what to type about one. */
+function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) => string): string[] {
+    // A name with control characters is not printed as it is, so a command with it would name something else.
+    const example = names.find(name => plain(name) === name)
+    return [
+        ...group(TOO_LONG, names, true),
+        ...example === undefined ? [] : [`    To give one a shorter path, type for example: sample-library mv ${typed(example)} <shorter path>`],
+    ]
+}
+
+const PENDING = 'A change is not finished in the folder yet, so the lists below describe a folder in the middle of a change: '
+    + 'they can have files as new, edited or missing that are not. To finish the change without recording anything, type: '
+    + 'sample-library record --dry-run (it may say that there is nothing to record). Then look at the status again. The next '
+    + 'add, mv, rm, record, undo, redo or resolve finishes it too'
+
+/** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
+export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
+    typed: (file: LibraryPath) => string): string[] {
+    const {samples, bytes, pending, waiting, tooLong, inTheWay, lastCopies, conflicts, scan} = status
+    const {edited, unknown, missing, unsupported, unreadable} = scan
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
-    const gone = missing.filter(name => !unsupported.some(other => isUnder(name, other)))
+    const theirPlaces = new Set(inTheWay.flatMap(({samples: names}) => names))
+    const gone = missing.filter(name => !theirPlaces.has(name) && !unsupported.some(other => isUnder(name, other)))
+    const isInTheWay = new Set(inTheWay.map(file => file.path))
     const explained = [...changed, ...unknown, ...gone, ...unsupported]
-    const behind = waiting.filter(name => !explained.some(other => isUnder(name, other)))
+    const isHidden = hiddenBy(unreadable)
+    const isTooLong = new Set(tooLong)
+    const behind = waiting.filter(name => !isTooLong.has(name) && !theirPlaces.has(name) && !isHidden(name)
+        && !explained.some(other => isUnder(name, other)))
     const found = [
-        ...group(EDITED, changed, true),
+        ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
+        ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain)),
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
-            + 'use sample-library mv, not the Finder)', unknown, true),
+            + 'use sample-library mv, not the Finder)', unknown.filter(name => !isInTheWay.has(name)), true),
+        ...inTheWayGroup(folder, inTheWay),
         ...group(ABSENT, gone, true),
-        ...group('Cannot be stored (links, special files or unusable names); rename or remove them',
+        ...group('Cannot be stored (links, special files, or names that are too long or unusable); rename or remove them',
             unsupported, true),
+        ...unreadableGroups(unreadable),
+        ...tooLongGroup(tooLong, typed),
         ...group(WAITING, behind, true),
         ...group(LAST_COPIES, lastCopies, true),
     ]
     return [
         `Library: ${folder}`,
         `${count(samples)}, ${size(bytes)}`,
-        ...pending ? ['A change is not finished in the folder yet. The next add, mv, rm, record, undo or redo '
-        + 'finishes it.'] : [],
+        ...pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
+        ...conflictGroups(conflicts, {...around, scan}, typed),
     ]
+}
+
+/** What `init` did not take in. */
+export function leftOutLines(names: readonly string[]): string[] {
+    return group('Left where they are, but not in the library, as their names are too long; give them shorter ones, then run: '
+        + 'sample-library record', names)
 }
 
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, missing, damaged, affected, journal, edited, absent, waiting, lastCopies, unreadable, sharesBlocks,
+        ok, missing, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
-    const told = new Set([...edited, ...absent])
+    const isTooLong = new Set(tooLong)
+    const isLost = new Set(affected)
+    // The next change does not put one back whose path is too long, or whose audio is not there.
+    const gone = absent.filter(name => !isTooLong.has(name))
+    const told = new Set([...edited, ...absent, ...tooLong])
     const headline = !ok ? 'Problems were found.'
         : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
     return [
@@ -167,24 +242,37 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Stored audio that is damaged or unreadable', damaged),
         ...group('Samples affected by that', affected),
         ...group('Problems in the history', journal),
-        ...group('Could not be read in the folder', unreadable),
-        ...group(ABSENT, absent, true),
+        ...group('Samples that are not shown as the history says they should be', mismatched),
+        ...group('Could not be read in the folder, so nobody can tell whether they were edited (see status)', unreadable),
+        ...group(ABSENT, gone.filter(name => !isLost.has(name)), true),
+        ...group(LOST, gone.filter(name => isLost.has(name)), true),
         ...group(EDITED, edited, true),
+        ...tooLongGroup(tooLong, quoted),
         ...group(WAITING, waiting.filter(name => !told.has(name)), true),
         ...group(LAST_COPIES, lastCopies, true),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]
 }
 
-export function changeLine({id, at, summary}: Change): string {
-    return `${short(id)}  ${localTime(at)}  ${summary}`
+/** The history has only the ID of the machine that a merge is about, and nobody knows that. */
+function summaryOf({summary, fromName}: Change): string {
+    return fromName === undefined ? summary : `${summary}: ${fromName}`
+}
+
+/** With the conflicts that the change settled under it. */
+export function changeLines(change: Change): string[] {
+    const {id, at, settled = []} = change
+    return [
+        `${short(id)}  ${localTime(at)}  ${summaryOf(change)}`,
+        ...shortened(conflictLines(settled), `; see: sample-library show ${short(id)}`).map(line => `  ${line}`),
+    ]
 }
 
 export function showLines(change: Change, deltas: readonly RecordDelta[]): string[] {
     return [
-        `change ${short(change.id)}`, `date ${localTime(change.at)}`, `machine ${change.machineName}`, change.summary,
+        `change ${short(change.id)}`, `date ${localTime(change.at)}`, `machine ${change.machineName}`, summaryOf(change),
         ...change.target === undefined ? [] : [`reverses ${short(change.target)}`],
-        '', ...sorted(deltas, wasAt).map(deltaLine),
+        '', ...conflictLines(change.settled ?? []), ...sorted(deltas, wasAt).map(deltaLine),
     ]
 }
 

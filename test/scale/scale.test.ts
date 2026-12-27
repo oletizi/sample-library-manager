@@ -21,9 +21,9 @@ interface Run {
 
 /** Runs the script in a process group of its own, which is signalled once the progress says `interruptAt`. */
 function scale(args: readonly string[], interruptAt?: string, signal: NodeJS.Signals = 'SIGINT',
-    env: NodeJS.ProcessEnv = {}): Promise<Run> {
+    env: NodeJS.ProcessEnv = {}, script = 'scale'): Promise<Run> {
     return new Promise((resolve, reject) => {
-        const child = spawn('npm', ['run', '--silent', 'scale', '--', ...args, '--dir', dir],
+        const child = spawn('npm', ['run', '--silent', script, '--', ...args, '--dir', dir],
             {cwd: root, detached: true, env: {...process.env, ...env}})
         let stdout = ''
         let stderr = ''
@@ -52,6 +52,27 @@ test('a small run times every step, verifies the folder and removes its files', 
     expect(stdout).toContain('All comparisons passed')
     expect(fs.readdirSync(dir)).toEqual([])
 }, 120000)
+
+test('a small run of the merges times every step, compares both machines and removes its files', async () => {
+    const {code, stdout, stderr} = await scale(['--count', '300'], undefined, 'SIGINT', {}, 'scale:merge')
+    expect({code, stderr: code === 0 ? '' : stderr}).toEqual({code: 0, stderr: ''})
+    const rows = stdout.split('\n').filter(line => line.startsWith('| ')).map(line => line.split('|')[1].trim())
+    expect(rows).toEqual(expect.arrayContaining([
+        'merge into the machine that moved the folder: receive', 'merge into the machine that moved the folder: mergeHistory',
+        'compare with what was expected', 'merge the other way: mergeHistory', 'compare every record and entry of both',
+        'ordinary change with 15 conflicts: edit one sample', 'look for problems in the journal', 'one-way merges: receive',
+        'library: merge', 'library with 15 conflicts: status', 'library with 15 conflicts: check', 'compare the folder',
+    ]))
+    expect(stdout).toContain('All comparisons passed')
+    expect(fs.readdirSync(dir)).toEqual([])
+}, 180000)
+
+test('a part that the merge measurement does not have is a usage error', async () => {
+    const {code, stderr} = await scale(['--part', 'nothing'], undefined, 'SIGINT', {}, 'scale:merge')
+    expect(code).toBe(2)
+    expect(stderr).toContain('one-way')
+    expect(fs.readdirSync(dir)).toEqual([])
+}, 60000)
 
 // SIGINT is what Ctrl-C sends. SIGKILL gives the script no chance to do anything itself.
 test.each(['SIGINT', 'SIGKILL'] as const)('a run stopped by %s removes its files', async signal => {

@@ -1,0 +1,126 @@
+/**
+ * What the owner can type about a conflict. Each command does what is said of it as long as the library and its folder
+ * are as they were when that was worked out. A sample with an edit that is not recorded cannot be deleted, so where that
+ * would be needed, recording the edit is offered instead: it changes the conflict, and what can be done is then worked
+ * out anew. What a folder holds besides files is not looked at, so one that is to be moved away stays if it has an empty
+ * folder in it.
+ */
+import {FolderScan} from "@/manager/folder-scanner"
+import {isUnder, pathKey} from "@/manager/paths"
+import {Conflict, LibraryPath, SampleRecord} from "@/manager/types"
+import {UnrecordedFiles} from "@/manager/unrecorded"
+
+/** One command. Where the owner has to think of a path, that is null. */
+export type Step =
+    | {readonly command: 'resolve' | 'rm' | 'record'; readonly path: LibraryPath}
+    | {readonly command: 'mv'; readonly path: LibraryPath; readonly to: LibraryPath | null}
+
+export interface Choice {
+    /** What it is for. */
+    readonly label: string
+    /** To be typed one after another. */
+    readonly steps: readonly Step[]
+}
+
+/** What the library and its folder hold. */
+export interface Surroundings {
+    /** The live samples. */
+    readonly samples: readonly SampleRecord[]
+    readonly scan: FolderScan
+    /** Those of the other places of moved samples where a folder is on the disk, whatever it holds. */
+    readonly folders: ReadonlySet<LibraryPath>
+}
+
+/** Why a sample cannot be moved to a path as things are. */
+type Obstacle =
+    | {readonly kind: 'nested' | 'folder' | 'bare-folder' | 'unrecorded'}
+    | {readonly kind: 'sample'; readonly holder: LibraryPath}
+
+function findObstacle(from: LibraryPath, to: LibraryPath, {samples, scan, folders}: Surroundings): Obstacle | null {
+    if (pathKey(from) !== pathKey(to) && (isUnder(from, to) || isUnder(to, from))) {
+        return {kind: 'nested'}
+    }
+    const moving = samples.find(({path}) => pathKey(path) === pathKey(from))
+    const others = samples.filter(sample => sample !== moving)
+    const holder = others.find(({path}) => isUnder(to, path))
+    // An edit of the sample that is there goes wherever that goes.
+    if (new UnrecordedFiles(scan).blocks(to, id => id === moving?.id || id === holder?.id)) {
+        return {kind: 'unrecorded'}
+    }
+    if (holder !== undefined) {
+        return {kind: 'sample', holder: holder.path}
+    }
+    if (others.some(({path}) => isUnder(path, to))) {
+        return {kind: 'folder'}
+    }
+    return folders.has(to) ? {kind: 'bare-folder'} : null
+}
+
+function choicesToMove(path: LibraryPath, to: LibraryPath, around: Surroundings): readonly Choice[] {
+    const obstacle = findObstacle(path, to, around)
+    const move: Step = {command: 'mv', path, to}
+    const elsewhere = (reason: string): Choice =>
+        ({label: `it cannot go to ${to}, ${reason}; to move it to another place`, steps: [{command: 'mv', path, to: null}]})
+    switch (obstacle?.kind) {
+        case undefined:
+            return [{label: `to move it to ${to}`, steps: [move]}]
+        case 'nested':
+            return [elsewhere('as one of the two places is inside the other')]
+        case 'unrecorded':
+            return [elsewhere('where a file is that is not recorded')]
+        case 'bare-folder':
+            return [elsewhere('where a folder is that holds no samples, unless you remove that first')]
+        case 'folder':
+            return [elsewhere('which is a folder with samples'),
+                {label: `to move that folder away and use ${to}`, steps: [{command: 'mv', path: to, to: null}, move]}]
+        case 'sample': {
+            const {holder} = obstacle
+            return [elsewhere(pathKey(holder) === pathKey(to) ? 'where another sample is' : `as ${holder} is a sample and not a folder`),
+                {label: `to move ${holder} away and use ${to}`, steps: [{command: 'mv', path: holder, to: null}, move]},
+                {label: `to delete ${holder} and use ${to}`, steps: [{command: 'rm', path: holder}, move]}]
+        }
+    }
+}
+
+/** The choices as if nothing in the folder were edited. */
+function allChoices(conflict: Conflict, around: Surroundings): readonly Choice[] {
+    const {path} = conflict
+    // Resolving can accept other conflicts too. Only the command itself lists them all.
+    const accept = (label: string): Choice => ({label, steps: [{command: 'resolve', path}]})
+    switch (conflict.kind) {
+        case 'edited-twice':
+            return [accept('to keep every version'), ...conflict.copies.flatMap((copy): Choice[] => [
+                {label: `to delete ${copy}`, steps: [{command: 'rm', path: copy}]},
+                {label: `to put ${copy} in place of ${path}`, steps: [{command: 'rm', path}, {command: 'mv', path: copy, to: path}]},
+            ])]
+        case 'moved-twice':
+            return [accept('to leave it here'), ...conflict.others.flatMap(other => choicesToMove(path, other, around))]
+        case 'name-taken':
+            return [accept('to keep this name'), {label: 'to give it another', steps: [{command: 'mv', path, to: null}]}]
+        case 'same-sample':
+            return [accept('to take this off the list')]
+        case 'edited-and-deleted':
+            return [accept('to keep it'), {label: 'to delete it', steps: [{command: 'rm', path}]}]
+    }
+}
+
+export function choicesFor(conflict: Conflict, around: Surroundings): readonly Choice[] {
+    const unrecorded = new UnrecordedFiles(around.scan)
+    const editsIn = ({command, path}: Step): readonly LibraryPath[] => {
+        const sample = command === 'rm' ? around.samples.find(record => pathKey(record.path) === pathKey(path)) : undefined
+        return sample === undefined ? [] : unrecorded.editsOf(sample.id)
+    }
+    /** Whether it would delete a sample whose file may have an edit that nobody can see, which is refused. */
+    const isRefused = ({command, path}: Step): boolean => command === 'rm' && around.scan.unjudged.some(({base}) =>
+        around.samples.some(record => record.id === base.id && pathKey(record.path) === pathKey(path)))
+    // Status tells of those files in a group of their own.
+    const choices = allChoices(conflict, around).filter(({steps}) => !steps.some(isRefused))
+    const edited = new Set(choices.flatMap(({steps}) => steps.flatMap(editsIn)))
+    return [
+        ...choices.filter(({steps}) => steps.every(step => editsIn(step).length === 0)),
+        ...[...edited].map((file): Choice => ({
+            label: `${file} has an edit that is not recorded, and until it is, its sample cannot be deleted. To record it, and then see status again`,
+            steps: [{command: 'record', path: file}],
+        })),
+    ]
+}

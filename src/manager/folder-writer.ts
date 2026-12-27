@@ -1,14 +1,16 @@
 import {randomUUID} from "node:crypto"
-import {link, lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
+import {access, constants, link, lstat, mkdir, readdir, rename, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
+import {canHold, isTooLong} from "@/manager/disk-names"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, isDenied, mapLimited, moveWithoutReplacing, PROBE_PREFIX} from "@/manager/files"
 import {isIgnored} from "@/manager/folder-scanner"
 import {statsIfAny} from "@/manager/layout"
+import {NAME_BYTES, nameBytes} from "@/manager/paths"
 
 /**
- * Changes the sample folder without ever replacing a file or following a link. What the system does not allow,
- * as with a locked file or a read-only folder, is not done and no error: the caller has to go on without it.
+ * Changes the sample folder without ever replacing a file or following a link. What the system does not allow, as with
+ * a locked file, a read-only folder or too long a path, is not done and no error: the caller has to go on without it.
  */
 export interface FolderWriter {
     /**
@@ -61,22 +63,20 @@ export function foldersAbove(name: string): string[] {
     return found
 }
 
-/** The longest name in bytes on Linux. APFS allows 255 UTF-16 units, which are never more than the bytes. */
-const NAME_BYTES = 255
 /** Longer ones are not extensions but part of the name. */
 const EXTENSION_BYTES = 32
 
 /** `name (recovered).ext`, or `name (recovered 2).ext` and so on, with the name shortened to fit. */
 export function recoveredName(name: string, number: number): string {
     const found = path.extname(name)
-    const extension = Buffer.byteLength(found) > EXTENSION_BYTES ? '' : found
+    const extension = nameBytes(found) > EXTENSION_BYTES ? '' : found
     const ending = ` (recovered${number === 1 ? '' : ` ${number}`})${extension}`
-    const room = NAME_BYTES - Buffer.byteLength(ending)
+    const room = NAME_BYTES - nameBytes(ending)
     let stem = ''
     let bytes = 0
     // By visible character, so that none is cut in half.
     for (const {segment} of new Intl.Segmenter().segment(name.slice(0, name.length - extension.length))) {
-        bytes += Buffer.byteLength(segment)
+        bytes += nameBytes(segment)
         if (bytes > room) {
             break
         }
@@ -96,7 +96,7 @@ export function createFolderWriter(folder: string): FolderWriter {
         real.add('.')
     }
 
-    /** Whether the name is a folder reached without any link. */
+    /** Whether the name is a folder reached without any link. Throws if it, or one above it, may not be read. */
     async function isRealFolder(name: string, create: boolean): Promise<boolean> {
         for (const dir of [...foldersAbove(path.join(name, 'x'))].reverse()) {
             if (real.has(dir)) {
@@ -116,6 +116,8 @@ export function createFolderWriter(folder: string): FolderWriter {
                 await mkdir(path.join(folder, dir))
                 changed.add(path.dirname(dir))
             }
+            // Nobody could tell afterwards what is in it, and it could not be flushed either.
+            await access(path.join(folder, dir), constants.R_OK | constants.X_OK)
             real.add(dir)
         }
         return true
@@ -132,7 +134,7 @@ export function createFolderWriter(folder: string): FolderWriter {
             await moveWithoutReplacing(from, target)
             return true
         } catch (e) {
-            if (isDenied(e)) {
+            if (isDenied(e) || isTooLong(e)) {
                 closed.add(dir)
             } else if (!(e instanceof ManagerError && e.code === 'PATH_TAKEN')) {
                 throw e
@@ -188,7 +190,9 @@ export function createFolderWriter(folder: string): FolderWriter {
 
     async function freeNameBeside(name: string): Promise<string> {
         for (const dir of [...foldersAbove(name), '.']) {
-            if (closed.has(dir) || !await unlessDenied(() => isRealFolder(dir, true))) {
+            // Any name that is tried here is about as long.
+            const isUsable = !closed.has(dir) && await canHold(folder, path.join(dir, recoveredName(path.basename(name), 1000)))
+            if (!isUsable || !await unlessDenied(() => isRealFolder(dir, true))) {
                 continue
             }
             for (let number = 1; ; number++) {

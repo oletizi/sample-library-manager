@@ -1,13 +1,13 @@
 import {Dirent} from "node:fs"
 import {lstat, readdir} from "node:fs/promises"
 import path from "node:path"
-import {hashFile, isUnreadable} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, mapLimited} from "@/manager/files"
 import {FolderEntry, FolderState} from "@/manager/folder-state"
 import {pathKey} from "@/manager/paths"
 import {isRecordablePath} from "@/manager/record"
-import {LibraryPath} from "@/manager/types"
+import {ContentHash, LibraryPath} from "@/manager/types"
+import {asUnreadable, findUnreadable, hashIfReadable, hiddenBy, Unreadable} from "@/manager/unreadable"
 
 /** An ordinary file in the sample folder. */
 export interface DiskFile {
@@ -25,51 +25,29 @@ export interface FolderListing {
     readonly folders: readonly string[]
     /** Names on disk of links, sockets, names that cannot be library paths, and files whose names clash in NFC. */
     readonly unsupported: readonly string[]
+    /** Files and folders that could not be looked at. What is in such a folder is in none of the other lists. */
+    readonly unreadable: readonly Unreadable[]
+}
+
+export interface EditedFile {
+    readonly path: LibraryPath
+    /** Its name on disk, relative to the folder, if that is spelled otherwise. */
+    readonly onDisk?: string
+    readonly base: FolderEntry
 }
 
 export interface FolderScan {
     /** Files in the state that are not in the folder. */
     readonly missing: readonly LibraryPath[]
-    readonly edited: readonly {path: LibraryPath; base: FolderEntry}[]
+    readonly edited: readonly EditedFile[]
     /** Files the state does not know. */
     readonly unknown: readonly LibraryPath[]
     /** As they are named on disk. */
     readonly unsupported: readonly string[]
-}
-
-/**
- * Told the name, below the folder, of a file or folder that cannot be read. A caller that gives this goes on
- * without it; others get the error, since what is in it must not look as if it were gone.
- */
-export type OnUnreadable = (name: string) => void
-
-/** What stands for the hash of a file that cannot be read. */
-export const UNREADABLE_HASH = 'unreadable'
-
-/** True if the error says that this cannot be read and the caller wants to hear of that and go on. */
-function isReported(error: unknown, name: string, onUnreadable?: OnUnreadable): boolean {
-    if (!onUnreadable || !isUnreadable(error)) {
-        return false
-    }
-    onUnreadable(name === '' ? '.' : name.normalize('NFC'))
-    return true
-}
-
-/** Hashes files of a folder; '' for one that is gone and UNREADABLE_HASH for one that is reported. */
-export function tolerantHash(folder: string, onUnreadable: OnUnreadable): (file: string) => Promise<string> {
-    return async file => {
-        try {
-            return (await hashFile(file)).hash
-        } catch (e) {
-            if (isGone(e)) {
-                return ''
-            }
-            if (isReported(e, path.relative(folder, file), onUnreadable)) {
-                return UNREADABLE_HASH
-            }
-            throw e
-        }
-    }
+    /** New files, files that may be edited, and folders, that cannot be read. */
+    readonly unreadable: readonly Unreadable[]
+    /** Files in the state of which `unreadable` keeps it unknown whether they are edited, or there at all. */
+    readonly unjudged: readonly Omit<EditedFile, 'onDisk'>[]
 }
 
 const FOLDERS_AT_ONCE = 8
@@ -85,40 +63,46 @@ function isGone(error: unknown): boolean {
 }
 
 /** Null if it is gone, or no longer a file. A name that is not UTF-8 is listed with replacement characters and never found. */
-async function look(folder: string, name: string, onUnreadable?: OnUnreadable): Promise<DiskFile | null> {
+async function look(folder: string, name: string): Promise<DiskFile | Unreadable | null> {
     try {
         const stats = await lstat(path.join(folder, name))
         return stats.isFile() ? {name, path: name.normalize('NFC'), size: stats.size, mtimeMs: stats.mtimeMs} : null
     } catch (e) {
-        if (isGone(e) || isReported(e, name, onUnreadable)) {
-            return null
+        const unreadable = asUnreadable(e, name, 'file')
+        if (!unreadable && !isGone(e)) {
+            throw e
         }
-        throw e
+        return unreadable
     }
 }
 
-async function entriesOf(folder: string, name: string, onUnreadable?: OnUnreadable): Promise<Dirent[] | null> {
+async function entriesOf(folder: string, name: string): Promise<Dirent[] | Unreadable | null> {
     try {
         return await readdir(path.join(folder, name), {withFileTypes: true})
     } catch (e) {
         if (name === '' && (isGone(e) || errorCode(e) === 'ENOTDIR')) {
             throw new ManagerError('FOLDER_UNAVAILABLE', `There is no sample folder at ${folder}`, [folder])
         }
-        if (isGone(e) || isReported(e, name, onUnreadable)) {
-            return null
+        const unreadable = asUnreadable(e, name, 'folder')
+        if (!unreadable && !isGone(e)) {
+            throw e
         }
-        throw e
+        return unreadable
     }
 }
 
-async function listOne(folder: string, name: string, onUnreadable?: OnUnreadable): Promise<FolderListing> {
-    const entries = await entriesOf(folder, name, onUnreadable)
-    if (entries === null) {
-        return {files: [], folders: [], unsupported: name.includes('\uFFFD') ? [name] : []}
+async function listOne(folder: string, name: string): Promise<FolderListing> {
+    const entries = await entriesOf(folder, name)
+    if (entries === null || 'kind' in entries) {
+        return {
+            files: [], folders: [], unsupported: entries === null && name.includes('\uFFFD') ? [name] : [],
+            unreadable: entries === null ? [] : [entries],
+        }
     }
     const names: string[] = []
     const folders: string[] = []
     const unsupported: string[] = []
+    const unreadable: Unreadable[] = []
     for (const entry of entries) {
         const child = name === '' ? entry.name : `${name}/${entry.name}`
         if (isIgnored(entry)) {
@@ -133,28 +117,32 @@ async function listOne(folder: string, name: string, onUnreadable?: OnUnreadable
         }
     }
     const files: DiskFile[] = []
-    const found = await mapLimited(names, FILES_AT_ONCE, child => look(folder, child, onUnreadable))
+    const found = await mapLimited(names, FILES_AT_ONCE, child => look(folder, child))
     found.forEach((file, index) => {
-        if (file) {
+        if (file && 'kind' in file) {
+            unreadable.push(file)
+        } else if (file) {
             files.push(file)
         } else if (names[index].includes('\uFFFD')) {
             unsupported.push(names[index])
         }
     })
-    return {files, folders, unsupported}
+    return {files, folders, unsupported, unreadable}
 }
 
 /** Everything in the sample folder, in one walk. Links are never followed. `.DS_Store` files are left out. */
-export async function listFolder(folder: string, onUnreadable?: OnUnreadable): Promise<FolderListing> {
+export async function listFolder(folder: string): Promise<FolderListing> {
     const files: DiskFile[] = []
     const folders: string[] = []
     const unsupported: string[] = []
+    const unreadable: Unreadable[] = []
     for (let level = ['']; level.length > 0;) {
         const next: string[] = []
-        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, name => listOne(folder, name, onUnreadable))) {
+        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, name => listOne(folder, name))) {
             found.files.forEach(file => files.push(file))
             found.folders.forEach(name => next.push(name))
             found.unsupported.forEach(name => unsupported.push(name))
+            found.unreadable.forEach(each => unreadable.push(each))
         }
         next.forEach(name => folders.push(name))
         level = next
@@ -169,7 +157,7 @@ export async function listFolder(folder: string, onUnreadable?: OnUnreadable): P
             unsupported.push(file.name)
         }
     }
-    return {files: single, folders, unsupported}
+    return {files: single, folders, unsupported, unreadable}
 }
 
 function groupByKey<T>(items: Iterable<T>, pathOf: (item: T) => LibraryPath): Map<string, T[]> {
@@ -221,46 +209,59 @@ export function looksUnchanged(file: DiskFile, entry: FolderEntry): boolean {
     return file.size === entry.size && file.mtimeMs === entry.mtimeMs
 }
 
-const hashOfFile = async (file: string): Promise<string> => (await hashFile(file)).hash
-
+/** Null for each file that cannot be read. */
 export function hashDiskFiles(folder: string, files: readonly DiskFile[],
-    hash: (file: string) => Promise<string> = hashOfFile): Promise<string[]> {
+    hash: (file: string) => Promise<ContentHash | null> = hashIfReadable): Promise<(ContentHash | null)[]> {
     return mapLimited(files, FILES_AT_ONCE, file => hash(path.join(folder, file.name)))
 }
 
 export interface ScanOptions {
     readonly rehashAll?: boolean
-    /** Gives the hash of a file, for a caller that must go on past one it cannot read. */
-    readonly hash?: (file: string) => Promise<string>
-    readonly onUnreadable?: OnUnreadable
+    /** Gives the hash of a file, or null if it cannot be read, for a caller that goes on past files that are gone. */
+    readonly hash?: (file: string) => Promise<ContentHash | null>
 }
 
 /** Compares the folder with the state. Only files whose size or time changed are read, unless `rehashAll`. */
 export async function scanFolder(
     folder: string, state: FolderState, options: ScanOptions = {}): Promise<FolderScan> {
-    return scanListing(folder, await listFolder(folder, options.onUnreadable), state, options)
+    return scanListing(folder, await listFolder(folder), state, options)
 }
 
 /** scanFolder for a folder that has been listed already. */
 export async function scanListing(folder: string, listing: FolderListing, state: FolderState,
     options: ScanOptions = {}): Promise<FolderScan> {
     const located = locate(listing.files, state.entries.keys())
+    const isHidden = hiddenBy(listing.unreadable)
     const missing: LibraryPath[] = []
+    const unjudged: {path: LibraryPath; base: FolderEntry}[] = []
     const doubtful: {path: LibraryPath; base: FolderEntry; file: DiskFile}[] = []
     for (const [wanted, base] of state.entries) {
         const file = located.get(wanted)
         if (!file) {
-            missing.push(wanted)
+            if (isHidden(wanted)) {
+                unjudged.push({path: wanted, base})
+            } else {
+                missing.push(wanted)
+            }
         } else if (options.rehashAll || !looksUnchanged(file, base)) {
             doubtful.push({path: wanted, base, file})
         }
     }
     const hashes = await hashDiskFiles(folder, doubtful.map(({file}) => file), options.hash)
+    const unread = doubtful.filter((_, index) => hashes[index] === null)
     const known = new Set(located.values())
+    const others = listing.files.filter(file => !known.has(file))
+    // Asked now, or `record` would find out only when it copies them, and then take in nothing at all.
+    const closed = await findUnreadable(folder, others.map(file => file.name))
+    const isClosed = new Set(closed.map(each => each.path))
     return {
         missing,
-        edited: doubtful.filter(({base}, index) => hashes[index] !== base.hash).map(({path, base}) => ({path, base})),
-        unknown: listing.files.filter(file => !known.has(file)).map(file => file.path),
+        edited: doubtful.filter(({base}, index) => hashes[index] !== null && hashes[index] !== base.hash)
+            .map(({path, base, file: {name}}) => ({path, ...name === path ? {} : {onDisk: name}, base})),
+        unknown: others.filter(file => !isClosed.has(file.path)).map(file => file.path),
         unsupported: listing.unsupported,
+        unreadable: [...listing.unreadable, ...closed,
+            ...unread.map(({path}): Unreadable => ({path, kind: 'file', isTooLong: false}))],
+        unjudged: [...unjudged, ...unread.map(({path, base}) => ({path, base}))],
     }
 }

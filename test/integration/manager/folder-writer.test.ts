@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {createFolderWriter, recoveredName} from "@/manager/folder-writer"
+import {isRecordablePath} from "@/manager/record"
 import {createSampleFolder, SampleFolder} from "./sample-folder"
 
 let lab: SampleFolder
@@ -25,4 +26,6 @@ test('names a recovered file, shortening the name if it has to', () => {
     const thumb = '\u{1F44D}\u{1F3FD}'
     expect(recoveredName(`${thumb.repeat(31)}.wav`, 1)).toBe(`${thumb.repeat(29)} (recovered).wav`)
     expect(Buffer.byteLength(recoveredName(`a.${'x'.repeat(250)}`, 1))).toBe(255)
+    // Counted as the library counts, or the file could never be recorded.
+    expect(isRecordablePath(recoveredName(`${'\u00e9'.repeat(120)}.wav`, 1))).toBe(true)
 })

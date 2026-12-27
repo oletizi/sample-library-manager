@@ -1,9 +1,10 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
-import {pathKey, toLibraryPath} from "@/manager/paths"
+import {cutToBytes, NAME_BYTES, nameBytes, pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
 import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {cannotRead, hiddenBy} from "@/manager/unreadable"
 import {UnrecordedFiles} from "@/manager/unrecorded"
 
 type Edit = FolderScan['edited'][number]
@@ -27,6 +28,15 @@ function refuseUnsupported(names: readonly string[], input: PlanInput): void {
     }
 }
 
+/** Refuses a name that cannot be read, or is in a folder that cannot. */
+function refuseUnreadable(names: readonly LibraryPath[], {scan: {unreadable}}: PlanInput): void {
+    const find = hiddenBy(unreadable)
+    const found = new Set(names.flatMap(name => find(name) ?? []))
+    if (found.size > 0) {
+        throw cannotRead([...found])
+    }
+}
+
 /**
  * Refuses a name that matches nothing in the folder or the library. Returns a test for whether a file is
  * named, or lies in a named folder; without names, all are.
@@ -41,9 +51,10 @@ function matcher(paths: readonly LibraryPath[] | undefined, input: PlanInput): (
         const parts = pathKey(p).split('/')
         return parts.map((_, i) => parts.slice(0, i + 1).join('/')).filter(key => named.has(key))
     }
-    const {edited, unknown, missing, unsupported} = input.scan
+    const {edited, unknown, missing, unsupported, unreadable, unjudged} = input.scan
     const live = [...input.records.values()].filter(r => !r.deleted).map(r => r.path)
-    for (const list of [edited.map(e => e.path), unknown, missing, unsupported, live]) {
+    const hidden = [...unreadable, ...unjudged].map(each => each.path)
+    for (const list of [edited.map(e => e.path), hidden, unknown, missing, unsupported, live]) {
         list.forEach(p => namesOf(p).forEach(key => unmatched.delete(key)))
     }
     if (unmatched.size > 0) {
@@ -76,6 +87,7 @@ function waiting(input: PlanInput, settling: ReadonlySet<LibraryPath>): (edit: E
 
 function select(op: OperationOf<'record'>, input: PlanInput, settling: ReadonlySet<LibraryPath>): Selected {
     refuseUnsupported(op.paths ?? [], input)
+    refuseUnreadable(op.paths ?? [], input)
     const isSelected = matcher(op.paths, input)
     const exactly = new Set((op.paths ?? []).map(pathKey))
     const skipped: Skip[] = []
@@ -98,6 +110,8 @@ function select(op: OperationOf<'record'>, input: PlanInput, settling: ReadonlyS
             unknown.push(file)
         }
     }
+    input.scan.unreadable.filter(each => isSelected(each.path))
+        .forEach(({path}) => skipped.push({path, reason: 'unreadable'}))
     return {edited, unknown, skipped, isNamed: file => exactly.has(pathKey(file))}
 }
 
@@ -113,7 +127,24 @@ function continuations(edited: readonly Edit[], input: PlanInput): ReadonlyMap<L
     return new Map([...chosen.values()].map(({file, record}) => [file, record]))
 }
 
+/** The words that a copy gets, with any number that there can be. */
+const COPY_BYTES = nameBytes(' (edited copy 1000000000)')
+/** Longer ones are not extensions but part of the name. */
+const EXTENSION_BYTES = 32
 const COPY = /^ \(edited copy(?: ([1-9][0-9]*))?\)$/
+
+/** The parts of a path around the words for a copy. The name is cut where there would be no room for those. */
+function aroundCopy(wanted: LibraryPath): readonly [stem: string, extension: string] {
+    const start = wanted.lastIndexOf('/') + 1
+    const dot = wanted.lastIndexOf('.')
+    const end = dot > start ? dot : wanted.length
+    if (nameBytes(wanted.slice(start)) + COPY_BYTES <= NAME_BYTES) {
+        return [wanted.slice(0, end), wanted.slice(end)]
+    }
+    const extension = nameBytes(wanted.slice(end)) > EXTENSION_BYTES ? '' : wanted.slice(end)
+    const name = wanted.slice(start, wanted.length - extension.length)
+    return [wanted.slice(0, start) + cutToBytes(name, NAME_BYTES - COPY_BYTES - nameBytes(extension)), extension]
+}
 
 /** Gives out names for copies of edited files, beside the given path. */
 class CopyNames {
@@ -129,11 +160,7 @@ class CopyNames {
         if (this.library.isBelowFile(wanted) || this.disk.isBelowFile(wanted, file)) {
             return null
         }
-        const start = wanted.lastIndexOf('/') + 1
-        const dot = wanted.lastIndexOf('.')
-        const end = dot > start ? dot : wanted.length
-        const stem = wanted.slice(0, end)
-        const extension = wanted.slice(end)
+        const [stem, extension] = aroundCopy(wanted)
         const isFree = (name: LibraryPath) => this.library.isFree(name) && this.disk.isFree(name, file)
 
         // The file may already be where a copy belongs, below the numbers still to be tried.
@@ -165,6 +192,10 @@ class CopyNames {
 class Recording {
     readonly ingests: DraftIngest[] = []
     readonly refused: LibraryPath[] = []
+    /** Named new files that are where the library has a sample. */
+    readonly ofOthers: LibraryPath[] = []
+    /** The files taken in that only their place connects with a sample. */
+    readonly uncertain: LibraryPath[] = []
     /** Paths of the library as it will be. */
     private readonly library: Occupancy
     private readonly disk: UnrecordedFiles
@@ -177,39 +208,59 @@ class Recording {
         this.copies = new CopyNames(this.library, this.disk, input.records.size + 2 * this.disk.count)
     }
 
-    continue(file: LibraryPath, record: SampleRecord): void {
-        this.ingest(file, record.id, record.path)
+    continue(edit: Edit, record: SampleRecord): void {
+        this.note(edit)
+        this.ingest(edit.path, record.id, record.path)
     }
 
     addUnknown(file: LibraryPath): void {
         if (this.library.isFree(file)) {
             this.create(file, file)
         } else {
-            this.taken(file)
+            this.sampleThere(file)
         }
     }
 
     /** An edit that does not continue its sample becomes a new one, beside it or where the file is. */
-    branch({path: file, base}: Edit): void {
+    branch(edit: Edit): void {
+        const {path: file, base} = edit
         const record = this.input.records.get(base.id)
         const live = record && !record.deleted ? record : undefined
         if (!live && this.library.isFree(file) && this.disk.isFree(file, file)) {
+            this.note(edit)
             this.create(file, file)
             return
         }
         const name = this.copies.find(live?.path ?? file, file)
         if (name === null) {
-            this.taken(file)
+            this.taken(file, live?.path ?? file)
         } else {
+            this.note(edit)
             this.create(file, name)
         }
     }
 
-    private taken(file: LibraryPath): void {
+    private note({path: file, base}: Edit): void {
+        if (base.uncertain) {
+            this.uncertain.push(file)
+        }
+    }
+
+    /** The library has a sample where this new file is, and the owner has to choose another name. */
+    private sampleThere(file: LibraryPath): void {
+        if (this.selected.isNamed(file)) {
+            this.ofOthers.push(file)
+        } else {
+            this.selected.skipped.push({path: file, reason: 'sample-there'})
+        }
+    }
+
+    /** There is no room for the file at `wanted`, or beside it. */
+    private taken(file: LibraryPath, wanted: LibraryPath): void {
         if (this.selected.isNamed(file)) {
             this.refused.push(file)
         } else {
-            this.selected.skipped.push({path: file, reason: 'path-taken'})
+            this.selected.skipped.push({path: file, reason: this.disk.hiddenBy(wanted) ? 'unreadable' : 'path-taken'})
         }
     }
 
@@ -231,13 +282,22 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     const recording = new Recording(input, selected, sourceOf)
 
     const continued = continuations(edited, input)
-    continued.forEach((record, file) => recording.continue(file, record))
+    for (const edit of edited) {
+        const record = continued.get(edit.path)
+        if (record) {
+            recording.continue(edit, record)
+        }
+    }
     const beforeNewFiles = recording.ingests.length
     unknown.forEach(file => recording.addUnknown(file))
     const newFiles = recording.ingests.length - beforeNewFiles
     edited.filter(e => !continued.has(e.path)).forEach(edit => recording.branch(edit))
 
-    const {ingests, refused} = recording
+    const {ingests, refused, ofOthers, uncertain} = recording
+    if (ofOthers.length > 0) {
+        throw new ManagerError('PATH_TAKEN', `The library has a sample of its own at ${ofOthers.map(p => JSON.stringify(p)).join(', ')}. `
+            + 'Give your file another name and record it under that; then the sample is put in its place', ofOthers)
+    }
     if (refused.length > 0) {
         throw pathTaken(refused)
     }
@@ -245,5 +305,5 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
         throw new ManagerError('NOTHING_TO_DO', 'There is nothing to record', op.paths)
     }
     const kind = ingests.length > newFiles ? 'edit' : 'add'
-    return assemblePlan(op, input, {kind, ingests, skipped, summary: `Record ${samples(ingests.length)}`})
+    return assemblePlan(op, input, {kind, ingests, skipped, uncertain, summary: `Record ${samples(ingests.length)}`})
 }

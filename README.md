@@ -6,7 +6,8 @@ command moves, deletes and records them, keeps every version of their audio, and
 ## Before you use it
 
 - **Do not use it on your real library yet. Try it on a copy first.**
-- **It works on one machine so far.** There is no syncing between machines.
+- **It works on one machine so far.** There is no syncing between machines from the command line. Programs
+  can bring in the changes of another machine (`mergeFrom`); see [Conflicts](#conflicts) for what comes of that.
 - **Back up the library data folder along with the samples.** It is beside your sample folder, named after it:
   `Samples` has `Samples.library-data`. It holds the history and a copy of the audio of every version. Without
   it there is no history and nothing to undo.
@@ -59,13 +60,14 @@ room. On other disks every sample takes twice its space, and `init` asks for `--
 | `mv <from> <to>` | Move or rename; `<to>` is the whole new path |
 | `rm <path>` | Delete a sample or a folder (it stays in the history) |
 | `record [paths..]` | Record files you edited or created in the library folder |
-| `status` | Show what is not recorded, and anything wrong |
+| `status` | Show what is not recorded, conflicts between machines, and anything wrong |
 | `ls [path]` | List samples |
 | `find <text>` | List samples whose path contains the text |
 | `log [path] [--since <day>] [--until <day>] [--limit <n>] [--machine <name or ID>]` | Show the history, newest first |
 | `show <change>` | Show what a change did |
 | `undo <change> [path]` | Reverse a change, or its part under a path |
 | `redo <change> [path]` | Reapply an undone change |
+| `resolve <path>` | Accept what is shown where machines changed the same thing; see [Conflicts](#conflicts) |
 | `restore --at <change> --to <folder>` | Rebuild an earlier state in a new or empty folder |
 | `check` | Verify the stored audio and history, and list samples that are missing, edited or waiting in the folder (can take hours) |
 
@@ -73,8 +75,9 @@ A `<change>` is the ID that `log` shows, or at least its first 7 digits.
 
 Options for every command:
 
-- `--yes`: do not ask. A change to more than 100 samples asks first, and without a terminal needs this.
-- `--dry-run`: show what `add`, `mv`, `rm`, `record`, `undo` or `redo` would do, without doing it. If an earlier
+- `--yes`: do not ask. A change to more than 100 samples, a `resolve` that settles more than one conflict, or a
+  `record` of a file that is [matched by its place only](#editing-files) asks first, and without a terminal needs this.
+- `--dry-run`: show what `add`, `mv`, `rm`, `record`, `undo`, `redo` or `resolve` would do, without doing it. If an earlier
   change was interrupted, it is finished first.
 - `--json`: print one JSON value, for scripts.
 
@@ -90,11 +93,58 @@ Edit or add files in the library folder with any program, then run `sample-libra
 are not overwritten. Move, rename and delete with `sample-library mv` and `rm` rather than the Finder: a file you
 remove by hand stays in the library and is put back by the next change.
 
+The library notes in its data folder what it last wrote to the library folder. If that note is lost or damaged, it is
+made again from the files. A file whose audio its sample never had is then matched with the sample by its place only: it
+may be an edit of that sample, but also of another one, or a file of your own. `status` lists such files apart, with what
+to type if one is something else, and `record` asks before it takes one for an edit.
+
+If a new file of yours has the name of a sample that is in the library, such as one that came from another machine, `record`
+leaves it alone and the sample is not in the folder. `status` shows how to give your file another name; once that is
+recorded, the sample is put in its place.
+
 A file that is locked, or in a read-only folder, stays where it is when the library would move or delete it. The
 rest of the change is carried out, `status` lists the file as not up to date, and the next change tries it again.
 
+A file or folder that cannot be read is left exactly as it is, since nobody can tell whether it holds an edit. `status`
+lists it, and everything else goes on. Until it can be read again, or a file is moved out of the library folder, its
+samples cannot be deleted or get other audio, and nothing is put into such a folder.
+
+A file or folder name can have up to 255 plain letters, fewer with accents or in other scripts. A file whose name is
+longer is left alone and listed by `status`. Each system also limits how long a whole path may be, counted from the top of
+the disk. A sample whose path is too long for one machine's disk stays in the library: `status` lists it there, its old file
+stays where it was, and `mv` to a shorter path, `undo` or `rm` settle it. Other machines may have room for that path.
+
 Names that differ only in letter case or Unicode form count as the same, as they do on a Mac: `straße.wav` and
 `STRASSE.wav` too.
+
+### Conflicts
+
+When machines change the same thing without knowing of one another, there is a conflict. Every version is kept, every
+machine shows the same result, and you can go on working. `status` lists every conflict and, for the first of each
+kind, the commands that settle it; the others of that kind are settled in the same way.
+
+| What happened | What you see | How to choose otherwise |
+|---|---|---|
+| A sample was edited on both machines | One version keeps the name, the other is beside it: `kick.wav` and `kick (conflict 1a2b3c4d).wav` | `rm` the version you do not want; `mv` the other to the name you want |
+| A sample was moved to different places | It is in one of them | `mv` it to the other. If another sample or a folder is there by now, `mv` or `rm` that first, or choose a new place |
+| Two different samples got the same name, or one got the name of a folder | One keeps the name, the other is renamed: `new (conflict 5e6f7a8b).wav` | `mv` it to a name of your choice |
+| The same audio got the same name on both | It is kept once | Nothing to choose |
+| A sample was edited, or settled with `resolve`, on one machine and deleted on another | The sample is kept, with the edit if there was one | `rm` it |
+
+Which version keeps the name or the place is arbitrary, and says nothing about which is newer or better. Listen before
+you delete one.
+
+Moving, editing or deleting a sample settles the conflicts that this decides, as they are shown, and nothing else moves
+because of it. To accept what is shown, use `resolve` with a sample, a folder, or the library folder itself for everything:
+
+```sh
+sample-library resolve Drums/kick.wav
+sample-library resolve Drums --dry-run
+```
+
+`resolve` changes no file. It **cannot be undone**, so it first lists every conflict that it settles, and asks if there
+is more than one. The list can hold conflicts outside the path that you gave, if they share a name or a sample with one
+inside it. `log` and `show` tell later what was settled. You can still move, rename or delete the samples afterwards.
 
 ### Exit codes
 
@@ -104,7 +154,7 @@ Names that differ only in letter case or Unicode form count as the same, as they
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked or in a read-only folder), or are missing; or something failed before the folder was up to date, which the next change finishes |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it |
 
 ## For programs
 

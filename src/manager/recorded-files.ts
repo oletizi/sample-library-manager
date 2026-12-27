@@ -24,9 +24,15 @@ export function recordedFrom(folder: string, ingests: readonly Ingest[], content
 }
 
 /*
- * The note tells the same after an interruption. It is written before the change is committed, with the head
- * that the change follows, and removed when the folder's state is saved.
+ * The note tells the same after an interruption. It is written before a change or a merge is committed, with the head
+ * that this follows and that the folder is at, and removed when the folder's state is saved.
  */
+
+/** What is known of the change after `from`. A merge records no files. */
+export interface RecordingNote {
+    readonly from: ChangeId
+    readonly files: RecordedFiles
+}
 
 interface Note {
     readonly version: 1
@@ -58,21 +64,18 @@ export async function dropNote(file: string): Promise<void> {
 
 /** Notes the files for the change that is about to follow `from`. When it returns, the note is on the disk. */
 export async function writeNote(file: string, from: ChangeId, files: RecordedFiles): Promise<void> {
-    if (files.size === 0) {
-        return dropNote(file)
-    }
     const note: Note = {version: 1, from, files: [...files]}
     await replaceFile(file, handle => handle.writeFile(`${JSON.stringify(note)}\n`))
 }
 
-/** What the change after `from` recorded. Without a sound note about it nothing is known, so no file counts. */
-export async function readNote(file: string, from: ChangeId): Promise<RecordedFiles> {
+/** Null if there is no sound note, so that nothing is known. */
+export async function readNote(file: string): Promise<RecordingNote | null> {
     let text: string
     try {
         text = await readFile(file, 'utf8')
     } catch (e) {
         if (errorCode(e) === 'ENOENT') {
-            return NOTHING_RECORDED
+            return null
         }
         throw e
     }
@@ -80,7 +83,7 @@ export async function readNote(file: string, from: ChangeId): Promise<RecordedFi
     try {
         note = JSON.parse(text)
     } catch {
-        return NOTHING_RECORDED
+        return null
     }
-    return isNote(note) && note.from === from ? new Map(note.files) : NOTHING_RECORDED
+    return isNote(note) ? {from: note.from, files: new Map(note.files)} : null
 }

@@ -13,9 +13,10 @@ import {
     addedFile, Aside, asideFile, beginAside, changesBetween, discardAside, identify, isSaved, makeAsideFolder, Note, openAside,
 } from "@/manager/projection-manifest"
 import {Add, makePlan, Move, Outgoing, Plan, settleBlocked, Target} from "@/manager/projection-planner"
-import {describeFolder, giveBack, hashIfAllowed, recover, StepListener, StoredCheck} from "@/manager/projection-recovery"
+import {describeFolder, giveBack, recover, StepListener, StoredCheck} from "@/manager/projection-recovery"
 import {NOTHING_RECORDED, RecordedFiles} from "@/manager/recorded-files"
 import {ChangeId, ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
+import {hashIfReadable} from "@/manager/unreadable"
 
 export type {StepListener} from "@/manager/projection-recovery"
 
@@ -174,7 +175,7 @@ export function createProjector(deps: {
             }
             const {name, line} = file
             const {size, mtimeMs} = await lstat(asideFile(dir, index))
-            const hash = await hashIfAllowed(asideFile(dir, index))
+            const hash = await hashIfReadable(asideFile(dir, index))
             if (hash === null) {
                 // Nobody can tell what it holds, so it stays.
                 keepInPlace(line)

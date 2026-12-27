@@ -5,10 +5,45 @@ import {LibraryPath, SampleRecord} from "@/manager/types"
 const UNRECORDABLE = /[\n\0\p{Surrogate}]/u
 const REFUSED_SEGMENTS: readonly string[] = ['', '.', '..', '.DS_Store']
 
-/** Checks a relative, "/"-separated path and returns it in NFC. Nothing else is normalised. */
+/** The longest name of a file or folder, in bytes. Linux allows no more, and what it allows, macOS does too. */
+export const NAME_BYTES = 255
+
+/** The bytes of a text when it is decomposed, the longest form in which a system may keep a name. */
+export function nameBytes(text: string): number {
+    return Buffer.byteLength(text.normalize('NFD'))
+}
+
+/** Cuts a text to so many bytes. By code point: what is seen as one character depends on the version of Unicode. */
+export function cutToBytes(text: string, room: number): string {
+    let left = room
+    let end = 0
+    for (const character of text) {
+        left -= nameBytes(character)
+        if (left < 0) {
+            break
+        }
+        end += character.length
+    }
+    return text.slice(0, end)
+}
+
+/** Whether the last part of a path is longer than a library path may have it. */
+export function hasTooLongName(path: string): boolean {
+    return nameBytes(path.slice(path.lastIndexOf('/') + 1)) > NAME_BYTES
+}
+
+/**
+ * Checks a relative, "/"-separated path and returns it in NFC. Nothing else is normalised. No part of it may be longer
+ * than every system allows. How long the whole may be depends on where the sample folder is, so that is not asked here.
+ */
 export function toLibraryPath(input: string): LibraryPath {
     if (UNRECORDABLE.test(input) || input.split('/').some(s => REFUSED_SEGMENTS.includes(s))) {
         throw new ManagerError('BAD_PATH', `Not a library path: ${JSON.stringify(input)}`, [input])
+    }
+    const tooLong = input.split('/').find(name => nameBytes(name) > NAME_BYTES)
+    if (tooLong !== undefined) {
+        throw new ManagerError('BAD_PATH', `This name is too long: ${JSON.stringify(tooLong)}. A file or folder can have a `
+            + `name of up to ${NAME_BYTES} plain letters; letters with accents, and those of other scripts, take up more`, [input])
     }
     return input.normalize('NFC')
 }

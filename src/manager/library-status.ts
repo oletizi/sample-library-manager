@@ -1,12 +1,22 @@
 import {lstat} from "node:fs/promises"
 import {BlobStore} from "@/manager/blob-store"
+import {describeConflicts} from "@/manager/conflicts"
+import {canHold} from "@/manager/disk-names"
 import {ManagerError} from "@/manager/errors"
-import {errorCode} from "@/manager/files"
+import {errorCode, mapLimited} from "@/manager/files"
 import {FolderScan, scanFolder} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
-import {Journal} from "@/manager/git-journal"
+import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
-import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+import {occupancyOf} from "@/manager/planner"
+import {ChangeId, Conflict, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+
+/** A file that the library does not know, where it has samples of its own, or needs a folder for them or is one. */
+export interface FileInTheWay {
+    readonly path: LibraryPath
+    /** Sorted, and never empty. `record` leaves the file alone as long as they are there. */
+    readonly samples: readonly LibraryPath[]
+}
 
 export interface LibraryStatus {
     readonly head: ChangeId
@@ -20,24 +30,38 @@ export interface LibraryStatus {
     readonly pending: boolean
     /**
      * Live samples whose current content the tool has not put at their path: another file or an edit of an
-     * older version is in the way, the content is missing, or the system does not allow it. Also files of
+     * older version is in the way, its file cannot be read, the content is missing, or the system does not allow it. Also files of
      * deleted samples that could not be removed. A file the owner removed is in `scan` instead.
      */
     readonly waiting: readonly LibraryPath[]
+    /** Those of `waiting` whose path is too long for this disk, with the folder that they are in. Another may take it. */
+    readonly tooLong: readonly LibraryPath[]
+    /** Those of the unknown files in `scan` that are where a sample belongs. */
+    readonly inTheWay: readonly FileInTheWay[]
     /** Files of deleted samples that stay because the store has lost their content: they may be the only copies. */
     readonly lastCopies: readonly LibraryPath[]
+    /** What machines changed without knowing of one another, by path, as the journal has it. */
+    readonly conflicts: readonly Conflict[]
     readonly scan: FolderScan
 }
 
 const ATTEMPTS = 4
+const NAMES_AT_ONCE = 8
+
+/** Not so if it was deleted, or was a conflict copy that a merge dropped, which has no record any more. */
+function isLive(records: ReadonlyMap<SampleId, SampleRecord>, id: SampleId): boolean {
+    return records.get(id)?.deleted === false
+}
+
+/** What a comparison of the library with the state of its folder shows. */
+export type Unfollowed = Pick<LibraryStatus, 'waiting' | 'tooLong' | 'lastCopies'>
 
 /**
- * What `waiting` and `lastCopies` say, for `status` and `check`. `changed` are the files that are gone or no
- * longer as the tool wrote them.
+ * What `waiting`, `tooLong` and `lastCopies` say, for `status` and `check`. `changed` are the files that are gone, or not
+ * as the tool wrote them as far as can be told.
  */
-export async function findWaiting(records: ReadonlyMap<SampleId, SampleRecord>, {entries}: FolderState,
-    changed: ReadonlySet<LibraryPath>, isStored: (content: Content) => Promise<boolean>):
-    Promise<Pick<LibraryStatus, 'waiting' | 'lastCopies'>> {
+export async function findWaiting(folder: string, records: ReadonlyMap<SampleId, SampleRecord>, {entries}: FolderState,
+    changed: ReadonlySet<LibraryPath>, isStored: (content: Content) => Promise<boolean>): Promise<Unfollowed> {
     const waiting = new Set<LibraryPath>()
     for (const {id, path, content, deleted} of records.values()) {
         const entry = entries.get(path)
@@ -47,7 +71,7 @@ export async function findWaiting(records: ReadonlyMap<SampleId, SampleRecord>, 
     }
     const lastCopies: LibraryPath[] = []
     for (const [name, {id, hash, size}] of entries) {
-        if (!records.get(id)?.deleted || changed.has(name)) {
+        if (isLive(records, id) || changed.has(name)) {
             continue
         }
         if (await isStored({hash, size})) {
@@ -56,7 +80,19 @@ export async function findWaiting(records: ReadonlyMap<SampleId, SampleRecord>, 
             lastCopies.push(name)
         }
     }
-    return {waiting: [...waiting].sort(), lastCopies: lastCopies.sort()}
+    const sorted = [...waiting].sort()
+    const isHeld = await mapLimited(sorted, NAMES_AT_ONCE, name => canHold(folder, name))
+    return {waiting: sorted, tooLong: sorted.filter((_, index) => !isHeld[index]), lastCopies: lastCopies.sort()}
+}
+
+function findInTheWay(live: readonly SampleRecord[], unknown: readonly LibraryPath[]): readonly FileInTheWay[] {
+    // By the rule that `record` has for them.
+    const occupancy = occupancyOf(live)
+    const pathOf = new Map(live.map(({id, path}) => [id, path]))
+    return unknown.flatMap(file => {
+        const samples = [...new Set(occupancy.others(file))].flatMap(id => pathOf.get(id) ?? []).sort()
+        return samples.length === 0 ? [] : [{path: file, samples}]
+    })
 }
 
 /** Changes whenever the state file is replaced. */
@@ -78,18 +114,22 @@ export async function readStatus({folder, state: file}: Layout, journal: Journal
         const hasChanged = async (): Promise<boolean> => await journal.head() !== head || await markOf(file) !== mark
         try {
             const records = await journal.records(head)
+            const conflicts = describeConflicts({records, conflicts: await journal.conflicts(head)})
             const state = await readState(head, records)
             const found = await scanFolder(folder, state)
             // The file of a deleted sample is not missed.
-            const missing = found.missing.filter(name => !records.get(state.entries.get(name)?.id ?? '')?.deleted)
+            const missing = found.missing.filter(name => {
+                const entry = state.entries.get(name)
+                return entry !== undefined && isLive(records, entry.id)
+            })
             const scan = {...found, missing}
-            const changed = new Set([...found.missing, ...found.edited.map(edit => edit.path)])
-            const waiting = await findWaiting(records, state, changed, store.holds)
+            const changed = new Set([...found.missing, ...[...found.edited, ...found.unjudged].map(file => file.path)])
+            const waiting = await findWaiting(folder, records, state, changed, store.holds)
             if (!await hasChanged()) {
                 const live = [...records.values()].filter(record => !record.deleted)
                 return {
                     head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
-                    pending: state.applied !== head, scan, ...waiting,
+                    pending: state.applied !== head, conflicts, scan, inTheWay: findInTheWay(live, scan.unknown), ...waiting,
                 }
             }
         } catch (e) {

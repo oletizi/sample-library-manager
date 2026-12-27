@@ -96,9 +96,9 @@ One text record per sample, named by a permanent ID, holding its library path, c
 
 - **Deleting marks the record; it does not remove it.** Otherwise a merge can bring it back.
 - **Records are strict.** The format has a version and one exact way to write each record. Malformed records and unknown versions are refused.
-- **Paths are safe.** They are relative, stored in one Unicode form (NFC), and cannot contain `..`, line breaks, or lead outside the folder through a link. A file and a folder cannot share a path.
+- **Paths are safe.** They are relative, stored in one Unicode form (NFC), and cannot contain `..`, line breaks, or lead outside the folder through a link. No name in them is longer than 255 bytes, counted with accents taken apart. A file and a folder cannot share a path.
 
-Each change is one git commit made by the API. Its message states the action (add, edit, move, delete, undo, redo), the machine, and what it was applied to. The commit hash is the change's ID. These details are structured, so undo and `log` never have to parse prose. A folder move is one change, though it rewrites many records.
+Each change is one git commit made by the API. Its message states the action (one of nine: init, add, edit, move, delete, undo, redo, merge, resolve), the machine, and what it was applied to. Each action has exactly its own fields: an undo or redo names the change it acts on, a merge the other machine, a resolve what it settled. The commit hash is the change's ID. These details are structured, so undo and `log` never have to parse prose. A folder move is one change, though it rewrites many records.
 
 History is never rewritten. The repository has no hooks, and nothing works on a checked-out copy of the records.
 
@@ -123,7 +123,7 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 
 `rm`, `mv`, `undo` and `redo` show what they will affect. Anything touching more than 100 samples asks first **(proposed)**.
 
-`undo` works field by field: undoing a rename does not disturb a later edit to the same sample. A field that has changed again since is left alone and reported, and the rest is handled. Paths given to `undo` refer to where samples were in that change. Every undo and redo names the change it acts on. Merges cannot be undone; resolving a conflict is an ordinary change and can be.
+`undo` works field by field: undoing a rename does not disturb a later edit to the same sample. A field that has changed again since is left alone and reported, and the rest is handled. Paths given to `undo` refer to where samples were in that change. Every undo and redo names the change it acts on. Merges cannot be undone. Neither can `resolve`: it accepts the library as it is shown, so it alters no sample and there is nothing to reverse. The other destination or name stays in the history, and can still be chosen with `mv`. In place of undo, `resolve` lists every conflict it will settle, asks first if there is more than one, and the change keeps that list, so `log` and `show` tell later what was settled.
 
 `restore` takes a change, not a time, because offline machines share no single timeline. `log` finds the change by date. If any audio is unavailable, `restore` lists it and reports failure.
 
@@ -136,12 +136,14 @@ The API updates the folder from the journal, and compares the two only to protec
 | A held file is missing | It is put back. It is never treated as a delete |
 | A file was edited, for example by a DAW | Shown as unrecorded. Never overwritten. `record` makes it a change |
 | A new file | Shown as unrecorded until `record` or `add` |
-| A new file at a path the library already uses, held here or not | Refused, and the owner picks another name |
+| A new file at a path the library already uses, held here or not | Refused, and the owner picks another name; then the library's sample is put there |
+| A file or folder that cannot be read | Left as it is and shown by `status`. Its samples wait, and cannot be deleted or replaced. Everything else goes on |
+| A path that is too long for this machine's disk | The sample stays in the library and waits here; `status` says so |
 
 Each machine keeps a local note of what it wrote: the sample, the content hash, and the file's size and date. The hash matters most, because it says **which version an edit started from**:
 
 - If the library still has that version, `record` makes a normal edit.
-- If the sample has changed since, `record` creates a conflict and both versions are kept.
+- If the sample has changed since, both versions are kept: `record` makes the edit a separate sample beside it, named "(edited copy)". This is not a conflict, so `status` does not list it as one.
 - If the note is lost, files are rehashed. Content matching a known version of that sample is trusted; anything else is treated as a possible edit and protected.
 
 Size and date only speed up `status`. Before any file is replaced or removed it is moved aside and rehashed, and if it is not what was expected it is kept and reported. A program holding a file open can still write to it during that step, so the owner should not sync over files an application is saving.
@@ -194,10 +196,12 @@ A machine's folder changes only when the owner runs `sync` or another command th
 | One sample edited on two machines | Both kept: one keeps the name, the other becomes a new sample beside it |
 | Two different samples at the same path | One keeps the name, the other is renamed beside it |
 | Two identical samples added at the same path | Treated as one; the other record points to it |
-| Edited on one machine, deleted on another | The edit is kept |
+| Edited, or settled with `resolve`, on one machine, deleted on another | The sample is kept, with the edit if there was one |
 | Moved to two different places | One place is used |
 
-Git finds which records changed on both sides, and our own rules settle them field by field. After each merge the whole library is checked for clashing paths, which git cannot see.
+Git's history tells which changes each side has made, and our own rules settle them field by field. After each merge the whole library is checked for clashing paths, which git cannot see.
+
+The library shown is worked out only from the writes that no later change has replaced, so machines with the same changes show the same library **(proposed, tried in a simulation of 18,000 random histories with 3 to 5 machines)**. The competing writes are kept in the journal beside the records until an ordinary change settles them. A change settles the conflicts it touches as they were shown, so nothing else moves or vanishes because of it.
 
 These must hold however many machines merge, in whatever order:
 
