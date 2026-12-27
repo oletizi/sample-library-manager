@@ -111,8 +111,9 @@ samples cannot be deleted or get other audio, and nothing is put into such a fol
 
 A file or folder name can have up to 255 plain letters, fewer with accents or in other scripts. A file whose name is
 longer is left alone and listed by `status`. Each system also limits how long a whole path may be, counted from the top of
-the disk. A sample whose path is too long for one machine's disk stays in the library: `status` lists it there, its old file
-stays where it was, and `mv` to a shorter path, `undo` or `rm` settle it. Other machines may have room for that path.
+the disk. A sample whose path is too long for one machine's disk stays in the library: `status` lists it there, and `mv`
+to a shorter path, `undo` or `rm` settle it. Its old file stays where it was, unless another machine edited its audio too: then
+the old file is gone, and its audio is in the store. Other machines may have room for that path.
 
 Names that differ only in letter case or Unicode form count as the same, as they do on a Mac: `straße.wav` and
 `STRASSE.wav` too.

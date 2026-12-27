@@ -26,7 +26,7 @@ export function asUnreadable(error: unknown, name: string, kind: Unreadable['kin
 }
 
 /** Finds what keeps it unknown whether there is a file at a path, or what it holds: that file, or a folder it is in. */
-export function hiddenBy(unreadable: readonly Unreadable[]): (path: LibraryPath) => Unreadable | undefined {
+export function hiddenBy<T extends Pick<Unreadable, 'path'>>(unreadable: readonly T[]): (path: LibraryPath) => T | undefined {
     const byKey = new Map(unreadable.map(each => [pathKey(each.path), each]))
     const top = byKey.get('.')
     return name => {

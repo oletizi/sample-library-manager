@@ -1,8 +1,9 @@
 /** What the command line says of files and paths that the library cannot use as they are, and that its advice works. */
 import fs from "node:fs"
 import path from "node:path"
-import {depsWith, stoppingAt} from "../manager/library-lab"
+import {carryOut, createLibraryLab, depsWith, stoppingAt} from "../manager/library-lab"
 import {isRoot} from "../manager/locks"
+import {createTwin, edit, pull} from "../manager/twin-lab"
 import {CliLab, createCliLab, run} from "./cli-lab"
 
 let lab: CliLab
@@ -32,6 +33,25 @@ describe('a path that is too long for this disk', () => {
         expect(await lab.ok('status')).toContain('Nothing unrecorded.')
     })
 
+    it('is told truly if the audio was edited with the move: the old file is gone, and its audio is stored', async () => {
+        const ours = createLibraryLab()
+        await ours.init({'kick.wav': 'kick', 'pad.wav': 'pad'})
+        const theirs = createTwin(ours)
+        try {
+            await edit(theirs, 'kick.wav', 'kick 2')
+            await carryOut(await theirs.open(), {kind: 'move', from: 'kick.wav', to: long})
+            await pull(ours, theirs)
+            expect(ours.snapshot()).toEqual({'pad.wav': 'pad'})
+            expect([ours.isStored('kick'), ours.isStored('kick 2')]).toEqual([true, true])
+            fs.writeFileSync(lab.config, JSON.stringify({version: 1, folder: ours.folder}))
+            expect(await lab.ok('status')).toContain('unless another machine edited its audio too: then the old file is gone, '
+                + 'and its audio is in the store')
+        } finally {
+            ours.cleanUp()
+            theirs.cleanUp()
+        }
+    })
+
     it('a name that no library can have is refused at once', async () => {
         await lab.init({'kick.wav': 'kick'})
         const refused = await lab.cli('mv', 'kick.wav', `Drums/${'x'.repeat(256)}`)
@@ -47,7 +67,8 @@ describe('a change that was stopped before the folder had followed it', () => {
         const deps = depsWith(stoppingAt(step))
         expect((await run(['mv', 'kick.wav', 'Drums/kick.wav'], lab.env, {deps})).code).toBe(4)
         const lines = (await lab.ok('status')).split('\n')
-        const told = lines.findIndex(line => line.startsWith('A change is not finished in the folder yet, so the lists below'))
+        const told = lines.findIndex(line => line.startsWith('A change is not finished in the folder yet'))
+        expect(lines[told]).toContain('Files that are on their way are in none of the lists below')
         expect(told).toBeGreaterThan(0)
         expect(lines.findIndex(line => line.startsWith('New files'))).toBeGreaterThan(told)
         const command = /type: sample-library (record --dry-run)\b/.exec(lines[told])?.[1] ?? ''
@@ -63,6 +84,33 @@ describe('a change that was stopped before the folder had followed it', () => {
         await lab.ok('record')
         expect((await lab.cli(...command.split(' '))).err).toContain('nothing to record')
     })
+})
+
+// Root can read everything.
+const unlessRoot = isRoot ? it.skip : it
+
+unlessRoot('check says when a sample behind an unreadable file comes back, and it does', async () => {
+    const ours = createLibraryLab()
+    await ours.init({'kick.wav': 'kick', 'pad.wav': 'pad'})
+    const theirs = createTwin(ours)
+    try {
+        await carryOut(await theirs.open(), {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Hats'})
+        ours.write('Hats', 'a file of the owner')
+        const file = path.join(ours.folder, 'Hats')
+        fs.chmodSync(file, 0o000)
+        await pull(ours, theirs)
+        fs.writeFileSync(lab.config, JSON.stringify({version: 1, folder: ours.folder}))
+        const {code, out} = await lab.cli('check')
+        expect(code).toBe(1)
+        expect(out).toMatch(/file or folder that cannot be read.*once that can be read, or is gone.*\(1\):\n {2}Hats\/hat\.wav/)
+        expect(out).not.toContain('The next change tries again')
+        fs.rmSync(file)
+        await carryOut(await ours.open(), {kind: 'move', from: 'pad.wav', to: 'Pads/pad.wav'})
+        expect(ours.read('Hats/hat.wav')).toBe('hat')
+    } finally {
+        ours.cleanUp()
+        theirs.cleanUp()
+    }
 })
 
 it('check does not promise to put back a sample whose stored audio is missing', async () => {

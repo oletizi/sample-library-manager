@@ -140,12 +140,14 @@ const LOST = 'Missing from the folder, and cannot be put back, as their stored a
 const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
     + 'its folder read-only (unlock it), its file cannot be read, or the audio is missing (run: sample-library check). The next change '
     + 'tries again'
+const BEHIND = 'Not up to date in the folder, as there is a file or folder that cannot be read at their path or above it. The '
+    + 'first change once that can be read, or is gone, puts them in place, unless a file of yours is there then (see status)'
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
 const TOO_LONG = 'Their path is too long for this disk, so these samples are in the library, but not in the folder under that '
-    + 'path; a file that a sample already had stays where it was. Give them shorter paths, or move the library folder to a '
-    + 'place with a shorter path'
+    + 'path; a file that a sample already had stays where it was, unless another machine edited its audio too: then the old file '
+    + 'is gone, and its audio is in the store. Give them shorter paths, or move the library folder to a place with a shorter path'
 
 const CLOSED_FILES = 'Cannot be read, so nobody can tell whether they were edited; make them readable or move them out of the '
     + 'library folder. Until then nothing touches them, and their samples cannot be deleted or replaced'
@@ -175,8 +177,8 @@ function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) 
     ]
 }
 
-const PENDING = 'A change is not finished in the folder yet, so the lists below describe a folder in the middle of a change: '
-    + 'they can have files as new, edited or missing that are not. To finish the change without recording anything, type: '
+const PENDING = 'A change is not finished in the folder yet. Files that are on their way are in none of the lists below, and '
+    + 'their samples may be told as not up to date. To finish the change without recording anything, type: '
     + 'sample-library record --dry-run (it may say that there is nothing to record). Then look at the status again. The next '
     + 'add, mv, rm, record, undo, redo or resolve finishes it too'
 
@@ -234,6 +236,8 @@ export function checkLines(report: CheckReport): string[] {
     // The next change does not put one back whose path is too long, or whose audio is not there.
     const gone = absent.filter(name => !isTooLong.has(name))
     const told = new Set([...edited, ...absent, ...tooLong])
+    const isHidden = hiddenBy(unreadable.map(name => ({path: name})))
+    const late = waiting.filter(name => !told.has(name))
     const headline = !ok ? 'Problems were found.'
         : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
     return [
@@ -248,7 +252,8 @@ export function checkLines(report: CheckReport): string[] {
         ...group(LOST, gone.filter(name => isLost.has(name)), true),
         ...group(EDITED, edited, true),
         ...tooLongGroup(tooLong, quoted),
-        ...group(WAITING, waiting.filter(name => !told.has(name)), true),
+        ...group(BEHIND, late.filter(name => isHidden(name)), true),
+        ...group(WAITING, late.filter(name => !isHidden(name)), true),
         ...group(LAST_COPIES, lastCopies, true),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]
