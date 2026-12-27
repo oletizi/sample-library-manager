@@ -28,7 +28,7 @@ test('bad usage exits 2, with one JSON error when asked for JSON', async () => {
 test('--help and --version print and exit 0, without a library', async () => {
     const help = await lab.ok('--help')
     for (const command of ['init', 'add', 'mv', 'rm', 'record', 'status', 'ls', 'find', 'log', 'show', 'undo', 'redo',
-        'restore', 'check']) {
+        'restore', 'check', 'machine']) {
         expect(help).toContain(`sample-library ${command}`)
     }
     expect(await lab.ok('help')).toBe(help)

@@ -19,6 +19,7 @@ async function callAll(library: SampleLibrary, plan: Plan): Promise<string[]> {
         () => library.plan({kind: 'record'}), () => library.apply(plan), () => library.finishPending(),
         () => library.status(), () => library.list(), () => library.find('k'), () => library.log(),
         () => library.show(head), () => library.restore(head, path.join(lab.root, 'out')), () => library.check(),
+        () => library.machine(), () => library.setArchive(true),
         () => lab.open(),
     ]
     const codes: string[] = []
@@ -28,7 +29,7 @@ async function callAll(library: SampleLibrary, plan: Plan): Promise<string[]> {
     return codes
 }
 
-const everyTime = (code: string): string[] => new Array<string>(11).fill(code)
+const everyTime = (code: string): string[] => new Array<string>(13).fill(code)
 
 describe('when the folder or its data cannot be used', () => {
     let library: SampleLibrary
@@ -65,7 +66,7 @@ describe('when the folder or its data cannot be used', () => {
 
 test('a damaged machine file is refused', async () => {
     await lab.init()
-    fs.writeFileSync(path.join(lab.data, 'machine.json'), '{"version":1,"id":"x","name":"n","sharesBlocks":true}')
+    fs.writeFileSync(path.join(lab.data, 'machine.json'), '{"version":2,"id":"x","name":"n","sharesBlocks":true,"archive":false}')
     await expect(lab.open()).rejects.toMatchObject({code: 'BAD_RECORD'})
 })
 

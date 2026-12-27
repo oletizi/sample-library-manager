@@ -290,6 +290,15 @@ async function surroundings(library: SampleLibrary, conflicts: readonly Conflict
     return {samples: await library.list(), folders}
 }
 
+/** Shows who this machine is, after setting its role if one was asked for. */
+async function machine({args}: Context, library: SampleLibrary): Promise<Outcome> {
+    if (args.archive !== undefined) {
+        await library.setArchive(args.archive)
+    }
+    const shown = await library.machine()
+    return done(shown, [`Name: ${shown.name}`, `ID: ${shown.id}`, `Role: ${shown.archive ? 'archive' : 'ordinary'}`])
+}
+
 async function read(context: Context, library: SampleLibrary, name: string): Promise<Outcome> {
     const {args, io} = context
     const [first] = args.positionals
@@ -313,6 +322,8 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
         }
         case 'log':
             return log(context, library)
+        case 'machine':
+            return machine(context, library)
         case 'show': {
             const shown = await library.show(await fullId(library, first))
             return done(shown, showLines(shown.change, shown.deltas))
@@ -360,6 +371,9 @@ async function dispatch(context: Context): Promise<Outcome> {
     }
     if (args.dryRun && (command.name === 'init' || command.name === 'restore')) {
         throw new UsageError(`${command.name} cannot be previewed, so --dry-run is not possible`)
+    }
+    if (args.dryRun && args.archive !== undefined) {
+        throw new UsageError('Setting the role cannot be previewed, so --dry-run is not possible')
     }
     if (command.name === 'init') {
         return init(context)

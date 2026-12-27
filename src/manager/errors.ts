@@ -24,6 +24,11 @@ export type ErrorCode =
     | 'NO_LIBRARY'
     /** The change is in the journal, but the sample folder has yet to follow it. */
     | 'RECORDED_NOT_APPLIED'
+    /** No connection to another machine, or it broke. */
+    | 'UNREACHABLE'
+    /** Another machine answered, but not as our program does, or cannot be asked as it is given. */
+    | 'PEER_FAILED'
+    | 'NO_SPACE'
 
 /** The error the sample library manager raises; callers branch on `code`. */
 export class ManagerError extends Error {

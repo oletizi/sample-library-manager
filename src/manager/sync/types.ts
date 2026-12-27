@@ -1,0 +1,54 @@
+import {ChangeId, ContentHash, LibraryPath} from "@/manager/types"
+
+/** `program` is the shell command that starts sample-library there, such as "/opt/node/bin/node /srv/app/dist/cli/main.js". */
+export interface PeerAddress { readonly address: string; readonly program: string }
+export interface MachineIdentity { readonly id: string; readonly name: string; readonly archive: boolean }
+export interface Hello {
+    readonly protocol: 1
+    readonly format: string                  // of its journal, such as "2"
+    readonly library: ChangeId               // the first change of its history
+    readonly head: ChangeId
+    readonly received: ChangeId | null       // what it has of the machine that asks
+    readonly machine: MachineIdentity
+    readonly journal: string                 // the folder, for git
+    readonly inbox: string                   // the ref to push to, made for the machine that asks
+    readonly freeBytes: number
+    readonly sharesBlocks: boolean
+}
+/** One known machine, as `peers.json` keeps it. */
+export interface Peer extends PeerAddress {
+    readonly machine: MachineIdentity
+    readonly lastSync: string | null         // ISO date of the last sync that reached it
+    readonly delivered: ChangeId | null      // the head of ours that it last accepted
+    readonly applied: boolean                // whether its own head contained that when last asked
+    readonly problem: string | null          // why the last attempt failed
+}
+export interface MachineOutcome {
+    readonly name: string; readonly address: string
+    readonly reached: boolean
+    readonly problem: string | null          // the first thing asked of this machine that was not done, whatever the cause
+    readonly audioFetched: number
+    readonly audioSent: number               // confirmed by it as held
+    readonly audioUnconfirmed: number        // sent or tried, but not confirmed; any makes a problem
+    readonly received: boolean               // its changes are in our library
+    readonly delivered: boolean              // it has accepted ours
+    readonly applied: boolean                // its library contains ours
+}
+export interface SyncReport {
+    readonly head: ChangeId
+    readonly affected: number                // samples shown differently here since
+    readonly machines: readonly MachineOutcome[]
+    readonly missing: readonly LibraryPath[] // no machine that was reached has the audio
+    /** The same for contents that only older versions or deleted samples need. Empty unless every version was asked for. */
+    readonly missingOldVersions: readonly ContentHash[]
+    readonly kept: readonly LibraryPath[]
+}
+/** What `status` adds. */
+export interface Sharing {
+    readonly unsent: number                  // changes that no other machine has accepted
+    /** Samples with any version that no archive has confirmed, by their present or last path. Null if no archive is known. */
+    readonly notArchived: readonly LibraryPath[] | null
+    readonly missing: readonly LibraryPath[]
+    readonly unmerged: readonly string[]     // names of machines whose changes were delivered here, not merged
+    readonly machines: readonly Peer[]
+}

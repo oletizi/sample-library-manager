@@ -16,8 +16,14 @@ export interface Layout {
     /** The note of the files that the change now being made records. */
     readonly recorded: string
     readonly lock: string
-    /** The file that holds this machine's id and name. */
+    /** The file that holds this machine's id, name and role. */
     readonly machine: string
+    /** The other machines that this one knows. */
+    readonly peers: string
+    readonly archived: string
+    readonly incoming: string
+    /** Lasts for a whole sync, unlike `lock`. */
+    readonly syncLock: string
 }
 
 /** Where everything is within a data folder, also one that is still being made. */
@@ -32,6 +38,10 @@ export function dataLayout(data: string): Omit<Layout, 'folder'> {
         recorded: path.join(data, 'recorded-files'),
         lock: path.join(data, 'lock'),
         machine: path.join(data, 'machine.json'),
+        peers: path.join(data, 'peers.json'),
+        archived: path.join(data, 'archived'),
+        incoming: path.join(data, 'incoming'),
+        syncLock: path.join(data, 'sync.lock'),
     }
 }
 

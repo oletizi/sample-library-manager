@@ -69,9 +69,13 @@ room. On other disks every sample takes twice its space, and `init` asks for `--
 | `redo <change> [path]` | Reapply an undone change |
 | `resolve <path>` | Accept what is shown where machines changed the same thing; see [Conflicts](#conflicts) |
 | `restore --at <change> --to <folder>` | Rebuild an earlier state in a new or empty folder |
+| `machine [--archive \| --no-archive]` | Show this machine's name, ID and role, or set the role |
 | `check` | Verify the stored audio and history, and list samples that are missing, edited or waiting in the folder (can take hours) |
 
 A `<change>` is the ID that `log` shows, or at least its first 7 digits.
+
+`machine --archive` marks this machine as the one that is to keep every version of all audio. Nothing uses the mark
+yet, as there is no syncing from the command line.
 
 Options for every command:
 

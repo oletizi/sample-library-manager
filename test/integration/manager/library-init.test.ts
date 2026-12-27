@@ -48,8 +48,8 @@ test('records every file and leaves the folder as it was', async () => {
     expect((await library.log()).map(({kind}) => kind)).toEqual(['init', 'init'])
     expect(lab.traces()).toEqual(['Samples.library-data'])
     const machine: unknown = JSON.parse(fs.readFileSync(path.join(lab.data, 'machine.json'), 'utf8'))
-    expect(machine).toEqual({version: 1, id: expect.stringMatching(/^[0-9a-f-]{36}$/), name: 'studio',
-        sharesBlocks: expect.any(Boolean)})
+    expect(machine).toEqual({version: 2, id: expect.stringMatching(/^[0-9a-f-]{36}$/), name: 'studio',
+        sharesBlocks: expect.any(Boolean), archive: false})
 })
 
 test('an empty folder gives a library with only the first change', async () => {

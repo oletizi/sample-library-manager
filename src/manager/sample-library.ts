@@ -13,7 +13,7 @@ import {findFolder, Layout, requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
 import {LibraryStatus, readStatus} from "@/manager/library-status"
 import {withLock} from "@/manager/lock"
-import {loadMachine, MachineFile} from "@/manager/machine-file"
+import {loadMachine, MachineFile, saveMachine} from "@/manager/machine-file"
 import {settleChange} from "@/manager/merge/settle"
 import {Shown, ShownDelta} from "@/manager/merge/types"
 import {createMerging, MergeResult, receiveFrom} from "@/manager/merging"
@@ -32,6 +32,7 @@ import {findUndo} from "@/manager/redo-target"
 import {
     Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen,
 } from "@/manager/types"
+import {MachineIdentity} from "@/manager/sync/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
 
 export type {LogFilter} from "@/manager/history-log"
@@ -41,8 +42,8 @@ export type {ApplyResult, ApplyStep} from "@/manager/pending-changes"
 /**
  * A sample library on this machine. Every method first checks that the sample folder and its data are there
  * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply`, `mergeFrom` and `finishPending` take the lock and change
- * the library or its folder. `check` writes to the library's staging folder and removes that again, and `restore` writes to
- * the folder it is given.
+ * the library or its folder. `setArchive` takes the sync lock and changes only the machine file. `check` writes to the
+ * library's staging folder and removes that again, and `restore` writes to the folder it is given.
  */
 export interface SampleLibrary {
     readonly folder: string
@@ -91,6 +92,10 @@ export interface SampleLibrary {
     restore(change: ChangeId, to: string): Promise<{written: number}>
     /** Verifies the journal, all stored audio and the folder. Can take hours. */
     check(): Promise<CheckReport>
+    /** Who this machine is, as it is now. */
+    machine(): Promise<MachineIdentity>
+    /** Marks this machine as an archive, or takes the mark away. LOCKED, with nothing changed, while a sync runs. */
+    setArchive(archive: boolean): Promise<void>
 }
 
 export interface LibraryDeps {
@@ -312,6 +317,17 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             await requireLibrary(layout)
             const records = [...(await journal.records(change)).values()].filter(record => !record.deleted)
             return restoreRecords(records, to, {layout, store, cloner, runner, deviceOf})
+        },
+        machine: async () => {
+            await requireLibrary(layout)
+            const {id, name, archive} = await loadMachine(layout.machine)
+            return {id, name, archive}
+        },
+        setArchive: async archive => {
+            await requireLibrary(layout)
+            // So that no sync goes on with the role that it began with while this changes it.
+            await withLock(layout.syncLock, "changing this machine's role", async () =>
+                saveMachine(layout.machine, {...await loadMachine(layout.machine), archive}))
         },
         check: async () => {
             await requireLibrary(layout)

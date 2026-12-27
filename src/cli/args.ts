@@ -27,6 +27,8 @@ const OPTIONS = {
     'machine': {type: 'string', requiresArg: true, describe: 'only changes made on this machine, by its name or ID'},
     'at': {type: 'string', requiresArg: true, describe: 'the change to rebuild the library as of'},
     'to': {type: 'string', requiresArg: true, describe: 'new or empty folder to write to'},
+    'archive': {type: 'boolean', describe: 'mark this machine to keep every version of all audio'},
+    'no-archive': {type: 'boolean', describe: 'take that mark away'},
 } as const satisfies Record<string, Options>
 
 type OptionName = keyof typeof OPTIONS
@@ -61,6 +63,7 @@ export const COMMANDS: readonly Command[] = [
     command('undo <change> [path]', 'Reverse a change, or its part under a path', 1, 2),
     command('redo <change> [path]', 'Reapply an undone change', 1, 2),
     command('resolve <path>', 'Accept what is shown where machines changed the same thing; this cannot be undone', 1, 1),
+    command('machine', "Show this machine's name, ID and role, or set the role", 0, 0, 'archive', 'no-archive'),
     command('restore --at <change> --to <folder>', 'Rebuild an earlier state in another folder', 0, 0, 'at', 'to'),
     command('check', 'Verify the stored audio and history, and compare the folder with them (can take hours)', 0, 0),
 ]
@@ -82,6 +85,8 @@ export interface Arguments {
     readonly machine?: string
     readonly at?: string
     readonly to?: string
+    /** The role to set; absent when none was asked for. */
+    readonly archive?: boolean
 }
 
 /** Whether JSON was asked for, told even from a command line that is otherwise wrong. */
@@ -163,6 +168,9 @@ export function parseArguments(argv: readonly string[]): Arguments {
         }
         throw new UsageError(`--${name} was given more than once`)
     }
+    if (flag('archive') && flag('no-archive')) {
+        throw new UsageError('--archive and --no-archive cannot both be given')
+    }
     const help = flag('help') || first === 'help'
     const version = flag('version')
     const positionals = first === 'help' ? [] : others
@@ -182,6 +190,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
         machine: text('machine'), at: text('at'), to: text('to'),
+        archive: flag('archive') ? true : flag('no-archive') ? false : undefined,
     }
 }
 

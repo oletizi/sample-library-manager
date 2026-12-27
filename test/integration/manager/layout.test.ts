@@ -26,6 +26,10 @@ test('keeps the data beside the folder', () => {
         recorded: `${data}/recorded-files`,
         lock: `${data}/lock`,
         machine: `${data}/machine.json`,
+        peers: `${data}/peers.json`,
+        archived: `${data}/archived`,
+        incoming: `${data}/incoming`,
+        syncLock: `${data}/sync.lock`,
     })
 })
 

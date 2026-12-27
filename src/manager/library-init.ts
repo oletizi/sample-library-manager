@@ -76,7 +76,9 @@ async function build(folder: string, partial: string, files: readonly DiskFile[]
         throw new ManagerError('NO_BLOCK_SHARING', `The disk of ${folder} cannot share space between copies, so the `
             + 'library would take twice the space of its files. This has to be accepted explicitly', [folder])
     }
-    const machine = {version: 1, id: randomUUID(), name: options.machineName, sharesBlocks} as const
+    const machine = {
+        version: 2, id: randomUUID(), name: options.machineName, sharesBlocks, archive: false,
+    } as const
     await saveMachine(at.machine, machine)
     const journal = await createJournal(runner, at.journal, machine, now)
     let head = await journal.head()
