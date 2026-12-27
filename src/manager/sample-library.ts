@@ -68,8 +68,8 @@ export interface SampleLibrary {
     mergeFrom(journal: string, machine: string): Promise<MergeResult>
     /**
      * Merges, by machine ID, what the journal has received from other machines and the library does not contain yet.
-     * Empty if there is nothing; then what is pending stays so. If a later one of several fails, RECORDED_NOT_APPLIED
-     * names the last change that was recorded. No audio is fetched, as with `mergeFrom`.
+     * Empty if there is nothing; then what is pending stays so. If one fails, the message tells if others were merged
+     * before it, and RECORDED_NOT_APPLIED is only about the one that failed. No audio is fetched, as with `mergeFrom`.
      */
     mergeReceived(): Promise<readonly MergeResult[]>
     /**
@@ -303,7 +303,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             onStep('stored')
             return mergeLocked(theirs, sender, onRecorded)
         })),
-        mergeReceived: () => recording(onRecorded => locked('merging', () => mergeReceivedLocked(onRecorded))),
+        mergeReceived: () => locked('merging', mergeReceivedLocked),
         plan: operation => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle())),
         finishPending: () => locked('finishing a change', finish),
         list: async name => {

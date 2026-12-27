@@ -5,7 +5,7 @@ import {Journal} from "@/manager/journal/git-journal"
 import {HistorySource} from "@/manager/journal/history-source"
 import {Layout} from "@/manager/layout"
 import {MergedHistory, mergeHistory} from "@/manager/merge/history-merger"
-import {ApplyResult, ApplyStep, countAltered, NOTHING_LEFT, PendingChanges, union} from "@/manager/pending-changes"
+import {ApplyResult, ApplyStep, countAltered, NOTHING_LEFT, PendingChanges, recording, union} from "@/manager/pending-changes"
 import {CommandRunner} from "@/manager/process"
 import {NOTHING_RECORDED, writeNote} from "@/manager/recorded-files"
 import {ChangeId} from "@/manager/types"
@@ -33,8 +33,11 @@ export interface Merging {
      */
     mergeLocked(theirs: ChangeId, sender: string, onRecorded: (change: ChangeId) => void): Promise<MergeResult>
 
-    /** The same for everything that was received and that our head does not contain, one machine after another by ID. */
-    mergeReceivedLocked(onRecorded: (change: ChangeId) => void): Promise<readonly MergeResult[]>
+    /**
+     * The same for everything that was received and that our head does not contain, one machine after another by ID. It
+     * tells itself what was recorded before a failure.
+     */
+    mergeReceivedLocked(): Promise<readonly MergeResult[]>
 }
 
 /** Has the journal receive another machine's history, or tells whose was refused. `own` is the ID of this machine. */
@@ -53,6 +56,17 @@ export async function receiveFrom(journal: Journal, from: HistorySource, sender:
         const whose = name === undefined ? `the machine ${sender}` : `the machine ${JSON.stringify(name)}`
         throw new ManagerError(e.code, `The changes of ${whose} were refused, and nothing was changed here. ${e.message}`, e.details)
     }
+}
+
+/** The failure of a merge after others that were finished, which would not be told of otherwise. */
+function afterOthers(finished: number, failure: unknown): unknown {
+    if (finished === 0 || !(failure instanceof Error)) {
+        return failure
+    }
+    const message = `${failure.message}. The changes of ${finished === 1 ? 'one other machine' : `${finished} other machines`} `
+        + 'were merged before that, and the sample folder has followed them'
+    return failure instanceof ManagerError ? new ManagerError(failure.code, message, failure.details, failure.change)
+        : new Error(message, {cause: failure})
 }
 
 export function createMerging({layout, machine, journal, pending, runner, onStep}: MergingDeps): Merging {
@@ -85,12 +99,16 @@ export function createMerging({layout, machine, journal, pending, runner, onStep
         }
     }
 
-    async function mergeReceivedLocked(onRecorded: (change: ChangeId) => void): Promise<readonly MergeResult[]> {
+    async function mergeReceivedLocked(): Promise<readonly MergeResult[]> {
         const results: MergeResult[] = []
         for (const [sender, theirs] of await journal.received()) {
             // Asked each time, since what came from one machine can contain what came from the next.
             if (!await journal.contains(await journal.head(), theirs)) {
-                results.push(await mergeLocked(theirs, sender, onRecorded))
+                try {
+                    results.push(await recording(onRecorded => mergeLocked(theirs, sender, onRecorded)))
+                } catch (e) {
+                    throw afterOthers(results.length, e)
+                }
             }
         }
         return results

@@ -1,7 +1,9 @@
 /** Merging what other machines have delivered, when they cannot be reached. */
+import {ManagerError} from "@/manager/errors"
 import {openJournal} from "@/manager/journal/git-journal"
 import {inboxRef} from "@/manager/journal/passing-refs"
 import {carryOut, createLibraryLab, LibraryLab, runner, stoppingAt} from "./library-lab"
+import {CommandRunner} from "@/manager/process"
 import {createFakeSsh} from "./fake-ssh"
 import {createTwin, deliver, expectBoth, journalOf, machineOf, pull} from "./twin-lab"
 
@@ -82,4 +84,25 @@ it('names the change that the folder has not followed, not one before it', async
     expect(await library.mergeReceived()).toEqual([])
     await library.finishPending()
     await expectBoth([ours], {'kick.wav': 'kick', 'one.wav': 'one.wav', 'two.wav': 'two.wav'})
+})
+
+it.each([
+    ['of ours', new ManagerError('COMMAND_FAILED', 'the disk is full', ['full'])],
+    ['of the system', new Error('the disk is full')],
+])('says that the first of two is merged if the second fails before it is recorded, with an error %s', async (_, failure) => {
+    await addTo(others[0], 'one.wav')
+    await addTo(others[1], 'two.wav')
+    const first = await deliverAll(others[0])
+    await deliverAll(others[1])
+    const breaking: CommandRunner = {
+        run: (command, args, options) => args.includes('fast-import')
+            ? Promise.reject(failure) : runner.run(command, args, options),
+    }
+    const work = (await ours.open({runner: breaking})).mergeReceived()
+    await expect(work).rejects.toMatchObject(failure instanceof ManagerError ? {code: 'COMMAND_FAILED', details: ['full']} : {cause: failure})
+    await expect(work).rejects.toThrow(/^the disk is full\. The changes of one other machine were merged before that/)
+    const library = await ours.open()
+    expect(await library.status()).toMatchObject({head: first, pending: false})
+    await expectBoth([ours], {'kick.wav': 'kick', 'one.wav': 'one.wav'})
+    expect(await library.mergeReceived()).toMatchObject([{merged: 'merged'}])
 })
