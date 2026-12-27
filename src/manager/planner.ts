@@ -87,6 +87,11 @@ export function occupancyOf(records: Iterable<Position>): Occupancy {
     return occupancy
 }
 
+/** Whether a sample can be at a path as far as the others in the library go. Where it is now is not in its way. */
+export function canGoTo(path: LibraryPath, id: SampleId, occupancy: Occupancy): boolean {
+    return occupancy.isFree(path, id)
+}
+
 export function pathTaken(taken: readonly LibraryPath[]): ManagerError {
     return new ManagerError('PATH_TAKEN', `Already in use: ${taken.map(p => JSON.stringify(p)).join(', ')}`, taken)
 }
@@ -119,7 +124,7 @@ function requireRoom(input: PlanInput, changed: readonly Position[]): void {
         throw cannotRead([...new Set(hidden)])
     }
     const taken = changed.filter(r => !r.deleted
-        && (!occupancy.isFree(r.path, r.id) || isBlocked(r))).map(r => r.path)
+        && (!canGoTo(r.path, r.id, occupancy) || isBlocked(r))).map(r => r.path)
     if (taken.length > 0) {
         throw pathTaken([...new Set(taken)])
     }

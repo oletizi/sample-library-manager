@@ -2,7 +2,7 @@ import {isDeltaUnder} from "@/manager/deltas"
 import {ManagerError} from "@/manager/errors"
 import {Occupancy} from "@/manager/occupancy"
 import {toLibraryPath} from "@/manager/paths"
-import {assemblePlan, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
+import {assemblePlan, canGoTo, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
 import {Change, ChangeId, LibraryPath, RecordDelta, SampleDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {requireNoEdits, requireReadable, UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -120,7 +120,7 @@ function blocked(records: ReadonlyMap<SampleId, SampleRecord>,
         }
     }
     drain()
-    const together = [...movers].filter(([id, {wanted}]) => !result.isFree(wanted.path, id))
+    const together = [...movers].filter(([id, {wanted}]) => !canGoTo(wanted.path, id, result))
     together.forEach(([id]) => stop(id))
     drain()
     return stopped

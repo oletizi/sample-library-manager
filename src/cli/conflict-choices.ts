@@ -6,7 +6,9 @@
  * folder in it.
  */
 import {FolderScan} from "@/manager/folder-scanner"
+import {Occupancy} from "@/manager/occupancy"
 import {isUnder, pathKey} from "@/manager/paths"
+import {canGoTo, occupancyOf} from "@/manager/planner"
 import {Conflict, LibraryPath, SampleRecord} from "@/manager/types"
 import {UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -36,28 +38,26 @@ type Obstacle =
     | {readonly kind: 'nested' | 'folder' | 'bare-folder' | 'unrecorded'}
     | {readonly kind: 'sample'; readonly holder: LibraryPath}
 
-function findObstacle(from: LibraryPath, to: LibraryPath, {samples, scan, folders}: Surroundings): Obstacle | null {
+function findObstacle(moving: SampleRecord, to: LibraryPath, {samples, scan, folders}: Surroundings,
+    occupancy: Occupancy): Obstacle | null {
+    const {id: self, path: from} = moving
     if (pathKey(from) !== pathKey(to) && (isUnder(from, to) || isUnder(to, from))) {
         return {kind: 'nested'}
     }
-    const moving = samples.find(({path}) => pathKey(path) === pathKey(from))
-    const others = samples.filter(sample => sample !== moving)
-    const holder = others.find(({path}) => isUnder(to, path))
+    const holder = samples.find(({id, path}) => id !== self && isUnder(to, path))
     // An edit of the sample that is there goes wherever that goes.
-    if (new UnrecordedFiles(scan).blocks(to, id => id === moving?.id || id === holder?.id)) {
+    if (new UnrecordedFiles(scan).blocks(to, id => id === self || id === holder?.id)) {
         return {kind: 'unrecorded'}
     }
-    if (holder !== undefined) {
-        return {kind: 'sample', holder: holder.path}
-    }
-    if (others.some(({path}) => isUnder(path, to))) {
-        return {kind: 'folder'}
+    if (!canGoTo(to, self, occupancy)) {
+        return holder === undefined ? {kind: 'folder'} : {kind: 'sample', holder: holder.path}
     }
     return folders.has(to) ? {kind: 'bare-folder'} : null
 }
 
-function choicesToMove(path: LibraryPath, to: LibraryPath, around: Surroundings): readonly Choice[] {
-    const obstacle = findObstacle(path, to, around)
+function choicesToMove(sample: SampleRecord, to: LibraryPath, around: Surroundings, occupancy: Occupancy): readonly Choice[] {
+    const {path} = sample
+    const obstacle = findObstacle(sample, to, around, occupancy)
     const move: Step = {command: 'mv', path, to}
     const elsewhere = (reason: string): Choice =>
         ({label: `it cannot go to ${to}, ${reason}; to move it to another place`, steps: [{command: 'mv', path, to: null}]})
@@ -93,8 +93,13 @@ function allChoices(conflict: Conflict, around: Surroundings): readonly Choice[]
                 {label: `to delete ${copy}`, steps: [{command: 'rm', path: copy}]},
                 {label: `to put ${copy} in place of ${path}`, steps: [{command: 'rm', path}, {command: 'mv', path: copy, to: path}]},
             ])]
-        case 'moved-twice':
-            return [accept('to leave it here'), ...conflict.others.flatMap(other => choicesToMove(path, other, around))]
+        case 'moved-twice': {
+            const occupancy = occupancyOf(around.samples)
+            // There is none if it was moved or deleted since the conflict was found. Then it cannot be moved from here.
+            const sample = around.samples.find(record => pathKey(record.path) === pathKey(path))
+            return [accept('to leave it here'), ...sample === undefined ? []
+                : conflict.others.flatMap(other => choicesToMove(sample, other, around, occupancy))]
+        }
         case 'name-taken':
             return [accept('to keep this name'), {label: 'to give it another', steps: [{command: 'mv', path, to: null}]}]
         case 'same-sample':
