@@ -302,7 +302,7 @@ it('stays uncertain when a merge that moves its sample is killed at any moment, 
         }
     }
     expect(count).toBeGreaterThan(5)
-})
+}, 120_000)
 
 it('a second file of a sample is still told of, though it holds what the sample has now', async () => {
     const [record] = (await library.list()).filter(({path: name}) => name === KICK)

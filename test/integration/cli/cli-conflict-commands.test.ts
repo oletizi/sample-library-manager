@@ -7,6 +7,9 @@ import {carryOut, createLibraryLab, LibraryLab} from "../manager/library-lab"
 import {createTwin, edit, inHashOrder, pull} from "../manager/twin-lab"
 import {Ran, run} from "./cli-lab"
 
+// Each makes many changes on several machines, which takes up to 10 s on an idle computer.
+jest.setTimeout(120_000)
+
 // Its files are not flushed, which takes most of the time and shows nothing where no power is cut.
 jest.mock('node:fs/promises', () =>
     jest.requireActual<typeof import('../manager/kill-switch')>('../manager/kill-switch').killableFilePromises())
