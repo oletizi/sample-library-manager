@@ -84,6 +84,7 @@ export interface Aside {
 const MANIFEST = 'manifest.json'
 const NOTES = 'notes'
 const NEW = 'new'
+const PEEKS = 4
 const OURS = new RegExp(`^(manifest\\.json(\\.new-.*)?|notes|new|${PROBE_PREFIX}.*)$`)
 const INDEX = /^(0|[1-9][0-9]*)$/
 
@@ -282,6 +283,9 @@ async function readManifest(file: string): Promise<Manifest> {
     try {
         value = JSON.parse(await readFile(file, 'utf8'))
     } catch (e) {
+        if (errorCode(e) === 'ENOENT') {
+            throw e
+        }
         throw new ManagerError('BAD_RECORD', `Cannot read ${file}: ${String(e)}`, [file])
     }
     if (!isManifest(value)) {
@@ -320,9 +324,17 @@ export async function openAside(aside: string): Promise<Aside | null> {
     return current
 }
 
-/** The same without changing anything. */
+/** The same without changing anything. Needs no lock: a folder that another process removes meanwhile is passed over. */
 export async function peekAside(aside: string): Promise<Aside | null> {
-    return (await findAside(aside)).current
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return (await findAside(aside)).current
+        } catch (e) {
+            if (errorCode(e) !== 'ENOENT' || attempt === PEEKS) {
+                throw e
+            }
+        }
+    }
 }
 
 /** Whether the caller saved what the projection returned, so that its folder is no longer needed. */

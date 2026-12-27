@@ -221,7 +221,10 @@ export interface ScanOptions {
     readonly hash?: (file: string) => Promise<ContentHash | null>
 }
 
-/** Compares the folder with the state. Only files whose size or time changed are read, unless `rehashAll`. */
+/**
+ * Compares the folder with the state. Only files whose size or time changed are read, unless `rehashAll`. Of the others it
+ * is only found out whether they can be.
+ */
 export async function scanFolder(
     folder: string, state: FolderState, options: ScanOptions = {}): Promise<FolderScan> {
     return scanListing(folder, await listFolder(folder), state, options)
@@ -235,6 +238,7 @@ export async function scanListing(folder: string, listing: FolderListing, state:
     const missing: LibraryPath[] = []
     const unjudged: {path: LibraryPath; base: FolderEntry}[] = []
     const doubtful: {path: LibraryPath; base: FolderEntry; file: DiskFile}[] = []
+    const quiet: {path: LibraryPath; base: FolderEntry; file: DiskFile}[] = []
     for (const [wanted, base] of state.entries) {
         const file = located.get(wanted)
         if (!file) {
@@ -245,10 +249,14 @@ export async function scanListing(folder: string, listing: FolderListing, state:
             }
         } else if (options.rehashAll || !looksUnchanged(file, base)) {
             doubtful.push({path: wanted, base, file})
+        } else {
+            quiet.push({path: wanted, base, file})
         }
     }
     const hashes = await hashDiskFiles(folder, doubtful.map(({file}) => file), options.hash)
-    const unread = doubtful.filter((_, index) => hashes[index] === null)
+    // Those that look unchanged are not read, but only asked about: an edit can keep the size and time.
+    const shut = new Set((await findUnreadable(folder, quiet.map(({file}) => file.name))).map(each => each.path))
+    const unread = [...doubtful.filter((_, index) => hashes[index] === null), ...quiet.filter(({file}) => shut.has(file.path))]
     const known = new Set(located.values())
     const others = listing.files.filter(file => !known.has(file))
     // Asked now, or `record` would find out only when it copies them, and then take in nothing at all.

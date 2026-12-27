@@ -104,6 +104,10 @@ it('does not take our own ID for that of another machine', async () => {
         const error = await refusal(library.mergeFrom(journalOf(from), machineOf(ours)))
         expect(error).toMatchObject({code: 'JOURNAL_REFUSED', details: [machineOf(ours)]})
         expect(error.message).toContain('the ID of this machine itself')
+        expect(error.message).toContain('nothing was changed here')
+        // Nothing is wrong with our changes.
+        expect(error.message).not.toMatch(/changes of the machine|were refused/)
+        expect(error.message).not.toContain('"studio"')
     }
     expect(refs()).toEqual(before)
 })

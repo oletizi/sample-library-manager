@@ -24,8 +24,8 @@ export interface LibraryStatus {
     readonly samples: number
     readonly bytes: number
     /**
-     * Whether the folder has yet to follow the journal. Until it has, `scan` compares with the older state,
-     * and the samples that are changing are `waiting`.
+     * Whether the folder has yet to follow the journal. Until it has, the samples that are changing are `waiting`, and
+     * `scan` compares with what the tool has put there so far. A file that is on its way is not in the folder, nor in `scan`.
      */
     readonly pending: boolean
     /**

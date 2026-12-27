@@ -14,7 +14,9 @@ import {runAndKill} from "./kill-switch"
 import {Contents, createLibraryLab, hashes, isStop, LibraryLab, listed, stoppingAt} from "./library-lab"
 import {createRandom, Random} from "./random"
 import {hashOf} from "./sample-folder"
-import {checkFolder, checkNothingLost, openJournalOf, recordedContents, Station, storedHere, Tally} from "./session-checks"
+import {
+    checkFolder, checkNothingLost, checkTold, openJournalOf, recordedContents, Station, storedHere, Tally,
+} from "./session-checks"
 import {createOwner, FOLDERS, NAMES} from "./session-owner"
 import {checkBases, checkPlan, editsOutOfPlace, forgetState, setApart, writeAsOwner} from "./session-origins"
 import {createTwin, deliver, journalOf, machineOf, stateOf} from "./twin-lab"
@@ -117,6 +119,7 @@ async function session(seed: number, stations: readonly Station[], tally: Tally)
             await checkNothingLost(station, true)
             if (isStopped) {
                 tally.interrupted++
+                await checkTold(station, removedBefore)
                 if (random.chance(0.5)) {
                     await owner()
                 }
@@ -283,6 +286,17 @@ async function session(seed: number, stations: readonly Station[], tally: Tally)
         tally.contested++
     }
 
+    /** The audio that a merge lacked arrives, and is put in place without a change. */
+    async function arrive(to: Station, from: Station): Promise<void> {
+        const {head} = await to.library.status()
+        deliver(from.lab, to.lab)
+        await carryOut(to, library => library.finishPending())
+        expect((await to.library.status()).head).toBe(head)
+        to.lacking = new Set(Object.values(await listed(to.library)).filter(hash => !storedHere(to, hash)))
+        await checkFolder(to)
+        tally.arrived++
+    }
+
     async function merge(to: Station, from: Station, withAudio: boolean): Promise<void> {
         if (withAudio) {
             deliver(from.lab, to.lab)
@@ -296,6 +310,9 @@ async function session(seed: number, stations: readonly Station[], tally: Tally)
             tally.withEdits += scan.edited.length > 0 ? 1 : 0
             tally.withoutAudio += to.lacking.size > 0 ? 1 : 0
             tally.withConflicts += (await (await openJournalOf(to.lab)).conflicts()).size > 0 ? 1 : 0
+            if (to.lacking.size > 0 && random.chance(0.5)) {
+                await arrive(to, from)
+            }
         }
     }
 
@@ -431,11 +448,11 @@ async function session(seed: number, stations: readonly Station[], tally: Tally)
 }
 
 // In the usual three, everything happens that is to be checked.
-const [first, count] = (process.env.SESSION_SEEDS ?? '122:3').split(':').map(Number)
+const [first, count] = (process.env.SESSION_SEEDS ?? '300:3').split(':').map(Number)
 
 test(`three machines that merge at random keep every edit and end alike (${count} seeds from ${first})`, async () => {
     const tally: Tally = {
-        changed: 0, refused: 0, merged: 0, forwarded: 0, interrupted: 0, withoutAudio: 0, withConflicts: 0, withEdits: 0,
+        changed: 0, refused: 0, merged: 0, forwarded: 0, interrupted: 0, withoutAudio: 0, arrived: 0, withConflicts: 0, withEdits: 0,
         stateLost: 0, lostAtRest: 0, secret: 0, swapped: 0, basesChecked: 0, ownFilesChecked: 0,
         wrongButUncertain: 0, editsForgotten: 0, bypassed: 0, overtaken: 0, contested: 0, resolved: 0, threeVersions: 0,
         originsUnknown: 0, basesSkipped: 0, plansSkipped: 0,

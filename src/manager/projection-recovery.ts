@@ -1,10 +1,13 @@
 import {lstat, unlink} from "node:fs/promises"
+import path from "node:path"
 import {ManagerError} from "@/manager/errors"
+import {identity} from "@/manager/files"
 import {FolderEntry} from "@/manager/folder-state"
 import {FolderWriter} from "@/manager/folder-writer"
-import {addedFile, addsIn, Aside, asideFile, filesIn} from "@/manager/projection-manifest"
+import {statsIfAny} from "@/manager/layout"
+import {addedFile, addsIn, Aside, asideFile, filesIn, Placement} from "@/manager/projection-manifest"
 import {ContentHash, LibraryPath, SampleId} from "@/manager/types"
-import {hashIfReadable} from "@/manager/unreadable"
+import {asUnreadable, hashIfReadable} from "@/manager/unreadable"
 
 /** Called after every single file operation of its phase; tests throw from it. */
 export type StepListener = (step: 'staged' | 'moved' | 'removed' | 'placed') => void
@@ -20,26 +23,34 @@ export interface FolderFacts {
     readonly released: readonly LibraryPath[]
 }
 
+/** Where the plan and the notes have a file that was taken out, or never was. Undefined if it has no entry any more. */
+function placementOf({manifest: {files}, phase, verdicts, gone}: Aside, index: number): Placement | undefined {
+    const verdict = verdicts.get(index)
+    if (verdict) {
+        return 'line' in verdict ? verdict : undefined
+    }
+    return gone.has(index) ? undefined : phase === 'placing' ? files[index].to ?? undefined : files[index]
+}
+
 /**
  * What the sample folder holds, according to the plan, the notes, and which files are still in aside.
  * It can be asked only when no file taken out is in aside any more.
  */
 export async function describeFolder(
     aside: Aside, given: ReadonlyMap<LibraryPath, FolderEntry>): Promise<FolderFacts> {
-    const {dir, manifest: {files, adds, others, beside: earlier}, phase, verdicts, gone} = aside
+    const {dir, manifest: {files, adds, others, beside: earlier}, phase, verdicts} = aside
     const entries = new Map(given)
     const beside = [...earlier]
     others.gone.forEach(name => entries.delete(name))
     others.set.forEach(({path: name, ...entry}) => entries.set(name, entry))
     const released: LibraryPath[] = []
     const stayed = new Map<SampleId, LibraryPath>()
-    files.forEach((file, index) => {
+    files.forEach((_, index) => {
         const verdict = verdicts.get(index)
         if (verdict?.goes === 'beside') {
             beside.push(verdict.name.normalize('NFC'))
         }
-        const moved = phase === 'placing' ? file.to?.line : file.line
-        const line = verdict ? 'line' in verdict ? verdict.line : undefined : gone.has(index) ? undefined : moved
+        const line = placementOf(aside, index)?.line
         if (!line) {
             return
         }
@@ -115,6 +126,46 @@ export async function foresee(aside: Aside): Promise<Aside> {
         ...aside, phase: 'returning', gone: new Set(removedFrom(aside, await filesIn(aside.dir))),
         verdicts: new Map([...aside.verdicts].filter(([, verdict]) => verdict.goes !== 'elsewhere')),
     }
+}
+
+/**
+ * The entries of the files that an interrupted projection has left in the sample folder, for reading only: changes
+ * nothing. A file that is still on its way is in none of them, wherever it is going.
+ */
+export async function peekFolder(
+    folder: string, aside: Aside, given: ReadonlyMap<LibraryPath, FolderEntry>): Promise<ReadonlyMap<LibraryPath, FolderEntry>> {
+    const seen = await foresee(aside)
+    const {entries} = await describeFolder(seen, given)
+    /** One that was being placed when the projection stopped can have both names. */
+    async function hasArrived(file: string, name: string): Promise<boolean> {
+        const here = await statsIfAny(lstat, file)
+        if (here === null) {
+            // Another process has gone on with the projection just now.
+            return true
+        }
+        try {
+            const there = await statsIfAny(lstat, path.join(folder, name))
+            return there !== null && identity(there) === identity(here)
+        } catch (e) {
+            if (asUnreadable(e, name, 'file')) {
+                return false
+            }
+            throw e
+        }
+    }
+    for (const index of await filesIn(aside.dir)) {
+        const place = placementOf(seen, index)
+        if (place && entries.get(place.line.path)?.id === place.line.id && !await hasArrived(asideFile(aside.dir, index), place.name)) {
+            entries.delete(place.line.path)
+        }
+    }
+    for (const index of await addsIn(aside.dir)) {
+        const {name, line: {path: at, ...entry}} = aside.manifest.adds[index]
+        if (await hasArrived(addedFile(aside.dir, index), name)) {
+            entries.set(at, entry)
+        }
+    }
+    return entries
 }
 
 /**

@@ -33,13 +33,17 @@ export interface Merging {
     mergeLocked(theirs: ChangeId, sender: string, onRecorded: (change: ChangeId) => void): Promise<MergeResult>
 }
 
-/** Has the journal receive another machine's history, or tells whose was refused. */
-export async function receiveFrom(journal: Journal, from: string, sender: string): Promise<ChangeId> {
+/** Has the journal receive another machine's history, or tells whose was refused. `own` is the ID of this machine. */
+export async function receiveFrom(journal: Journal, from: string, sender: string, own: string): Promise<ChangeId> {
     try {
         return await journal.receive(from, sender)
     } catch (e) {
         if (!(e instanceof ManagerError) || e.code !== 'JOURNAL_REFUSED') {
             throw e
+        }
+        if (sender === own) {
+            // It is the ID that was refused, and not what this machine has recorded.
+            throw new ManagerError(e.code, `Nothing was merged, and nothing was changed here. ${e.message}`, e.details)
         }
         const name = (await journal.changes()).find(change => change.machine === sender)?.machineName
         const whose = name === undefined ? `the machine ${sender}` : `the machine ${JSON.stringify(name)}`

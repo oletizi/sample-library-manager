@@ -5,17 +5,22 @@ import {BlobStore} from "@/manager/blob-store"
 import {withCurrentFiles} from "@/manager/current-files"
 import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
+import {mapLimited} from "@/manager/files"
 import {FolderState, loadState, saveState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {alteredFields} from "@/manager/merge/writes"
 import {CommandRunner} from "@/manager/process"
+import {discardAside, isSaved, openAside, peekAside} from "@/manager/projection-manifest"
+import {peekFolder} from "@/manager/projection-recovery"
 import {Projection, Projector} from "@/manager/projector"
 import {dropNote, NOTHING_RECORDED, readNote, RecordedFiles} from "@/manager/recorded-files"
 import {abandonLostNotes, peekRemains, rebuildState, recoverRemains} from "@/manager/state-rebuild"
-import {Change, ChangeId, LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {Change, ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
 
 type Records = ReadonlyMap<SampleId, SampleRecord>
+
+const FILES_AT_ONCE = 8
 
 export interface ApplyResult {
     /** The head of the journal afterwards. */
@@ -26,8 +31,8 @@ export interface ApplyResult {
     /** Paths in the folder that do not hold what the journal has, to protect files of the owner. */
     readonly kept: readonly LibraryPath[]
     /**
-     * Paths of samples whose audio the store does not have. They are left as they are, and the first change that is
-     * made once the audio is there puts it in place.
+     * Paths of samples whose audio the store does not have. They are left as they are, and `finishPending`, or the first
+     * change that is made once the audio is there, puts it in place.
      */
     readonly missing: readonly LibraryPath[]
 }
@@ -53,6 +58,11 @@ export interface Settled {
 export interface PendingChanges {
     /** Brings the folder up to date with what was recorded before, if it is not. */
     settle(): Promise<Settled>
+    /**
+     * Settles, and then puts audio in place that has come into the store since the folder followed the head. Records
+     * nothing. Null if there was nothing to do.
+     */
+    finish(): Promise<ApplyResult | null>
     /** Notes which files hold what their samples have now, given the state that `settle` returned and its records. */
     noteCurrent(state: FolderState, records: Records): Promise<FolderState>
     /** Brings the folder up to date with the head, which has just moved there from what the state applies. */
@@ -100,6 +110,12 @@ export function countAltered(before: Records, after: Records): number {
         }
     }
     return count
+}
+
+/** The content that the folder has for a sample at its path, if any, going by the entries. For an edit, what it began from. */
+function shownAt({id, path}: SampleRecord, {entries}: FolderState): ContentHash | null {
+    const entry = entries.get(path)
+    return entry?.id === id ? entry.hash : null
 }
 
 /** Null if there is no usable state file, which `isDamaged` tells apart. */
@@ -184,7 +200,9 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         if (applied === head) {
             // Left by a change that was never committed, or that the folder has followed.
             await dropNote(layout.recorded)
-            return {head, state, finished: null}
+            const last = await openAside(layout.aside)
+            // Stopped while it put audio in place that had arrived late. Files of the owner may be on their way.
+            return last && !await isSaved(last, state) ? projectAgain(head, state) : {head, state, finished: null}
         }
         await sweepStaging(runner, layout.staging)
         const records = await journal.records(head)
@@ -192,6 +210,36 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const recorded = applied === null ? NOTHING_RECORDED : await recordedSince(applied, changes)
         const {state: next, kept, missing} = await followHead(head, records, state, recorded)
         return {head, state: next, finished: {change: head, affected, skipped: [], kept, missing}}
+    }
+
+    /** Brings the folder up to date with a head that it has followed already, as far as was not possible then. */
+    async function projectAgain(head: ChangeId, state: FolderState): Promise<Settled> {
+        await sweepStaging(runner, layout.staging)
+        const records = await journal.records(head)
+        const {state: next, kept, missing, written, removed} = await followHead(head, records, state, NOTHING_RECORDED)
+        const last = await openAside(layout.aside)
+        if (last && !await isSaved(last, next)) {
+            // The state came out as it was before, so that nothing else tells that this is done.
+            await discardAside(last.dir)
+        }
+        const affected = [...records.values()].filter(record => {
+            const shown = record.deleted ? null : shownAt(record, next)
+            return shown !== null && shown !== shownAt(record, state)
+        }).length
+        const isDone = affected + written + removed > 0
+        return {head, state: next, finished: isDone ? {change: head, affected, skipped: [], kept, missing} : null}
+    }
+
+    async function finish(): Promise<ApplyResult | null> {
+        const {head, state, finished} = await settle()
+        if (finished) {
+            // It has looked at what the store holds just now.
+            return finished
+        }
+        const behind = [...(await journal.records(head)).values()]
+            .filter(record => !record.deleted && shownAt(record, state) !== record.content.hash)
+        const held = await mapLimited(behind, FILES_AT_ONCE, ({content}) => store.holds(content))
+        return held.includes(true) ? (await projectAgain(head, state)).finished : null
     }
 
     async function noteCurrent(state: FolderState, records: Records): Promise<FolderState> {
@@ -212,7 +260,12 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const history = new Set((await journal.changes()).map(({id}) => id))
         const isLate = isBehind(state, history)
         if (state && !isLate) {
-            return state
+            const last = await peekAside(layout.aside)
+            if (!last || !history.has(last.manifest.head) || await isSaved(last, state)) {
+                return state
+            }
+            // Begun but not saved, so that its notes tell what the folder holds. It has yet to be finished.
+            return {applied: null, basedOn: head, entries: await peekFolder(folder, last, state.entries)}
         }
         // The same hints that settling will have, so that both come to the same.
         const {known, pending} = await peekRemains(layout.aside, head, history)
@@ -220,5 +273,5 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         return rebuildState(folder, journal, records, {known, ...hints})
     }
 
-    return {settle, noteCurrent, followHead, peekState}
+    return {settle, finish, noteCurrent, followHead, peekState}
 }

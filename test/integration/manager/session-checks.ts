@@ -17,6 +17,8 @@ export interface Tally {
     forwarded: number
     interrupted: number
     withoutAudio: number
+    /** How often audio came after its merge and was put in place without a change. */
+    arrived: number
     withConflicts: number
     withEdits: number
     stateLost: number
@@ -77,6 +79,14 @@ export async function checkNothingLost({lab, precious}: Station, isKilled = fals
     const lost = [...precious].filter(content =>
         !held.has(content) && !(recorded.has(hashOf(content)) && lab.isStored(content)))
     expect(lost).toEqual([])
+}
+
+/** In the middle of a change, status takes no file of the tool for one of the owner, and misses none but those it removed. */
+export async function checkTold({lab, library, precious}: Station, removed: ReadonlySet<string>): Promise<void> {
+    const {scan: {edited, unknown, missing}} = await library.status()
+    const files = lab.snapshot()
+    const wrong = [...edited.map(edit => edit.path), ...unknown].filter(name => !precious.has(files[name]))
+    expect({wrong, missed: missing.filter(name => !removed.has(name))}).toEqual({wrong: [], missed: []})
 }
 
 export const storedHere = ({lab}: Station, hash: ContentHash): boolean =>

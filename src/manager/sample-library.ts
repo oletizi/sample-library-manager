@@ -65,7 +65,10 @@ export interface SampleLibrary {
      * RECORDED_NOT_APPLIED, as with `apply`. No audio is fetched: what the store lacks is in `missing`.
      */
     mergeFrom(journal: string, machine: string): Promise<MergeResult>
-    /** Brings the folder up to date with a recorded change that was interrupted; null if there is none. */
+    /**
+     * Brings the folder up to date with a recorded change that was interrupted, and puts audio in place that has come
+     * into the store since its change was recorded. Records nothing itself. Null if there was nothing to do.
+     */
     finishPending(): Promise<ApplyResult | null>
     /** LOCKED if another process keeps changing the library meanwhile. */
     status(): Promise<LibraryStatus>
@@ -125,7 +128,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     const {folder} = layout
     const {runner, onStep} = deps
     const pending = createPendingChanges({layout, machine: machine.id, journal, store, project, runner, onStep})
-    const {settle, noteCurrent, followHead, peekState} = pending
+    const {settle, finish, noteCurrent, followHead, peekState} = pending
     const {mergeLocked} = createMerging({layout, machine: machine.id, journal, pending, runner, onStep})
     const log = createLog(journal)
 
@@ -284,12 +287,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         apply: plan => recording(onRecorded => locked(plan.meta.summary, () => applyLocked(plan, onRecorded))),
         mergeFrom: (from, sender) => recording(onRecorded => locked('merging', async () => {
             // First of all, so that a journal that is refused leaves everything as it was, even what is pending.
-            const theirs = await receiveFrom(journal, from, sender)
+            const theirs = await receiveFrom(journal, from, sender, machine.id)
             onStep('stored')
             return mergeLocked(theirs, sender, onRecorded)
         })),
         plan: operation => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle())),
-        finishPending: () => locked('finishing a change', async () => (await settle()).finished),
+        finishPending: () => locked('finishing a change', finish),
         list: async name => {
             const wanted = name === undefined || name === '' ? '' : toLibraryPath(name)
             return liveSamples(record => isUnder(record.path, wanted))

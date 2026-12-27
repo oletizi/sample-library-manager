@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
+import {runAndKill} from "./kill-switch"
 import {carryOut, Contents, createLibraryLab, LibraryLab, stoppingAt, stopped} from "./library-lab"
 import {hashOf} from "./sample-folder"
 import {createTwin, deliver, edit, expectBoth, mergeOnly, pull, stateOf} from "./twin-lab"
@@ -65,6 +66,94 @@ describe('audio that the store lacks', () => {
         expect(ours.snapshot()).toEqual({'Drums/kick.wav': 'kick 2', 'Drums/kick (edited copy).wav': 'mine',
             'Drums/snare.wav': 'snare', 'Low/sub.wav': 'sub'})
     })
+})
+
+describe('audio that arrives after its merge', () => {
+    /** Kick has a new version, another place and an old file here, snare has a new version, and hat is new. */
+    async function mergeWithoutAudio(): Promise<void> {
+        await edit(theirs, 'Drums/kick.wav', 'kick 2')
+        await carryOut(other, {kind: 'move', from: 'Drums/kick.wav', to: 'Kit/kick.wav'})
+        await edit(theirs, 'Drums/snare.wav', 'snare 2')
+        await carryOut(other, {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Drums'})
+        expect((await mergeOnly(ours, theirs)).missing).toHaveLength(3)
+    }
+    const ARRIVED = {'Kit/kick.wav': 'kick 2', 'Drums/snare.wav': 'snare 2', 'Drums/hat.wav': 'hat', 'Bass/sub.wav': 'sub'}
+
+    it('finishPending places samples whose audio has arrived since the merge, and the head stays', async () => {
+        await mergeWithoutAudio()
+        const {head} = await library.status()
+        const log = await library.log()
+        deliver(theirs, ours)
+        expect(await library.finishPending()).toEqual({change: head, affected: 3, skipped: [], kept: [], missing: []})
+        await expectAlike(ARRIVED)
+        expect((await library.status()).head).toBe(head)
+        expect(await library.log()).toEqual(log)
+        expect(await library.finishPending()).toBeNull()
+    })
+
+    it('finishPending returns null when the audio is still missing', async () => {
+        await mergeWithoutAudio()
+        const before = ours.snapshot()
+        expect(await library.finishPending()).toBeNull()
+        expect(ours.snapshot()).toEqual(before)
+
+        const [folder, hash] = [hashOf('hat').slice(0, 2), hashOf('hat')]
+        fs.mkdirSync(path.join(ours.data, 'store', folder), {recursive: true})
+        fs.copyFileSync(path.join(theirs.data, 'store', folder, hash), path.join(ours.data, 'store', folder, hash))
+        const some = await library.finishPending()
+        expect(some).toMatchObject({affected: 1, kept: []})
+        expect([...some?.missing ?? []].sort()).toEqual(['Drums/snare.wav', 'Kit/kick.wav'])
+        expect(await library.finishPending()).toBeNull()
+        expect(ours.snapshot()).toEqual({...before, 'Drums/hat.wav': 'hat'})
+    })
+
+    it('finishPending places a new version over the old file, and keeps an unrecorded edit of it', async () => {
+        await mergeWithoutAudio()
+        ours.editSecretly('Drums/snare.wav', 'mine!')
+        deliver(theirs, ours)
+        expect(await library.finishPending()).toMatchObject({affected: 2, kept: ['Drums/snare.wav'], missing: []})
+        expect(ours.snapshot()).toEqual({...ARRIVED, 'Drums/snare.wav': 'mine!'})
+        expect((await library.status()).scan)
+            .toMatchObject({unknown: [], missing: [], edited: [{path: 'Drums/snare.wav', base: {hash: hashOf('snare')}}]})
+        // There is nothing that it could do about the edit.
+        expect(await library.finishPending()).toBeNull()
+        await carryOut(library, RECORD)
+        await pull(theirs, ours)
+        await expectAlike({...ARRIVED, 'Drums/snare (edited copy).wav': 'mine!'})
+    })
+
+    it.each([false, true])('is put in place after a kill at any file operation, and an edit stays (state lost: %s)', async isLost => {
+        await mergeWithoutAudio()
+        ours.write('Drums/snare.wav', 'mine')
+        deliver(theirs, ours)
+        const {head} = await library.status()
+        let interrupted = 0
+        for (let left = 1; ; left++) {
+            const twin = createTwin(ours, 'third')
+            try {
+                const again = await twin.open()
+                const isKilled = await runAndKill({left, afterwards: left % 2 === 0, only: []}, () => again.finishPending())
+                const {pending, scan} = await again.status()
+                expect(scan).toMatchObject({unknown: [], missing: [], edited: [{path: 'Drums/snare.wav', base: {hash: hashOf('snare')}}]})
+                interrupted += pending ? 1 : 0
+                if (isLost) {
+                    fs.rmSync(stateOf(twin), {force: true})
+                }
+                // The next command must find nothing on its way, whatever it is.
+                await (left % 3 === 0 ? again.plan({kind: 'delete', path: 'Bass'}) : again.finishPending())
+                await again.finishPending()
+                expect(twin.snapshot()).toEqual({...ARRIVED, 'Drums/snare.wav': 'mine'})
+                expect(await again.status()).toMatchObject({head, pending: false, scan: {unknown: [], missing: [],
+                    edited: [{path: 'Drums/snare.wav', base: {hash: hashOf('snare')}}]}})
+                if (!isKilled) {
+                    expect(interrupted).toBeGreaterThan(5)
+                    return
+                }
+            } finally {
+                twin.cleanUp()
+            }
+        }
+    }, 240000)
 })
 
 describe('an edit that left the size and time as they were', () => {
