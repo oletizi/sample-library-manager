@@ -184,9 +184,9 @@ test('log shows the changes of one machine, and show names it', async () => {
     expect(await lab.ok('log', '--help')).toContain('--machine')
 })
 
-test('what another program said is shown line by line, without what the message has already', async () => {
+test('below an error there is one line for each detail, a name with a line break too, without what the message has already', async () => {
     await lab.init({'a.wav': 'a'})
-    const failing = new ManagerError('UNREACHABLE', 'No connection: refused by it', ['refused by it\r\n', 'one\r\n\r\n  two\u0007\r\nrefused by it\r\n'])
+    const failing = new ManagerError('UNREACHABLE', 'No connection: refused by it', ['refused by it', '', ' odd\nname\u0007 '])
     const deps = depsWith({runner: {run: () => Promise.reject(failing)}})
-    expect((await run(['ls'], lab.env, {deps})).err.split('\n')).toEqual(['No connection: refused by it', 'one', 'two?'])
+    expect((await run(['ls'], lab.env, {deps})).err.split('\n')).toEqual(['No connection: refused by it', ' odd?name? '])
 })

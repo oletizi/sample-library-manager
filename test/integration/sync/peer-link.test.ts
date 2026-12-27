@@ -76,7 +76,7 @@ describe('asking another machine', () => {
 
     it('a host whose key is not known is UNREACHABLE, and the message says to log in once with ssh to compare the key', async () => {
         const error = await refusal(asking({address: NOT_KNOWN}).hello())
-        expect(error).toMatchObject({code: 'UNREACHABLE', details: [expect.stringContaining('Host key verification failed')]})
+        expect(error).toMatchObject({code: 'UNREACHABLE', details: expect.arrayContaining([expect.stringContaining('Host key verification failed')])})
         expectNamed(error, 'Log in once', `ssh ${NOT_KNOWN}`, 'ompare the key')
     })
 
@@ -90,7 +90,7 @@ describe('asking another machine', () => {
     it('a refused connection and an unknown host are UNREACHABLE, with what ssh said', async () => {
         for (const [address, said] of [[NOT_LISTENING, 'Connection refused'], [NO_SUCH_HOST, 'Could not resolve hostname']]) {
             const error = await refusal(asking({address}).hello())
-            expect(error).toMatchObject({code: 'UNREACHABLE', details: [expect.stringContaining(said)]})
+            expect(error).toMatchObject({code: 'UNREACHABLE', details: expect.arrayContaining([expect.stringContaining(said)])})
             expectNamed(error, address, said)
         }
     })
@@ -129,8 +129,8 @@ describe('asking another machine', () => {
     })
 
     it('any other failure of the program there is PEER_FAILED, with the command and what it said', async () => {
-        const error = await refusal(asking({program: lab.script('broken', 'echo "it is broken" >&2', 'exit 7')}).hello())
-        expect(error).toMatchObject({code: 'PEER_FAILED', details: ['it is broken\n']})
+        const error = await refusal(asking({program: lab.script('broken', "printf 'oh no\\r\\n\\n  it is broken \\n' >&2", 'exit 7')}).hello())
+        expect(error).toMatchObject({code: 'PEER_FAILED', details: ['oh no', 'it is broken']})
         expectNamed(error, 'studio', 'broken peer hello', '7', 'it is broken', '--program')
     })
 
@@ -243,13 +243,14 @@ describe('asking another machine', () => {
         ] as const) {
             const error = await refusal(ask())
             expect(error.code).toBe('UNREACHABLE')
-            expectNamed(error, 'studio was connected to', 'no answer', time)
+            expectNamed(error, 'studio did not answer', time)
+            expect(error.message).not.toContain('was connected')
         }
         // Nor one that ssh has started itself to get there.
         const [, port = ''] = /^ *Port (\d{4,})$/m.exec(fs.readFileSync(lab.ssh[2], 'utf8')) ?? []
         const around = [...lab.ssh, '-o', `ProxyCommand=${lab.ssh.join(' ')} -W 127.0.0.1:${port} between`]
         const further = createPeerLink({address: 'studio', program}, laptop.id, {runner, ssh: around, limits})
-        expect(await refusal(further.hello())).toMatchObject({code: 'UNREACHABLE', message: expect.stringContaining('no answer')})
+        expect(await refusal(further.hello())).toMatchObject({code: 'UNREACHABLE', message: expect.stringContaining('did not answer')})
         await expectNoneOf(lab.ssh[2])
     })
 

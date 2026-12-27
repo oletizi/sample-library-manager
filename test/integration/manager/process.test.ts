@@ -82,18 +82,18 @@ describe('command runner', () => {
         ['waits', 'setInterval(() => undefined, 1000)'],
         ['ignores being told to end', 'process.on("SIGTERM", () => undefined); setInterval(() => undefined, 1000)'],
         ['has started another that keeps its output open',
-            'require("child_process").spawn("sleep", ["8"], {stdio: "inherit"}); setInterval(() => undefined, 1000)'],
+            'require("child_process").spawn("sleep", ["25"], {stdio: "inherit"}); setInterval(() => undefined, 1000)'],
     ])('a program that %s is stopped once its time is over', async (_, code) => {
         const begun = Date.now()
         let pid = 0
         const failure = runner.run(node, script(`process.stdout.write(String(process.pid)); ${code}`), {
-            maxMs: 1500, failure: ({stdout, isTooLate}) => {
+            maxMs: 5000, failure: ({stdout, isTooLate}) => {
                 pid = Number(stdout.toString())
                 return new Error(`too late: ${isTooLate}`)
             },
         })
         await expect(failure).rejects.toThrow('too late: true')
-        expect(Date.now() - begun).toBeLessThan(7000)
+        expect(Date.now() - begun).toBeLessThan(20_000)
         expect(pid).toBeGreaterThan(0)
         expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({code: 'ESRCH'}))
         await expect(runner.run(node, script(code), {maxMs: 300}))

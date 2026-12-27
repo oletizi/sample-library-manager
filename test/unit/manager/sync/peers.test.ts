@@ -133,6 +133,13 @@ describe('machine.json', () => {
         await expect(loadMachine(file)).rejects.toMatchObject({code: 'BAD_RECORD'})
     })
 
+    test.each(['', '  ', 'a\nb', 'x'.repeat(256)])('with the name %j is refused, and the message tells the rule for names', async name => {
+        writeValue({...machine, name})
+        await expect(loadMachine(file)).rejects.toMatchObject({
+            code: 'BAD_RECORD', message: expect.stringMatching(/1 to 255 characters.*line breaks/),
+        })
+    })
+
     test('of version 1 is refused, with a message that says so', async () => {
         writeValue({version: 1, id: ID, name: 'Studio', sharesBlocks: true})
         await expect(loadMachine(file)).rejects.toMatchObject({

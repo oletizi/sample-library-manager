@@ -43,6 +43,8 @@ export interface Question {
 }
 
 const linesOf = (text: string): readonly string[] => text.split(/[\r\n]+/).filter(line => line.trim() !== '')
+/** What a program said, as details. Only here is it known to be lines: the details of other errors can be names of files. */
+const saidLines = (said: string): readonly string[] => linesOf(said).map(line => line.trim())
 
 function cut(text: string): string {
     return text.length <= QUOTED_LIMIT ? text : `${text.slice(0, QUOTED_LIMIT)}...`
@@ -64,7 +66,7 @@ function gist(said: string): string | null {
 }
 
 function peerFailed(message: string, details: readonly string[] = []): ManagerError {
-    return new ManagerError('PEER_FAILED', message, details.filter(detail => detail !== ''))
+    return new ManagerError('PEER_FAILED', message, details)
 }
 
 export function badAnswer({address}: PeerAddress, printed: string): ManagerError {
@@ -116,7 +118,7 @@ function toldBy({address}: PeerAddress, value: unknown): ManagerError | null {
 function unreachable({address}: PeerAddress, said: string): ManagerError {
     const login = `ssh ${address}`
     const because = (message: string): ManagerError =>
-        new ManagerError('UNREACHABLE', message, said === '' ? [] : [said])
+        new ManagerError('UNREACHABLE', message, saidLines(said))
     if (said.includes('IDENTIFICATION HAS CHANGED')) {
         return because(`${address} shows a key that is not the one that it had before. Either that machine was set up again, or `
             + 'another one answers in its place. Nothing was sent. Find out which it is before you replace the old key; this '
@@ -159,9 +161,9 @@ function failureOf(peer: PeerAddress, command: string, maxMs: number,
             + `It was asked with: ${command}. ${PROGRAM_ADVICE}`)
     }
     if (isTooLate) {
-        return new ManagerError('UNREACHABLE', `${address} was connected to, but gave no answer within ${inWords(maxMs)}, so it is `
-            + `no longer waited for. It was asked with: ${command}. It may be very busy, or the program there hangs. Try again later, `
-            + 'and if it stays so, see on that machine what this command does', said === '' ? [] : [said])
+        return new ManagerError('UNREACHABLE', `${address} did not answer within ${inWords(maxMs)}, so it is no longer waited `
+            + `for. It was asked with: ${command}. The machine may be very busy, or the connection or the program there hangs. Try `
+            + 'again later, and if it stays so, see on that machine what this command does', saidLines(said))
     }
     // If a signal ended ssh, the connection is gone too.
     if (status === SSH_FAILED || status === null) {
@@ -172,22 +174,22 @@ function failureOf(peer: PeerAddress, command: string, maxMs: number,
         const script = program.split(' ').filter(word => word.endsWith('.js')).pop() ?? '/srv/app/dist/cli/main.js'
         return peerFailed(`Commands that log in on ${address} do not find Node there, so this failed: ${command}. Give the full `
             + `paths of both, such as: --program "/opt/node/bin/node ${script}". In a terminal there, this tells where Node is: `
-            + 'command -v node', [said])
+            + 'command -v node', saidLines(said))
     }
     if (status === NO_PROGRAM) {
         return peerFailed(`This was not found on ${address}: ${command}. Commands that log in find less there than a terminal `
-            + 'does. Install sample-library on that machine if it is not there, and give the full path of it with --program', [said])
+            + 'does. Install sample-library on that machine if it is not there, and give the full path of it with --program', saidLines(said))
     }
     const told = toldBy(peer, valueIn(peer, printed))
     if (told) {
         return told
     }
     if (status === 0) {
-        return questionCutOff(peer, [said])
+        return questionCutOff(peer, saidLines(said))
     }
     const reason = gist(said) ?? gist(printed)
     return peerFailed(`This failed on ${address} (exit code ${status}): ${command}${reason === null ? '' : `. It said: ${reason}`}. `
-        + PROGRAM_ADVICE, [said])
+        + PROGRAM_ADVICE, saidLines(said))
 }
 
 /**
