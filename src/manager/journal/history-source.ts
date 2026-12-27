@@ -1,7 +1,7 @@
 /** Getting the history of another machine's journal to a ref of ours, and ours to a ref of its inbox. */
 import {access, readdir} from "node:fs/promises"
 import path from "node:path"
-import {requireAddress} from "@/manager/addresses"
+import {requireAddress, shellWord} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {Git} from "@/manager/journal/git"
@@ -57,6 +57,20 @@ export async function readingHistory<T>({where, detail}: Origin, work: () => Pro
     }
 }
 
+/** Refuses a journal that git would not hand on as it is: another one within it, or a history that is not whole. */
+export async function requireWhole(folder: string): Promise<void> {
+    // With .git in it, git would read that instead.
+    if ((await readdir(folder)).includes('.git')) {
+        throw badHistory(`${folder} is not a journal alone: it has a .git of its own`, folder)
+    }
+    if (await hasText(path.join(folder, 'shallow'))) {
+        throw badHistory(`The journal at ${folder} is not whole: its history was cut off (git calls it shallow)`, folder)
+    }
+    if (await hasText(path.join(folder, 'info', 'grafts'))) {
+        throw badHistory(`The journal at ${folder} does not show its real history: it has grafts, in info/grafts`, folder)
+    }
+}
+
 /** Refuses a folder without a journal, and gives its absolute path, which git cannot take for an option or a URL. */
 async function journalFolder(from: string): Promise<string> {
     const folder = path.resolve(from)
@@ -68,16 +82,7 @@ async function journalFolder(from: string): Promise<string> {
         }
         throw e
     }
-    // With .git in it, git would read that instead.
-    if ((await readdir(folder)).includes('.git')) {
-        throw badHistory(`${folder} is not a journal alone: it has a .git of its own`, folder)
-    }
-    if (await hasText(path.join(folder, 'shallow'))) {
-        throw badHistory(`The journal at ${folder} is not whole: its history was cut off (git calls it shallow)`, folder)
-    }
-    if (await hasText(path.join(folder, 'info', 'grafts'))) {
-        throw badHistory(`The journal at ${folder} does not show its real history: it has grafts, in info/grafts`, folder)
-    }
+    await requireWhole(folder)
     return folder
 }
 
@@ -96,7 +101,7 @@ function sshEnvironment({ssh}: SshJournal): Record<string, string> {
     return {
         GIT_ALLOW_PROTOCOL: 'ssh',
         GIT_NO_LAZY_FETCH: '1',
-        GIT_SSH_COMMAND: ssh.map(word => `'${word.replace(/'/g, `'\\''`)}'`).join(' '),
+        GIT_SSH_COMMAND: ssh.map(shellWord).join(' '),
         // Or git would first connect only to find out which program that is.
         GIT_SSH_VARIANT: 'ssh',
     }

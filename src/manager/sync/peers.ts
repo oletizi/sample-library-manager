@@ -19,7 +19,7 @@ function isMoment(text: string): boolean {
     return !Number.isNaN(Date.parse(text)) && new Date(text).toISOString() === text
 }
 
-function isIdentity(value: unknown): value is MachineIdentity {
+export function isIdentity(value: unknown): value is MachineIdentity {
     return typeof value === 'object' && value !== null
         && Object.keys(value).length === 3
         && 'id' in value && typeof value.id === 'string' && UUID.test(value.id)

@@ -70,6 +70,7 @@ async function measure(root: string, {count, seed}: Options): Promise<void> {
     const inBigFolder = [...expected.keys()].filter(name => name.startsWith(`${BIG_FOLDER}/`))
     const deps: LibraryDeps = {
         runner: createCommandRunner(), now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep: () => undefined,
+        ssh: ['ssh'],
     }
 
     const duplicates = expected.size - new Set(expected.values()).size

@@ -187,7 +187,7 @@ export function createSourceCloner({within, across, deviceOf}: {
 /** How much room is left on the disk holding a folder. */
 export type FreeBytes = (dir: string) => Promise<number>
 
-const freeBytesOf: FreeBytes = async dir => {
+export const freeBytesOf: FreeBytes = async dir => {
     const {bavail, bsize} = await statfs(dir)
     return bavail * bsize
 }

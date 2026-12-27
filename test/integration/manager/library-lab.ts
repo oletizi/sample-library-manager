@@ -37,7 +37,7 @@ export interface LibraryLab {
 export const runner: CommandRunner = createCommandRunner()
 
 export function depsWith(changed: Partial<LibraryDeps> = {}): LibraryDeps {
-    return {runner, now: () => new Date(), settleMs: 5000, onStep: () => undefined, ...changed}
+    return {runner, now: () => new Date(), settleMs: 5000, onStep: () => undefined, ssh: ['ssh'], ...changed}
 }
 
 /** Free space as on a disk where every copy takes its own, whatever else happens on the real one. */
@@ -104,9 +104,9 @@ export function filesIn(dir: string): Contents {
     return Object.fromEntries(names.map(name => [name.normalize('NFC'), fs.readFileSync(path.join(dir, name), 'utf8')]))
 }
 
-export function createLibraryLab(): LibraryLab {
+export function createLibraryLab(name = 'Samples'): LibraryLab {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'library-')))
-    const folder = path.join(root, 'Samples')
+    const folder = path.join(root, name)
     const data = `${folder}.library-data`
     fs.mkdirSync(folder)
     let seconds = Date.parse('2026-01-01T00:00:00Z') / 1000
@@ -146,7 +146,7 @@ export function createLibraryLab(): LibraryLab {
             const file = path.join(data, 'store', hash.slice(0, 2), hash)
             return fs.existsSync(file) && fs.readFileSync(file, 'utf8') === content
         },
-        traces: () => fs.readdirSync(root).filter(name => name.startsWith('Samples.')).sort(),
+        traces: () => fs.readdirSync(root).filter(found => found.startsWith(`${name}.`)).sort(),
         init: (files = {}, deps = {}) => {
             Object.entries(files).forEach(([name, content]) => write(name, content))
             return initLibrary(folder, {machineName: 'studio', acceptDoubleSpace: true}, depsWith(deps))

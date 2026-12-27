@@ -27,7 +27,7 @@ export async function measureLibrary(root: string, {count, seed}: Options, runne
     /** Says when each step of a change is done, so that the progress shows where its time goes. */
     let begun = process.hrtime.bigint()
     const onStep = (name: string): void => say(`  ${name} after ${secondsSince(begun)} s`)
-    const deps: LibraryDeps = {runner, now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep}
+    const deps: LibraryDeps = {runner, now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep, ssh: ['ssh']}
     await mkdir(folder)
     await writeInvented(folder, seed, expected, () => undefined)
     await step('library: init', () => initLibrary(folder, {machineName: 'scale', acceptDoubleSpace: true}, deps),

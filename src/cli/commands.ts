@@ -11,14 +11,15 @@ import {conflictLines} from "@/cli/conflict-lines"
 import {
     changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
+import {errorParts} from "@/cli/error-report"
 import {plain} from "@/cli/plain"
+import {configPath, defaultDeps} from "@/cli/setup"
 import {uncertainWarning} from "@/cli/uncertain-lines"
-import {ErrorCode, ManagerError} from "@/manager/errors"
-import {configFile, findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
+import {ManagerError} from "@/manager/errors"
+import {findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
-import {createCommandRunner} from "@/manager/process"
-import {DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
+import {initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
 import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
 
 export interface CliIo {
@@ -51,14 +52,6 @@ function done(value: unknown, lines: readonly string[], code = 0): Outcome {
 }
 
 const SLOW = 'Reading the whole library; this can take a long time for a large one.'
-
-function defaultDeps(): LibraryDeps {
-    return {runner: createCommandRunner(), now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep: () => undefined}
-}
-
-function configPath({env, cwd}: CliIo): string {
-    return path.resolve(cwd, configFile(env))
-}
 
 async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
     const file = configPath(io)
@@ -384,17 +377,14 @@ async function dispatch(context: Context): Promise<Outcome> {
 }
 
 /** The errors that do not exit with 1. */
-const EXITS: Partial<Record<ErrorCode, number>> = {NEEDS_CONFIRMATION: 3, RECORDED_NOT_APPLIED: 4}
+const EXITS: ReadonlyMap<string, number> = new Map([['BAD_USAGE', 2], ['NEEDS_CONFIRMATION', 3], ['RECORDED_NOT_APPLIED', 4]])
 
 /** Prints an error and returns the exit code it stands for. */
 function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number {
-    const message = error instanceof Error ? error.message : String(error)
-    const [code, details, exit] = error instanceof UsageError ? ['BAD_USAGE', [], 2] as const
-        : error instanceof ManagerError ? [error.code, error.details, EXITS[error.code] ?? 1] as const
-            : ['UNEXPECTED', [], 1] as const
+    const parts = errorParts(error)
+    const {code, message, details} = parts
     if (json) {
-        // Absent unless the error names a change.
-        io.out(toJson({error: {code, message, details, change: error instanceof ManagerError ? error.change : undefined}}))
+        io.out(toJson({error: parts}))
     } else {
         io.err(plain(message))
         // What would be affected has been shown already.
@@ -409,7 +399,7 @@ function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number 
     if (code === 'UNEXPECTED' && io.env.DEBUG && error instanceof Error) {
         (error.stack ?? '').split('\n').forEach(line => io.err(plain(line)))
     }
-    return exit
+    return EXITS.get(code) ?? 1
 }
 
 /** Runs one command line and returns the exit code. Touches no part of the process but what `io` gives. */

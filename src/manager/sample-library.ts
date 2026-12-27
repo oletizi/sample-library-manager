@@ -1,19 +1,18 @@
 import {randomUUID} from "node:crypto"
 import path from "node:path"
 import {isDeepStrictEqual} from "node:util"
-import {BlobStore, createBlobStore} from "@/manager/blob-store"
 import {CheckReport, checkLibrary} from "@/manager/check"
 import {resolveUnder} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
-import {createCloner, createSourceCloner, FileCloner, FreeBytes, sweepStaging} from "@/manager/file-cloner"
+import {FreeBytes, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
-import {Journal, openJournal} from "@/manager/journal/git-journal"
-import {findFolder, Layout, requireLibrary} from "@/manager/layout"
+import {requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
+import {LibraryParts, openParts} from "@/manager/library-parts"
 import {LibraryStatus, readStatus} from "@/manager/library-status"
 import {withLock} from "@/manager/lock"
-import {loadMachine, MachineFile, saveMachine} from "@/manager/machine-file"
+import {loadMachine, saveMachine} from "@/manager/machine-file"
 import {settleChange} from "@/manager/merge/settle"
 import {Shown, ShownDelta} from "@/manager/merge/types"
 import {createMerging, MergeResult, receiveFrom} from "@/manager/merging"
@@ -113,6 +112,8 @@ export interface LibraryDeps {
     readonly onStep: (step: ApplyStep) => void
     /** How block sharing is measured; the disk's free space unless a test says otherwise. */
     readonly freeBytes?: FreeBytes
+    /** The command that connects to other machines, one word each: `['ssh']` unless a test says otherwise. */
+    readonly ssh: readonly string[]
 }
 
 export const DEFAULT_SETTLE_MS = 5000
@@ -121,13 +122,7 @@ const FILES_AT_ONCE = 8
 /** For plans that take no files in. */
 const NO_SOURCES: ReadonlyMap<string, Seen> = new Map()
 
-interface Parts {
-    readonly layout: Layout
-    readonly machine: MachineFile
-    readonly journal: Journal
-    readonly store: BlobStore
-    /** Copies within the library's disk. */
-    readonly cloner: FileCloner
+interface Parts extends LibraryParts {
     readonly project: Projector['project']
 }
 
@@ -346,14 +341,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
 
 /** Opens the library of a sample folder. Changes nothing, even if a change is pending. */
 export async function openLibrary(folder: string, deps: LibraryDeps): Promise<SampleLibrary> {
-    const layout = await findFolder(folder)
-    await requireLibrary(layout)
-    const machine = await loadMachine(layout.machine)
-    const journal = await openJournal(deps.runner, layout.journal, machine, deps.now)
-    const cloner = createCloner(deps.runner, machine.sharesBlocks)
+    const {layout, machine, journal, store, cloner} = await openParts(folder, deps.runner, deps.now)
     const {aside, staging} = layout
-    const sources = createSourceCloner({within: cloner, across: createCloner(deps.runner, false), deviceOf})
-    const store = createBlobStore({dir: layout.store, staging, cloner: sources})
     const {project} = createProjector({folder: layout.folder, aside, staging, store, cloner})
     return createLibrary({layout, machine, journal, store, cloner, project}, deps)
 }

@@ -28,7 +28,7 @@ export const machineOf = (lab: LibraryLab): string => readMachine(lab).id
  * from here on, which takes most of the time and shows nothing where no power is cut.
  */
 export function createTwin(lab: LibraryLab, name = 'laptop'): LibraryLab {
-    const twin = createLibraryLab()
+    const twin = createLibraryLab(path.basename(lab.folder))
     execFileSync('git', [`--git-dir=${journalOf(lab)}`, 'config', 'core.fsync', 'none'])
     for (const [from, to] of [[lab.folder, twin.folder], [lab.data, twin.data]]) {
         fs.cpSync(from, to, {recursive: true, preserveTimestamps: true})

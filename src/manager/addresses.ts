@@ -9,6 +9,11 @@ const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(@[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/
 /** The other machine's shell runs this, so it holds no quote, expansion or second command. */
 const PROGRAM = /^[A-Za-z0-9_~./][A-Za-z0-9_ ~./@%+=:,-]*$/
 
+/** A word as a shell takes it, whatever is in it. */
+export function shellWord(word: string): string {
+    return `'${word.replace(/'/g, `'\\''`)}'`
+}
+
 export function requireAddress(address: string): void {
     if (!ADDRESS.test(address)) {
         throw new ManagerError('PEER_FAILED', `Not an address that can be used: ${JSON.stringify(address)}. Use a host `

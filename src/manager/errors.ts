@@ -1,34 +1,43 @@
 import {ChangeId} from "@/manager/types"
 
-export type ErrorCode =
-    | 'BAD_PATH'
-    | 'PATH_TAKEN'
-    | 'BAD_RECORD'
+const ERROR_CODES = [
+    'BAD_PATH',
+    'PATH_TAKEN',
+    'BAD_RECORD',
     /** The journal of another machine cannot be taken in, and nothing was changed here. */
-    | 'JOURNAL_REFUSED'
-    | 'COMMAND_FAILED'
-    | 'TOOL_MISSING'
-    | 'STALE_PLAN'
-    | 'LOCKED'
-    | 'FOLDER_UNAVAILABLE'
-    | 'NO_BLOCK_SHARING'
-    | 'UNRECORDED_EDITS'
-    | 'UNSUPPORTED_FILE'
+    'JOURNAL_REFUSED',
+    'COMMAND_FAILED',
+    'TOOL_MISSING',
+    'STALE_PLAN',
+    'LOCKED',
+    'FOLDER_UNAVAILABLE',
+    'NO_BLOCK_SHARING',
+    'UNRECORDED_EDITS',
+    'UNSUPPORTED_FILE',
     /** What is asked for needs the content of a file that cannot be read, or a folder of which nobody can tell what is in it. */
-    | 'UNREADABLE_FILE'
-    | 'NOT_FOUND'
-    | 'NOTHING_TO_DO'
-    | 'MISSING_CONTENT'
-    | 'ALREADY_EXISTS'
-    | 'NEEDS_CONFIRMATION'
-    | 'NO_LIBRARY'
+    'UNREADABLE_FILE',
+    'NOT_FOUND',
+    'NOTHING_TO_DO',
+    'MISSING_CONTENT',
+    'ALREADY_EXISTS',
+    'NEEDS_CONFIRMATION',
+    'NO_LIBRARY',
     /** The change is in the journal, but the sample folder has yet to follow it. */
-    | 'RECORDED_NOT_APPLIED'
+    'RECORDED_NOT_APPLIED',
     /** No connection to another machine, or it broke. */
-    | 'UNREACHABLE'
+    'UNREACHABLE',
     /** Another machine answered, but not as our program does, or cannot be asked as it is given. */
-    | 'PEER_FAILED'
-    | 'NO_SPACE'
+    'PEER_FAILED',
+    'NO_SPACE',
+] as const
+
+export type ErrorCode = typeof ERROR_CODES[number]
+
+const KNOWN: ReadonlySet<unknown> = new Set(ERROR_CODES)
+
+export function isErrorCode(value: unknown): value is ErrorCode {
+    return KNOWN.has(value)
+}
 
 /** The error the sample library manager raises; callers branch on `code`. */
 export class ManagerError extends Error {
