@@ -1,68 +1,33 @@
-import {randomUUID} from "node:crypto"
-import {access, readdir} from "node:fs/promises"
-import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode} from "@/manager/files"
-import {historyOf} from "@/manager/journal/altered-files"
-import {isMachineId} from "@/manager/journal/change-meta"
-import {formatProblem, readFormat} from "@/manager/journal/format"
+import {historyOf, Parents} from "@/manager/journal/altered-files"
+import {dateOf, isMachineId, parseMeta} from "@/manager/journal/change-meta"
+import {FORMAT, formatProblem, readFormat} from "@/manager/journal/format"
 import {Git, NO_COMMIT} from "@/manager/journal/git"
-import {BRANCH, CHECKED, hasText, RECEIVED} from "@/manager/journal/journal-reader"
+import {badHistory, fetchHistory, HistorySource, Origin, readingHistory, refused} from "@/manager/journal/history-source"
+import {BRANCH, CHECKED, RECEIVED} from "@/manager/journal/journal-reader"
+import {dropRef, isInboxRef, sweepRefs, temporaryRef} from "@/manager/journal/passing-refs"
 import {checkReceived} from "@/manager/journal/received-check"
 import {ChangeId} from "@/manager/types"
 
-/** What git says of a history that is damaged, malformed or not there, as opposed to trouble in fetching it. */
-const UNREADABLE = /^error: object [0-9a-f]+: |fsck error|corrupt|did not send all necessary objects|bad (?:tree )?object|unable to read|couldn't find remote ref/m
-
-/** Git may use nothing but local files, whatever the settings of either journal say. */
-const LOCAL_ONLY = ['-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always']
-/** The same for the git that reads the other journal, which does not get our settings. */
-const LOCAL_ONLY_ENV = {GIT_ALLOW_PROTOCOL: 'file', GIT_NO_LAZY_FETCH: '1'}
-
-/** `advice` is what the owner can do about it. */
-function refused(reason: string, advice: string, ...details: readonly string[]): ManagerError {
-    return new ManagerError('JOURNAL_REFUSED', `${reason}. ${advice}`, details)
-}
-
-function bad(reason: string, ...details: readonly string[]): ManagerError {
-    return refused(reason, 'Run sample-library check on that machine to see what is wrong with its history', ...details)
-}
-
 const ID_ADVICE = 'Every machine has an ID of its own, which is in machine.json in its library data'
 
-/** Refuses a folder without a journal, and gives its absolute path, which git cannot take for an option or a URL. */
-async function journalFolder(from: string): Promise<string> {
-    const folder = path.resolve(from)
-    try {
-        await access(path.join(folder, 'HEAD'))
-    } catch (e) {
-        if (['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'ERR_INVALID_ARG_VALUE'].includes(errorCode(e) ?? '')) {
-            throw new ManagerError('NO_LIBRARY', `There is no journal at ${JSON.stringify(folder)}`, [folder])
-        }
-        throw e
-    }
-    // With .git in it, git would read that instead.
-    if ((await readdir(folder)).includes('.git')) {
-        throw bad(`${folder} is not a journal alone: it has a .git of its own`, folder)
-    }
-    if (await hasText(path.join(folder, 'shallow'))) {
-        throw bad(`The journal at ${folder} is not whole: its history was cut off (git calls it shallow)`, folder)
-    }
-    if (await hasText(path.join(folder, 'info', 'grafts'))) {
-        throw bad(`The journal at ${folder} does not show its real history: it has grafts, in info/grafts`, folder)
-    }
-    return folder
+/** The machine that a history is of, and the one that receives it. */
+export interface Parties {
+    readonly machine: string
+    /** The ID of this machine. */
+    readonly own: string
 }
 
-async function fetchTo(git: Git, folder: string, ref: string): Promise<void> {
-    try {
-        await git.run([...LOCAL_ONLY, '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--no-auto-gc',
-            '--no-write-fetch-head', '--no-recurse-submodules', '--', folder, `+${BRANCH}:${ref}`], undefined, LOCAL_ONLY_ENV)
-    } catch (e) {
-        if (e instanceof ManagerError && e.code === 'COMMAND_FAILED' && UNREADABLE.test(e.details[0] ?? '')) {
-            throw bad(`The history of the journal at ${folder} cannot be read`, folder, ...e.details)
-        }
-        throw e
+function requireMachineId(machine: string): void {
+    if (!isMachineId(machine)) {
+        throw refused(`Not the ID of a machine: ${JSON.stringify(machine)}`, ID_ADVICE, machine)
+    }
+}
+
+/** Later it would be asked whether that machine has lost changes, and the answer would be about another one. */
+function requireOther({machine, own}: Parties): void {
+    if (machine === own) {
+        throw refused('The ID that was given for the other machine is the ID of this machine itself', ID_ADVICE, machine)
     }
 }
 
@@ -70,56 +35,165 @@ async function lines(git: Git, args: readonly string[]): Promise<readonly string
     return (await git.text(args)).split('\n').filter(line => line !== '')
 }
 
-/** Refuses a history of which anything that is new to us cannot be read, or that is not of the same library. */
-async function check(git: Git, folder: string, head: ChangeId, earlier: ChangeId | null): Promise<void> {
-    if ((await git.text(['cat-file', '-t', head])).trim() !== 'commit') {
-        throw bad(`The branch of the journal at ${folder} does not lead to a change`, folder)
-    }
-    const problem = formatProblem(await readFormat(git, head), folder)
-    if (problem !== null) {
-        throw new ManagerError('JOURNAL_REFUSED', problem, ['format'])
-    }
-    if ((await lines(git, ['rev-list', '--max-parents=0', BRANCH, head])).length !== 1) {
-        throw refused(`The journal at ${folder} is not of the same library: its history begins with another change`,
-            'Only machines whose libraries began as copies of one another can be merged', folder)
-    }
-    const history = await historyOf(git, head)
+async function changeAt(git: Git, ref: string): Promise<ChangeId | null> {
+    const [id = null] = await lines(git, ['for-each-ref', '--format=%(objectname)', ref])
+    return id
+}
+
+function requireNotOlder(history: Parents, earlier: ChangeId | null, {where, detail}: Origin): void {
     if (earlier !== null && !history.has(earlier)) {
-        throw refused(`The journal at ${folder} is older than what was received from that machine before, and lacks changes that `
+        throw refused(`The journal ${where} is older than what was received from that machine before, and lacks changes that `
             + 'it had then: perhaps it was restored from a backup',
-            'On that machine, merge the changes of this machine into it first; then its own can be merged here', folder, earlier)
+            'On that machine, merge the changes of this machine into it first; then its own can be merged here', detail, earlier)
     }
-    await checkReceived(git, CHECKED, head, history, 'whole-library')
 }
 
 /**
- * Fetches the head of the journal in a folder to the ref of the machine that it is of. Everything that comes with it
- * is checked while only a temporary ref leads to it, so whatever a ref of a machine leads to can be read. If anything
- * is wrong with it, it is JOURNAL_REFUSED and nothing is altered. `own` is the ID of this machine.
+ * Has git check every object that is new to us, as it does when it fetches with fsckObjects. What was delivered came
+ * without that if the other machine left it out, and a fetch passes over what an earlier, refused one left here.
  */
-export async function receiveHistory(git: Git, from: string, machine: string, own: string): Promise<ChangeId> {
-    if (!isMachineId(machine)) {
-        throw refused(`Not the ID of a machine: ${JSON.stringify(machine)}`, ID_ADVICE, machine)
+async function requireSoundObjects(git: Git, head: ChangeId, origin: Origin): Promise<void> {
+    const known = await lines(git, ['for-each-ref', '--format=^%(objectname)', BRANCH, RECEIVED])
+    await readingHistory(origin, async () => {
+        const pack = await git.run(['pack-objects', '--revs', '--stdout', '-q'], [[head, ...known, ''].join('\n')])
+        // All of it is here already, so this writes nothing.
+        await git.run(['unpack-objects', '--strict', '-q'], [pack])
+    })
+}
+
+/** Refuses what is not a change in our format, and gives the first changes of its history. */
+async function beginningsOf(git: Git, {where, detail}: Origin, head: ChangeId, ...ours: readonly string[]): Promise<readonly ChangeId[]> {
+    if ((await git.text(['cat-file', '-t', head])).trim() !== 'commit') {
+        throw badHistory(`The branch of the journal ${where} does not lead to a change`, detail)
     }
-    // Later it would be asked whether that machine has lost changes, and the answer would be about another one.
-    if (machine === own) {
-        throw refused('The ID that was given for the other machine is the ID of this machine itself', ID_ADVICE, machine)
+    const problem = formatProblem(await readFormat(git, head), where)
+    if (problem !== null) {
+        throw new ManagerError('JOURNAL_REFUSED', problem, ['format'])
     }
-    const folder = await journalFolder(from)
-    const target = `${RECEIVED}/${machine}`
-    const [earlier = null] = await lines(git, ['for-each-ref', '--format=%(objectname)', target])
-    const ref = `refs/tmp/${randomUUID()}`
+    return lines(git, ['rev-list', '--max-parents=0', ...ours, head])
+}
+
+/** Refuses a history of which anything that is new to us cannot be read, or that is not of the same library. */
+async function check(git: Git, origin: Origin, head: ChangeId, earlier: ChangeId | null): Promise<Parents> {
+    if ((await beginningsOf(git, origin, head, BRANCH)).length !== 1) {
+        throw refused(`The journal ${origin.where} is not of the same library: its history begins with another change`,
+            'Only machines whose libraries began as copies of one another can be merged', origin.detail)
+    }
+    const history = await historyOf(git, head)
+    requireNotOlder(history, earlier, origin)
+    await requireSoundObjects(git, head, origin)
+    await checkReceived(git, CHECKED, head, history, 'whole-library')
+    return history
+}
+
+/** What is read here for the first time is theirs, and so is the fault. */
+async function blamingThem<T>(work: () => Promise<T>): Promise<T> {
     try {
-        await fetchTo(git, folder, ref)
-        const head = (await git.text(['rev-parse', '--verify', ref])).trim()
-        await check(git, folder, head, earlier)
-        await git.run(['update-ref', '--stdin'],
-            [`update ${target} ${head} ${earlier ?? NO_COMMIT}\ndelete ${ref} ${head}\n`])
-        return head
+        return await work()
     } catch (e) {
-        // The first failure is the one to report, even if tidying up fails too.
-        await git.run(['update-ref', '-d', ref]).catch(() => undefined)
-        // What is read here for the first time is theirs, and so is the fault.
-        throw e instanceof ManagerError && e.code === 'BAD_RECORD' ? bad(e.message, ...e.details) : e
+        throw e instanceof ManagerError && e.code === 'BAD_RECORD' ? badHistory(e.message, ...e.details) : e
+    }
+}
+
+/**
+ * Checks a history and keeps it at the ref of its machine, which was at `earlier` before the history was got. If
+ * another process has received something newer from that machine meanwhile, that stays.
+ */
+async function checkAndKeep(git: Git, origin: Origin, head: ChangeId, target: string, earlier: ChangeId | null): Promise<void> {
+    const history = await blamingThem(() => check(git, origin, head, earlier))
+    for (let before = earlier; ;) {
+        try {
+            await git.run(['update-ref', '--stdin'], [`update ${target} ${head} ${before ?? NO_COMMIT}\n`])
+            return
+        } catch (e) {
+            const now = await changeAt(git, target)
+            if (now === before) {
+                throw e
+            }
+            if (now !== null && (await historyOf(git, now)).has(head)) {
+                return
+            }
+            requireNotOlder(history, now, origin)
+            before = now
+        }
+    }
+}
+
+/**
+ * Fetches the head of another machine's journal to the ref of that machine. Everything that comes with it is checked
+ * while only a temporary ref leads to it, so whatever a ref of a machine leads to can be read. If anything is wrong
+ * with it, it is JOURNAL_REFUSED and nothing is altered.
+ */
+export async function receiveHistory(git: Git, from: HistorySource, parties: Parties, now: Date): Promise<ChangeId> {
+    requireMachineId(parties.machine)
+    requireOther(parties)
+    await sweepRefs(git, now)
+    const target = `${RECEIVED}/${parties.machine}`
+    const earlier = await changeAt(git, target)
+    const ref = temporaryRef(now)
+    try {
+        const origin = await fetchHistory(git, from, ref)
+        const head = (await git.text(['rev-parse', '--verify', ref])).trim()
+        await checkAndKeep(git, origin, head, target, earlier)
+        return head
+    } finally {
+        await dropRef(git, ref)
+    }
+}
+
+/** The same for what the other machine has delivered to a ref of our inbox, which is removed in any case. */
+export async function acceptHistory(git: Git, ref: string, parties: Parties, now: Date): Promise<ChangeId> {
+    const {machine} = parties
+    requireMachineId(machine)
+    if (!isInboxRef(ref, machine)) {
+        throw refused(`${JSON.stringify(ref)} is not a place where the machine ${machine} delivers its changes`,
+            'Sync with that machine again', ref)
+    }
+    try {
+        requireOther(parties)
+        await sweepRefs(git, now, ref)
+        const target = `${RECEIVED}/${machine}`
+        const earlier = await changeAt(git, target)
+        const head = await changeAt(git, ref)
+        if (head === null) {
+            throw new ManagerError('NOT_FOUND', `The machine ${machine} has delivered nothing at ${ref}`, [ref])
+        }
+        await checkAndKeep(git, {where: `delivered by the machine ${machine}`, detail: machine}, head, target, earlier)
+        return head
+    } finally {
+        await dropRef(git, ref)
+    }
+}
+
+/** Refuses a first change other than the one that every new journal begins with. */
+async function checkFirst(git: Git, first: ChangeId): Promise<void> {
+    const [seconds, ...message] = (await git.text(['show', '-s', '--no-show-signature', '--encoding=UTF-8', '--format=%ct%n%B', first]))
+        .split('\n')
+    dateOf(first, seconds)
+    const {kind} = parseMeta(first, message.join('\n'))
+    const files = await lines(git, ['ls-tree', '--format=%(objectmode) %(path)', first])
+    if (kind !== 'init' || files.join('\n') !== '100644 format' || await readFormat(git, first) !== FORMAT) {
+        throw new ManagerError('BAD_RECORD', `The first change ${first} is not the beginning of a library`, [first])
+    }
+}
+
+/** Fetches the head of another journal to the branch of ours, which has no change yet, after all the same checks. */
+export async function beginFrom(git: Git, from: HistorySource, now: Date): Promise<ChangeId> {
+    const ref = temporaryRef(now)
+    try {
+        const origin = await fetchHistory(git, from, ref)
+        const head = (await git.text(['rev-parse', '--verify', ref])).trim()
+        await blamingThem(async () => {
+            const [first, ...others] = await beginningsOf(git, origin, head)
+            if (others.length > 0) {
+                throw badHistory(`The history of the journal ${origin.where} has more than one beginning`, origin.detail)
+            }
+            await checkFirst(git, first)
+            await checkReceived(git, [first], head, await historyOf(git, head), 'whole-library')
+        })
+        await git.run(['update-ref', '--stdin'], [`update ${BRANCH} ${head} ${NO_COMMIT}\n`])
+        return head
+    } finally {
+        await dropRef(git, ref)
     }
 }

@@ -4,12 +4,14 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {Machine} from "@/manager/import-stream"
+import {inboxRef} from "@/manager/journal/passing-refs"
 import {createJournal, GitJournal, openJournal} from "@/manager/journal/git-journal"
 import {MergedHistory, mergeHistory} from "@/manager/merge/history-merger"
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
 import {ConflictEntry, Shown, ShownDelta} from "@/manager/merge/types"
 import {CommandRunner, createCommandRunner} from "@/manager/process"
 import {ChangeId, ChangeKind, ChangeMeta, SampleId, SampleRecord} from "@/manager/types"
+import {createFakeSsh, FakeSsh} from "./fake-ssh"
 
 export const runner: CommandRunner = createCommandRunner()
 export const NONE: ReadonlyMap<SampleId, ConflictEntry | null> = new Map()
@@ -28,6 +30,10 @@ export interface Station {
     change(...wanted: readonly SampleRecord[]): Promise<ChangeId>
     settle(...ids: readonly SampleId[]): Promise<ChangeId>
     receive(from: Station): Promise<ChangeId>
+    /** The same as over SSH. */
+    receiveOverSsh(from: Station): Promise<ChangeId>
+    /** Pushes our head to a new ref in the inbox of the other, and returns the ref. */
+    deliver(to: Station): Promise<string>
     /** Receives the other's changes and merges them. */
     pull(from: Station): Promise<MergedHistory>
     git(args: readonly string[], input?: string): Promise<string>
@@ -45,6 +51,7 @@ export interface RawOptions {
 
 export interface JournalLab {
     readonly root: string
+    readonly ssh: FakeSsh
     /** A machine of its own whose journal is a copy of another's, or else of the empty one that all begin with. */
     station(name: string, from?: Station): Promise<Station>
     cleanUp(): void
@@ -57,6 +64,7 @@ export async function createJournalLab(): Promise<JournalLab> {
     // These journals need not survive a power cut, and waiting for the disk is most of the time a change takes.
     await runner.run('git', [`--git-dir=${start}`, 'config', 'core.fsync', 'none'])
 
+    const ssh = createFakeSsh(root)
     let count = 0
 
     async function station(name: string, from?: Station): Promise<Station> {
@@ -79,7 +87,14 @@ export async function createJournalLab(): Promise<JournalLab> {
             commit: async delta => journal.commit(await journal.head(), meta('edit'), delta),
             change: async (...wanted) => self.commit(settleChange(await self.shown(), wanted)),
             settle: async (...ids) => self.commit(settleAsShown(await self.shown(), new Set(ids))),
-            receive: from => journal.receive(from.dir, from.machine.id),
+            receive: from => journal.receive({kind: 'folder', folder: from.dir}, from.machine.id),
+            receiveOverSsh: from =>
+                journal.receive({kind: 'ssh', address: 'other', journal: from.dir, ssh: ssh.words}, from.machine.id),
+            async deliver(to) {
+                const ref = inboxRef(machine.id, to.clock.now)
+                await journal.deliver(await journal.head(), {address: 'other', journal: to.dir, ssh: ssh.words}, ref)
+                return ref
+            },
             pull: async from => mergeHistory(journal, await self.receive(from), meta('merge')),
             refs: () => git(['for-each-ref', '--format=%(refname) %(objectname)']),
             async commitRaw(files, {message, mode = '100644', mergedWith} = {}) {
@@ -96,5 +111,5 @@ export async function createJournalLab(): Promise<JournalLab> {
         return self
     }
 
-    return {root, station, cleanUp: () => fs.rmSync(root, {recursive: true, force: true})}
+    return {root, ssh, station, cleanUp: () => fs.rmSync(root, {recursive: true, force: true})}
 }

@@ -82,13 +82,13 @@ export interface PendingDeps {
     readonly onStep: (step: ApplyStep) => void
 }
 
-/** Does work that records a change, and tells a failure after that from one before it. */
+/** Does work that records changes, and tells a failure after that from one before it. The last change is named. */
 export async function recording<T>(work: (onRecorded: (change: ChangeId) => void) => Promise<T>): Promise<T> {
     const recorded: ChangeId[] = []
     try {
         return await work(change => recorded.push(change))
     } catch (e) {
-        const [change] = recorded
+        const change = recorded.pop()
         if (change === undefined) {
             throw e
         }

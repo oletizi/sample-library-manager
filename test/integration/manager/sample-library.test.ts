@@ -19,7 +19,7 @@ async function callAll(library: SampleLibrary, plan: Plan): Promise<string[]> {
         () => library.plan({kind: 'record'}), () => library.apply(plan), () => library.finishPending(),
         () => library.status(), () => library.list(), () => library.find('k'), () => library.log(),
         () => library.show(head), () => library.restore(head, path.join(lab.root, 'out')), () => library.check(),
-        () => library.machine(), () => library.setArchive(true),
+        () => library.machine(), () => library.setArchive(true), () => library.mergeReceived(),
         () => lab.open(),
     ]
     const codes: string[] = []

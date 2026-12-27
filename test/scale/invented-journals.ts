@@ -98,7 +98,7 @@ export async function mergeOneWay(runner: CommandRunner, ours: Station, theirs: 
         await change(station, 'edit', records.slice(0, conflicts)
             .map(record => ({...record, content: contentOf(`${station.name} ${record.id}`)})))
     }
-    const from = await ours.journal.receive(theirs.dir, theirs.id)
+    const from = await ours.journal.receive({kind: 'folder', folder: theirs.dir}, theirs.id)
     const {head} = await mergeHistory(ours.journal, from, meta(ours, 'merge', 'Merge'))
 
     const data = (text: string): string => `data ${Buffer.byteLength(text)}\n${text}\n`

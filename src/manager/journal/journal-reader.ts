@@ -14,7 +14,7 @@ import {Change, ChangeId, ContentHash, RecordDelta, SampleId, SampleRecord} from
 export const BRANCH = 'refs/heads/main'
 /** The heads received from other machines. Whatever they lead to has been checked. */
 export const RECEIVED = 'refs/machines'
-/** Whatever these lead to was made here, or was checked when it came. */
+/** Whatever these lead to was made here, or was checked when it came. What is in the inbox was not. */
 export const CHECKED: readonly string[] = [BRANCH, `--glob=${RECEIVED}/*`]
 /** Run through a shell because fsck writes its warnings to stderr, which is only returned on failure. */
 const FSCK = '!git fsck --full --no-progress --no-dangling 2>&1'
@@ -63,6 +63,20 @@ export class JournalReader {
 
     async head(): Promise<ChangeId> {
         return (await this.git.text(['rev-parse', '--verify', BRANCH])).trim()
+    }
+
+    /** The change that all of the history begins with. */
+    async firstChange(): Promise<ChangeId> {
+        const [first] = (await this.git.text(['rev-list', '--max-parents=0', BRANCH])).split('\n')
+        return first
+    }
+
+    async received(): Promise<ReadonlyMap<string, ChangeId>> {
+        const out = await this.git.text(['for-each-ref', '--format=%(refname) %(objectname)', RECEIVED])
+        return new Map(out.split('\n').filter(line => line !== '').map((line): [string, ChangeId] => {
+            const [ref, id] = line.split(' ')
+            return [ref.slice(RECEIVED.length + 1), id]
+        }))
     }
 
     async records(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>> {

@@ -2,6 +2,7 @@
 import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
 import {Journal} from "@/manager/journal/git-journal"
+import {HistorySource} from "@/manager/journal/history-source"
 import {Layout} from "@/manager/layout"
 import {MergedHistory, mergeHistory} from "@/manager/merge/history-merger"
 import {ApplyResult, ApplyStep, countAltered, NOTHING_LEFT, PendingChanges, union} from "@/manager/pending-changes"
@@ -31,10 +32,13 @@ export interface Merging {
      * to date. Needs the library's lock. Calls `onRecorded` as soon as the head has moved.
      */
     mergeLocked(theirs: ChangeId, sender: string, onRecorded: (change: ChangeId) => void): Promise<MergeResult>
+
+    /** The same for everything that was received and that our head does not contain, one machine after another by ID. */
+    mergeReceivedLocked(onRecorded: (change: ChangeId) => void): Promise<readonly MergeResult[]>
 }
 
 /** Has the journal receive another machine's history, or tells whose was refused. `own` is the ID of this machine. */
-export async function receiveFrom(journal: Journal, from: string, sender: string, own: string): Promise<ChangeId> {
+export async function receiveFrom(journal: Journal, from: HistorySource, sender: string, own: string): Promise<ChangeId> {
     try {
         return await journal.receive(from, sender)
     } catch (e) {
@@ -81,5 +85,16 @@ export function createMerging({layout, machine, journal, pending, runner, onStep
         }
     }
 
-    return {mergeLocked}
+    async function mergeReceivedLocked(onRecorded: (change: ChangeId) => void): Promise<readonly MergeResult[]> {
+        const results: MergeResult[] = []
+        for (const [sender, theirs] of await journal.received()) {
+            // Asked each time, since what came from one machine can contain what came from the next.
+            if (!await journal.contains(await journal.head(), theirs)) {
+                results.push(await mergeLocked(theirs, sender, onRecorded))
+            }
+        }
+        return results
+    }
+
+    return {mergeLocked, mergeReceivedLocked}
 }

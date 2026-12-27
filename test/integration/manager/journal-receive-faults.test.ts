@@ -43,10 +43,16 @@ beforeEach(async () => {
 
 afterAll(() => lab.cleanUp())
 
+/** Refused with the same error, whether it is fetched from a folder, fetched over SSH or delivered. */
 async function expectRefused(details: unknown, message = ''): Promise<void> {
     const before = await a.refs()
-    await expect(a.receive(b)).rejects.toMatchObject(
-        {code: 'JOURNAL_REFUSED', details, message: expect.stringContaining(message)})
+    const error = {code: 'JOURNAL_REFUSED', details, message: expect.stringContaining(message)}
+    await expect(a.receive(b)).rejects.toMatchObject(error)
+    expect(await a.refs()).toBe(before)
+    await expect(a.receiveOverSsh(b)).rejects.toMatchObject(error)
+    expect(await a.refs()).toBe(before)
+    const ref = await b.deliver(a)
+    await expect(a.journal.accept(ref, b.machine.id)).rejects.toMatchObject(error)
     expect(await a.refs()).toBe(before)
 }
 
@@ -234,6 +240,14 @@ describe('a head that is not what its writes would show', () => {
 })
 
 describe('a source that git would read as something else', () => {
+    /** Only a folder is looked at from here. Over SSH, the other machine looks at itself. */
+    async function expectRefused(details: unknown, message: string): Promise<void> {
+        const before = await a.refs()
+        await expect(a.receive(b)).rejects.toMatchObject(
+            {code: 'JOURNAL_REFUSED', details, message: expect.stringContaining(message)})
+        expect(await a.refs()).toBe(before)
+    }
+
     it('one whose history was cut off', async () => {
         fs.writeFileSync(path.join(b.dir, 'shallow'), `${await b.journal.head()}\n`)
         await expectRefused([b.dir], 'cut off')

@@ -482,7 +482,7 @@ it('ignores a note of recorded files unless the one change after it is this mach
     await edit(theirs, 'Drums/kick.wav', 'theirs')
     deliver(theirs, ours)
     const journal = await openJournal(runner, journalOf(ours), {id: machineOf(ours), name: 'studio'}, () => new Date())
-    const head = await journal.receive(journalOf(theirs), machineOf(theirs))
+    const head = await journal.receive({kind: 'folder', folder: journalOf(theirs)}, machineOf(theirs))
     await journal.moveTo(await journal.head(), head)
 
     expect(await library.finishPending()).toMatchObject({change: head, affected: 1, kept: ['Drums/kick.wav']})

@@ -5,7 +5,7 @@ export const NO_COMMIT = '0'.repeat(40)
 
 /** Runs git on one journal. */
 export interface Git {
-    run(args: readonly string[], input?: Iterable<string>, env?: Record<string, string>): Promise<Buffer>
+    run(args: readonly string[], input?: Iterable<string | Buffer>, env?: Record<string, string>): Promise<Buffer>
 
     text(args: readonly string[]): Promise<string>
 }
@@ -15,7 +15,7 @@ export interface Git {
  * something else in the place of what was recorded.
  */
 export function runGit(runner: CommandRunner, dir: string | null, args: readonly string[],
-                       input?: Iterable<string>, env?: Record<string, string>): Promise<Buffer> {
+                       input?: Iterable<string | Buffer>, env?: Record<string, string>): Promise<Buffer> {
     const where = dir === null ? [] : [`--git-dir=${dir}`]
     return runner.run('git', [...where, '-c', 'core.hooksPath=/dev/null', ...args],
         {...input === undefined ? {} : {input}, env: {...env, GIT_NO_REPLACE_OBJECTS: '1'}})

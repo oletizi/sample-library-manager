@@ -1,4 +1,3 @@
-import {randomUUID} from "node:crypto"
 import {access} from "node:fs/promises"
 import path from "node:path"
 import {conflictFile, serializeConflict} from "@/manager/conflict-record"
@@ -9,9 +8,11 @@ import {historyOf} from "@/manager/journal/altered-files"
 import {commitMessage} from "@/manager/journal/change-meta"
 import {FORMAT, readFormat, requireFormat} from "@/manager/journal/format"
 import {createGit, Git, NO_COMMIT, runGit} from "@/manager/journal/git"
+import {HistorySource, pushHistory, SshJournal} from "@/manager/journal/history-source"
 import {BRANCH, CHECKED, entriesOf, JournalReader} from "@/manager/journal/journal-reader"
+import {isInboxRef, temporaryRef} from "@/manager/journal/passing-refs"
 import {checkReceived} from "@/manager/journal/received-check"
-import {receiveHistory} from "@/manager/journal/receiver"
+import {acceptHistory, beginFrom, receiveHistory} from "@/manager/journal/receiver"
 import {Side} from "@/manager/merge/merge"
 import {ConflictEntry, ShownDelta} from "@/manager/merge/types"
 import {CommandRunner} from "@/manager/process"
@@ -49,11 +50,27 @@ export interface Journal {
     contains(head: ChangeId, other: ChangeId): Promise<boolean>
 
     /**
-     * Fetches the head of the journal in folder `from` to `refs/machines/<machine>`, and returns it. Our own history
-     * stays as it is. The ref does not move, and the error is BAD_RECORD, if anything that came cannot be read, if the
-     * history does not begin as ours does, or if it lacks the change that the ref was at.
+     * Fetches the head of another machine's journal to `refs/machines/<machine>`, and returns it. Our own history
+     * stays as it is. The ref does not move, and the error is JOURNAL_REFUSED, if anything that came cannot be read, if
+     * the history does not begin as ours does, or if it lacks the change that the ref was at. If the ref has meanwhile
+     * moved on to something newer that contains the head, it stays there.
      */
-    receive(from: string, machine: string): Promise<ChangeId>
+    receive(from: HistorySource, machine: string): Promise<ChangeId>
+
+    /**
+     * The same for what that machine has pushed to a ref below `refs/inbox/<machine>/`, made by `inboxRef`. The ref is
+     * removed whether that is accepted or refused.
+     */
+    accept(ref: string, machine: string): Promise<ChangeId>
+
+    /** Pushes one change of our own history to a new ref in the inbox that another machine has for this one. */
+    deliver(head: ChangeId, to: SshJournal, ref: string): Promise<void>
+
+    /** The last head received from each machine, by its ID and in the order of those. */
+    received(): Promise<ReadonlyMap<string, ChangeId>>
+
+    /** The change that the history begins with, which is the same on every machine of a library. */
+    firstChange(): Promise<ChangeId>
 
     /** One side of the merge of two changes: what `head` has and `other` lacks. */
     side(head: ChangeId, other: ChangeId): Promise<Side>
@@ -167,8 +184,28 @@ export class GitJournal implements Journal {
         return this.reader.contains(head, other)
     }
 
-    receive(from: string, machine: string): Promise<ChangeId> {
-        return receiveHistory(this.git, from, machine, this.machine.id)
+    receive(from: HistorySource, machine: string): Promise<ChangeId> {
+        return receiveHistory(this.git, from, {machine, own: this.machine.id}, this.now())
+    }
+
+    accept(ref: string, machine: string): Promise<ChangeId> {
+        return acceptHistory(this.git, ref, {machine, own: this.machine.id}, this.now())
+    }
+
+    async deliver(head: ChangeId, to: SshJournal, ref: string): Promise<void> {
+        // The other machine gives the ref, which must not be one that only its own program writes.
+        if (!isInboxRef(ref, this.machine.id)) {
+            throw new ManagerError('PEER_FAILED', `Not a place where this machine can deliver its changes: ${JSON.stringify(ref)}`, [ref])
+        }
+        await pushHistory(this.git, (await this.reader.resolve(head)).id, to, ref)
+    }
+
+    received(): Promise<ReadonlyMap<string, ChangeId>> {
+        return this.reader.received()
+    }
+
+    firstChange(): Promise<ChangeId> {
+        return this.reader.firstChange()
     }
 
     side(head: ChangeId, other: ChangeId): Promise<Side> {
@@ -189,12 +226,7 @@ export class GitJournal implements Journal {
     }
 
     static async create(runner: CommandRunner, dir: string, machine: Machine, now: () => Date): Promise<GitJournal> {
-        await runGit(runner, null,
-            ['init', '--quiet', '--bare', '--template=', '--object-format=sha1', '-b', 'main', '--', dir])
-        // 'committed' covers the objects but not the branch, without which a power cut could lose the change.
-        await runGit(runner, dir, ['config', 'core.fsync', 'committed,reference'])
-        // The default on macOS leaves synced data in the disk's own cache.
-        await runGit(runner, dir, ['config', 'core.fsyncMethod', 'fsync'])
+        await initRepository(runner, dir)
         const journal = new GitJournal(runner, dir, machine, now)
         const message = commitMessage(
             {version: 1, kind: 'init', machine: machine.id, summary: 'Create the journal'})
@@ -234,7 +266,7 @@ export class GitJournal implements Journal {
     private async write(parents: readonly ChangeId[], message: string,
                 files: Iterable<FileChange>): Promise<ChangeId> {
         const from = parents.length > 0 ? parents[0] : null
-        const ref = `refs/tmp/${randomUUID()}`
+        const ref = temporaryRef(this.now())
         let id: ChangeId | undefined
         try {
             const input = importStream(ref, parents, signature(this.machine, this.now()), message, files)
@@ -304,12 +336,32 @@ async function requireEmpty(dir: string): Promise<void> {
     }
 }
 
+async function initRepository(runner: CommandRunner, dir: string): Promise<void> {
+    await requireGit(runner)
+    await requireEmpty(dir)
+    await runGit(runner, null,
+        ['init', '--quiet', '--bare', '--template=', '--object-format=sha1', '-b', 'main', '--', dir])
+    // 'committed' covers the objects but not the branch, without which a power cut could lose the change.
+    await runGit(runner, dir, ['config', 'core.fsync', 'committed,reference'])
+    // The default on macOS leaves synced data in the disk's own cache.
+    await runGit(runner, dir, ['config', 'core.fsyncMethod', 'fsync'])
+}
+
 /** Creates a journal whose first change holds only the format file. `now` gives each change its time. */
 export async function createJournal(
     runner: CommandRunner, dir: string, machine: Machine, now: () => Date): Promise<GitJournal> {
-    await requireGit(runner)
-    await requireEmpty(dir)
     return GitJournal.create(runner, dir, machine, now)
+}
+
+/**
+ * Creates a journal with the history of another machine's, which is checked from its first change on. It is
+ * JOURNAL_REFUSED if anything is wrong with that; then, as after any failure, what is in `dir` is of no use.
+ */
+export async function createJournalFrom(runner: CommandRunner, dir: string, machine: Machine, now: () => Date,
+                                        source: HistorySource): Promise<{journal: GitJournal; head: ChangeId}> {
+    await initRepository(runner, dir)
+    const head = await beginFrom(createGit(runner, dir), source, now())
+    return {journal: new GitJournal(runner, dir, machine, now), head}
 }
 
 export async function openJournal(

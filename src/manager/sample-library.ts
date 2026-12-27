@@ -41,9 +41,9 @@ export type {ApplyResult, ApplyStep} from "@/manager/pending-changes"
 
 /**
  * A sample library on this machine. Every method first checks that the sample folder and its data are there
- * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply`, `mergeFrom` and `finishPending` take the lock and change
- * the library or its folder. `setArchive` takes the sync lock and changes only the machine file. `check` writes to the
- * library's staging folder and removes that again, and `restore` writes to the folder it is given.
+ * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply`, `mergeFrom`, `mergeReceived` and `finishPending` take the
+ * lock and change the library or its folder. `setArchive` takes the sync lock and changes only the machine file. `check`
+ * writes to the library's staging folder and removes that again, and `restore` writes to the folder it is given.
  */
 export interface SampleLibrary {
     readonly folder: string
@@ -66,6 +66,12 @@ export interface SampleLibrary {
      * RECORDED_NOT_APPLIED, as with `apply`. No audio is fetched: what the store lacks is in `missing`.
      */
     mergeFrom(journal: string, machine: string): Promise<MergeResult>
+    /**
+     * Merges, by machine ID, what the journal has received from other machines and the library does not contain yet.
+     * Empty if there is nothing; then what is pending stays so. If a later one of several fails, RECORDED_NOT_APPLIED
+     * names the last change that was recorded. No audio is fetched, as with `mergeFrom`.
+     */
+    mergeReceived(): Promise<readonly MergeResult[]>
     /**
      * Brings the folder up to date with a recorded change that was interrupted, and puts audio in place that has come
      * into the store since its change was recorded. As with any change, files that the owner removed from the folder come
@@ -135,7 +141,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
     const {runner, onStep} = deps
     const pending = createPendingChanges({layout, machine: machine.id, journal, store, project, runner, onStep})
     const {settle, finish, noteCurrent, followHead, peekState} = pending
-    const {mergeLocked} = createMerging({layout, machine: machine.id, journal, pending, runner, onStep})
+    const {mergeLocked, mergeReceivedLocked} = createMerging({layout, machine: machine.id, journal, pending, runner, onStep})
     const log = createLog(journal)
 
     async function findChange(id: ChangeId): Promise<Change> {
@@ -293,10 +299,11 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         apply: plan => recording(onRecorded => locked(plan.meta.summary, () => applyLocked(plan, onRecorded))),
         mergeFrom: (from, sender) => recording(onRecorded => locked('merging', async () => {
             // First of all, so that a journal that is refused leaves everything as it was, even what is pending.
-            const theirs = await receiveFrom(journal, from, sender, machine.id)
+            const theirs = await receiveFrom(journal, {kind: 'folder', folder: from}, sender, machine.id)
             onStep('stored')
             return mergeLocked(theirs, sender, onRecorded)
         })),
+        mergeReceived: () => recording(onRecorded => locked('merging', () => mergeReceivedLocked(onRecorded))),
         plan: operation => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle())),
         finishPending: () => locked('finishing a change', finish),
         list: async name => {

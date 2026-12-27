@@ -329,7 +329,7 @@ describe('commit', () => {
         const samePlace = {...b, path: a.path}
         await other.commit(start, {...meta, machine: otherMachine.id}, records(samePlace))
         const ours = await journal.commit(start, meta, records(a))
-        const theirs = await journal.receive(otherDir, otherMachine.id)
+        const theirs = await journal.receive({kind: 'folder', folder: otherDir}, otherMachine.id)
         // Each is as one of the two has it, but no folder can show both, so one would hide the other.
         const merge: ChangeMeta = {...meta, kind: 'merge', from: otherMachine.id}
         await expect(journal.commit(ours, merge, records(samePlace), theirs)).rejects.toMatchObject({
