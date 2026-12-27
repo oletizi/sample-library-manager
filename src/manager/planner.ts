@@ -4,7 +4,7 @@ import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {ConflictEntry} from "@/manager/merge/types"
-import {isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
+import {findClashes, isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
 import {
     ChangeId, ChangeMeta, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
 } from "@/manager/types"
@@ -89,6 +89,18 @@ export function occupancyOf(records: Iterable<Position>): Occupancy {
 
 export function pathTaken(taken: readonly LibraryPath[]): ManagerError {
     return new ManagerError('PATH_TAKEN', `Already in use: ${taken.map(p => JSON.stringify(p)).join(', ')}`, taken)
+}
+
+/** Refuses a result that no folder can hold, wherever the plan came from. */
+export function requireNoClashes(records: ReadonlyMap<SampleId, SampleRecord>, {deltas, ingests}: Plan): void {
+    const result = new Map<SampleId, SampleRecord>(records)
+    deltas.forEach(({after}) => result.set(after.id, after))
+    // Only the paths count here.
+    ingests.forEach(({record}) => result.set(record.id, {...record, content: {hash: '', size: 0}}))
+    const clashes = findClashes(result.values())
+    if (clashes.length > 0) {
+        throw pathTaken([...new Set(clashes.flat())])
+    }
 }
 
 /**

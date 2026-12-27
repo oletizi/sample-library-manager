@@ -32,6 +32,13 @@ export interface ApplyResult {
     readonly missing: readonly LibraryPath[]
 }
 
+/** What is kept and missing where nothing had to be finished before. */
+export const NOTHING_LEFT: Pick<ApplyResult, 'kept' | 'missing'> = {kept: [], missing: []}
+
+export function union(some: readonly LibraryPath[], others: readonly LibraryPath[]): readonly LibraryPath[] {
+    return [...new Set([...some, ...others])]
+}
+
 export type ApplyStep = 'stored' | 'noted' | 'committed' | 'projected' | 'state-saved'
 
 /** The library once nothing is pending. */
@@ -63,6 +70,24 @@ export interface PendingDeps {
     readonly project: Projector['project']
     readonly runner: CommandRunner
     readonly onStep: (step: ApplyStep) => void
+}
+
+/** Does work that records a change, and tells a failure after that from one before it. */
+export async function recording<T>(work: (onRecorded: (change: ChangeId) => void) => Promise<T>): Promise<T> {
+    const recorded: ChangeId[] = []
+    try {
+        return await work(change => recorded.push(change))
+    } catch (e) {
+        const [change] = recorded
+        if (change === undefined) {
+            throw e
+        }
+        const cause = e instanceof Error ? e.message : String(e)
+        throw new ManagerError('RECORDED_NOT_APPLIED', `Change ${change.slice(0, 10)} is recorded, but the sample `
+            + `folder may not be up to date with it yet, because of this: ${cause}. The next add, mv, rm, record, undo, redo `
+            + 'or resolve finishes that. If the cause is still there, those fail too, so remove it first',
+            [cause, ...e instanceof ManagerError ? e.details : []], change)
+    }
 }
 
 /** How many samples are shown differently, among them those that only one of the two has. */
