@@ -2,7 +2,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {loadMachine, saveMachine} from "@/manager/machine-file"
-import {loadPeers, requireAddress, requireProgram, savePeers} from "@/manager/sync/peers"
+import {requireAddress, requireProgram} from "@/manager/addresses"
+import {loadPeers, savePeers} from "@/manager/sync/peers"
 import {Peer} from "@/manager/sync/types"
 
 let root: string

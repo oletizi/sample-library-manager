@@ -1,11 +1,11 @@
 /** Getting the history of another machine's journal to a ref of ours, and ours to a ref of its inbox. */
 import {access, readdir} from "node:fs/promises"
 import path from "node:path"
+import {requireAddress} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {Git} from "@/manager/journal/git"
 import {BRANCH, hasText} from "@/manager/journal/journal-reader"
-import {requireAddress} from "@/manager/sync/peers"
 import {ChangeId} from "@/manager/types"
 
 /** A journal on another machine. `ssh` is the command to run with its options, one word each. */
@@ -50,7 +50,7 @@ export async function readingHistory<T>({where, detail}: Origin, work: () => Pro
     try {
         return await work()
     } catch (e) {
-        if (e instanceof ManagerError && e.code === 'COMMAND_FAILED' && UNREADABLE.test(e.details[0] ?? '')) {
+        if (e instanceof ManagerError && e.code === 'COMMAND_FAILED' && e.details.some(said => UNREADABLE.test(said))) {
             throw badHistory(`The history of the journal ${where} cannot be read`, detail, ...e.details)
         }
         throw e
