@@ -235,11 +235,11 @@ describe('asking another machine', () => {
 
     it('a program that never answers is UNREACHABLE once its time is over, and no ssh is left', async () => {
         const program = lab.script('hanging', 'exec sleep 6')
-        const limits = {hello: 1000, lacking: 1500, accept: 2000}
+        const limits = {hello: 1000, lacking: 1500, accept: 2000, adopt: 2500}
         const hanging = createPeerLink({address: 'studio', program}, laptop.id, {runner, ssh: lab.ssh, limits})
         for (const [ask, time] of [
             [() => hanging.hello(), '1 s'], [() => hanging.lacking([contentOf('kick')]), '1.5 s'],
-            [() => hanging.accept(inboxRef(laptop.id, new Date())), '2 s'],
+            [() => hanging.accept(inboxRef(laptop.id, new Date())), '2 s'], [() => hanging.adopt([contentOf('kick')]), '2.5 s'],
         ] as const) {
             const error = await refusal(ask())
             expect(error.code).toBe('UNREACHABLE')
@@ -307,6 +307,14 @@ describe('asking another machine', () => {
             {asked: 0, lacking: []},
         ]) {
             expect((await refusal(answering('wrong', JSON.stringify(value)).lacking([kick]))).code).toBe('PEER_FAILED')
+        }
+        const adoption = {asked: 1, held: [kick.hash], refused: [hashOf('x')]}
+        expect(await answering('right', JSON.stringify(adoption)).adopt([kick])).toEqual({held: [kick.hash], refused: [hashOf('x')]})
+        for (const value of [
+            {}, {asked: 1, held: [kick.hash]}, {...adoption, asked: 0}, {...adoption, held: [hashOf('x')]}, {...adoption, held: kick.hash},
+            {...adoption, held: [line]}, {...adoption, refused: ['x']}, {...adoption, more: 1},
+        ]) {
+            expect((await refusal(answering('wrong', JSON.stringify(value)).adopt([kick]))).code).toBe('PEER_FAILED')
         }
         for (const value of [null, {}, {accepted: 'refs/heads/main'}]) {
             const accepted = answering('wrong', JSON.stringify(value)).accept(inboxRef(laptop.id, new Date()))

@@ -2,12 +2,15 @@
 import {requireAddress, requireProgram} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {CommandRunner} from "@/manager/process"
+import {Adoption} from "@/manager/sync/adoption"
 import {askOverSsh, badAnswer, Question, questionCutOff, sshWords} from "@/manager/sync/ssh"
 import {Hello, PeerAddress} from "@/manager/sync/types"
 import {
-    contentLine, isAcceptAnswer, isHello, isLackingAnswer, OUR_FORMAT, PROTOCOL, requireMachineId,
+    contentLine, isAcceptAnswer, isAdoptAnswer, isHello, isLackingAnswer, OUR_FORMAT, PROTOCOL, requireMachineId,
 } from "@/manager/sync/wire"
 import {Content} from "@/manager/types"
+
+export type {Adoption} from "@/manager/sync/adoption"
 
 /**
  * No connection, or no answer in time, is UNREACHABLE. What our program there refuses arrives with its own code and details, and any other
@@ -19,6 +22,11 @@ export interface PeerLink {
     lacking(contents: readonly Content[]): Promise<readonly Content[]>
     /** Has it check what was pushed to a ref of its inbox, and take that in. */
     accept(ref: string): Promise<void>
+    /** Has it check and take in the audio that was sent, and tell which of these contents its store now holds. */
+    adopt(expected: readonly Content[]): Promise<Adoption>
+    /** The machine that is asked, and the ID of the one that asks. */
+    readonly peer: PeerAddress
+    readonly asker: string
     /** For rsync and git: the command that connects, with the options that every connection has. */
     readonly ssh: readonly string[]
 }
@@ -28,11 +36,12 @@ export interface AnswerLimits {
     readonly hello: number
     readonly lacking: number
     readonly accept: number
+    readonly adopt: number
 }
 
 const MINUTE = 60_000
-/** The last two can have much to read on a slow disk. */
-const DEFAULT_LIMITS: AnswerLimits = {hello: MINUTE, lacking: 30 * MINUTE, accept: 30 * MINUTE}
+/** All but the first can have much to read on a slow disk. */
+const DEFAULT_LIMITS: AnswerLimits = {hello: MINUTE, lacking: 30 * MINUTE, accept: 30 * MINUTE, adopt: 30 * MINUTE}
 
 /** More than any answer that does not tell of contents one by one. */
 const ANSWER_LIMIT = 1024 * 1024
@@ -69,8 +78,14 @@ export function createPeerLink(peer: PeerAddress, asker: string,
         askOverSsh(peer, {maxAnswer: ANSWER_LIMIT, maxMs: limits[verb], ...question, words: ['peer', verb, asker, ...question.words ?? []]}, deps)
     const refuse = (value: unknown): ManagerError => badAnswer(peer, JSON.stringify(value))
 
+    function* listOf(contents: readonly Content[]): Generator<string> {
+        for (const content of contents) {
+            yield `${contentLine(content)}\n`
+        }
+    }
+
     return {
-        ssh: sshWords(deps.ssh),
+        peer, asker, ssh: sshWords(deps.ssh),
         async hello() {
             const value = await ask('hello')
             requireSameVersion(peer, value)
@@ -80,13 +95,7 @@ export function createPeerLink(peer: PeerAddress, asker: string,
             return value
         },
         async lacking(contents) {
-            function* list(): Generator<string> {
-                for (const content of contents) {
-                    yield `${contentLine(content)}\n`
-                }
-            }
-
-            const value = await ask('lacking', {input: list(), maxAnswer: ANSWER_LIMIT + CONTENT_LIMIT * contents.length})
+            const value = await ask('lacking', {input: listOf(contents), maxAnswer: ANSWER_LIMIT + CONTENT_LIMIT * contents.length})
             const asked = new Set(contents.map(contentLine))
             if (isLackingAnswer(value) && value.asked !== contents.length) {
                 throw questionCutOff(peer)
@@ -96,6 +105,18 @@ export function createPeerLink(peer: PeerAddress, asker: string,
             }
             const lacking = new Set(value.lacking)
             return contents.filter(content => lacking.has(contentLine(content)))
+        },
+        async adopt(expected) {
+            // What it refused can be more than what is expected now, from a transfer before.
+            const value = await ask('adopt', {input: listOf(expected), maxAnswer: ANSWER_LIMIT + 2 * CONTENT_LIMIT * expected.length})
+            const hashes = new Set(expected.map(({hash}) => hash))
+            if (isAdoptAnswer(value) && value.asked !== expected.length) {
+                throw questionCutOff(peer)
+            }
+            if (!isAdoptAnswer(value) || !value.held.every(hash => hashes.has(hash))) {
+                throw refuse(value)
+            }
+            return {held: value.held, refused: value.refused}
         },
         async accept(ref) {
             const value = await ask('accept', {words: [ref]})

@@ -10,8 +10,10 @@ import {configPath, defaultDeps} from "@/cli/setup"
 import {ManagerError} from "@/manager/errors"
 import {loadConfig} from "@/manager/layout"
 import type {LibraryDeps} from "@/manager/sample-library"
+import {runInPlace} from "@/manager/process"
 import {openPeerService, PeerService} from "@/manager/sync/peer-service"
-import {AcceptAnswer, contentLine, ErrorAnswer, LackingAnswer, readContents, requireMachineId} from "@/manager/sync/wire"
+import {RsyncVerb} from "@/manager/sync/rsync"
+import {AcceptAnswer, AdoptAnswer, contentLine, ErrorAnswer, LackingAnswer, readContents, requireMachineId} from "@/manager/sync/wire"
 
 export interface PeerIo {
     /** Read only by the verbs that take a list. */
@@ -42,6 +44,17 @@ async function openService({io, deps}: Call): Promise<PeerService> {
     return openPeerService(config.folder, deps)
 }
 
+/** Prints an error in the place of an answer, and returns the exit code that it stands for. */
+function told(error: unknown, print: (line: string) => void, {env, err}: PeerIo): number {
+    const {code, message, details} = errorParts(error)
+    const answer: ErrorAnswer = {error: {code, message, details}}
+    print(toJson(answer))
+    if (code === 'UNEXPECTED' && env.DEBUG && error instanceof Error) {
+        (error.stack ?? '').split('\n').forEach(line => err(plain(line)))
+    }
+    return code === 'BAD_USAGE' ? 2 : 1
+}
+
 /** A verb that answers with one JSON value, or with the error in its place. `takes` names the words after the asker's ID. */
 function answering(takes: readonly string[],
                    work: (call: Call, asker: string, words: readonly string[]) => Promise<unknown>): Verb {
@@ -56,13 +69,21 @@ function answering(takes: readonly string[],
             io.out(toJson(await work(call, asker, words)))
             return 0
         } catch (e) {
-            const {code, message, details} = errorParts(e)
-            const answer: ErrorAnswer = {error: {code, message, details}}
-            io.out(toJson(answer))
-            if (code === 'UNEXPECTED' && io.env.DEBUG && e instanceof Error) {
-                (e.stack ?? '').split('\n').forEach(line => io.err(plain(line)))
-            }
-            return code === 'BAD_USAGE' ? 2 : 1
+            return told(e, io.out, io)
+        }
+    }
+}
+
+/** Runs the system's rsync with the input and outputs of this process. An error goes where rsync prints its own. */
+function moving(verb: RsyncVerb): Verb {
+    return async call => {
+        try {
+            const [asker = '', ...words] = call.words
+            requireMachineId(asker)
+            const {folder, args} = await (await openService(call)).rsync(asker, verb, words)
+            return await runInPlace('rsync', args, folder) ?? 1
+        } catch (e) {
+            return told(e, call.io.err, call.io)
         }
     }
 }
@@ -78,6 +99,13 @@ const VERBS: ReadonlyMap<string, Verb> = new Map([
         await (await openService(call)).accept(asker, ref)
         return {accepted: ref}
     })],
+    ['adopt', answering([], async (call, asker): Promise<AdoptAnswer> => {
+        const service = await openService(call)
+        const expected = await readContents(call.io.input)
+        return {asked: expected.length, ...await service.adopt(asker, expected)}
+    })],
+    ['rsync-out', moving('rsync-out')],
+    ['rsync-in', moving('rsync-in')],
 ])
 
 /** Answers what the words after `peer` ask, and returns the exit code. */

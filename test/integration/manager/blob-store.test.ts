@@ -201,6 +201,117 @@ describe.each(cloners)('with %s', (_, sharesBlocks) => {
         expect(fs.readdirSync(staging)).toEqual([])
     })
 
+    /** What another machine has put into a folder, under names that need not be true. */
+    function arrive(name: string, content: string): string {
+        return write(path.join('incoming', name.slice(0, 2), name), content)
+    }
+
+    const incoming = (): string => path.join(root, 'incoming')
+
+    test('adopt takes in what matches its name, also if nobody expected it, and removes the rest with the folder', async () => {
+        arrive(sha256('one'), 'one')
+        arrive(sha256('empty'.slice(5)), '')
+        arrive(sha256('two'), 'not two')
+        arrive('.partial', 'x')
+        const {adopted, refused} = await store.adopt(incoming())
+        expect([...adopted].sort((a, b) => a.size - b.size)).toEqual([{hash: sha256(''), size: 0}, {hash: sha256('one'), size: 3}])
+        expect(refused).toEqual([sha256('two')])
+        expect(files(dir).sort()).toEqual([store.pathOf(sha256('one')), store.pathOf(sha256(''))].sort())
+        expect(fs.statSync(store.pathOf(sha256('one'))).mode & 0o777).toBe(0o444)
+        // Neither beside the folder nor in staging, which others may empty meanwhile, is anything left.
+        expect(fs.readdirSync(root)).toEqual(['store'])
+    })
+
+    test('adopt with no folder, an empty one or only refused files makes no store', async () => {
+        expect(await store.adopt(incoming())).toEqual({adopted: [], refused: []})
+        fs.mkdirSync(incoming())
+        expect(await store.adopt(incoming())).toEqual({adopted: [], refused: []})
+        arrive(sha256('two'), 'not two')
+        expect(await store.adopt(incoming())).toEqual({adopted: [], refused: [sha256('two')]})
+        expect(fs.readdirSync(root)).toEqual([])
+    })
+
+    test('adopt leaves a sound stored file as it is, and replaces a damaged one that it keeps beside', async () => {
+        const [sound, damaged] = await store.ingest([write('a', 'sound'), write('b', 'whole')])
+        fs.chmodSync(store.pathOf(damaged.hash), 0o644)
+        fs.writeFileSync(store.pathOf(damaged.hash), 'hurt!')
+        const before = fs.statSync(store.pathOf(sound.hash))
+        arrive(sound.hash, 'sound')
+        arrive(damaged.hash, 'whole')
+        expect((await store.adopt(incoming())).adopted).toHaveLength(2)
+        expect(fs.statSync(store.pathOf(sound.hash)).ino).toBe(before.ino)
+        expect(await store.verify(damaged.hash)).toBe(true)
+        expect(files(dir).filter(file => file.includes('.damaged-')).map(file => fs.readFileSync(file, 'utf8'))).toEqual(['hurt!'])
+    })
+
+    test('nothing that arrived leads out of its folder', async () => {
+        const outside = write('outside/secret', 'secret')
+        const [secret, inner] = [sha256('secret'), sha256('inner')]
+        const at = (...names: string[]): string => path.join(incoming(), ...names)
+        arrive(sha256('good'), 'good')
+        // A link in the place of a file, of a folder, and a folder in the place of a file.
+        fs.mkdirSync(at(secret.slice(0, 2)), {recursive: true})
+        fs.symlinkSync(outside, at(secret.slice(0, 2), secret))
+        write(path.join('elsewhere', inner), 'inner')
+        fs.symlinkSync(path.join(root, 'elsewhere'), at(inner.slice(0, 2)))
+        fs.mkdirSync(at(sha256('folder').slice(0, 2), sha256('folder')), {recursive: true})
+        // Names that are not those of the store, though the content is right.
+        write(path.join('incoming', sha256('top')), 'top')
+        write(path.join('incoming', 'zz', sha256('wrong place')), 'wrong place')
+        arrive(sha256('capitals').toUpperCase(), 'capitals')
+        arrive(`${sha256('longer')}.damaged-1`, 'longer')
+        arrive('odd \n name', 'odd')
+        const {adopted, refused} = await store.adopt(incoming())
+        expect(adopted).toEqual([{hash: sha256('good'), size: 4}])
+        expect([...refused].sort()).toEqual([secret, sha256('folder')].sort())
+        expect(files(dir)).toEqual([store.pathOf(sha256('good'))])
+        expect(fs.existsSync(incoming())).toBe(false)
+        expect([fs.readFileSync(outside, 'utf8'), fs.readdirSync(path.join(root, 'elsewhere'))]).toEqual(['secret', [inner]])
+
+        // The folder itself.
+        fs.symlinkSync(path.join(root, 'elsewhere'), incoming())
+        expect(await store.adopt(incoming())).toEqual({adopted: [], refused: []})
+        expect([fs.existsSync(incoming()), fs.readdirSync(path.join(root, 'elsewhere'))]).toEqual([false, [inner]])
+    })
+
+    notRoot('files and folders that came without permissions are taken in and removed as well', async () => {
+        const [file, other] = [arrive(sha256('closed'), 'closed'), write('incoming/deep/er/x', 'x')]
+        fs.chmodSync(file, 0o000)
+        fs.chmodSync(path.dirname(file), 0o000)
+        fs.chmodSync(path.dirname(other), 0o000)
+        expect((await store.adopt(incoming())).adopted).toEqual([{hash: sha256('closed'), size: 6}])
+        expect(fs.existsSync(incoming())).toBe(false)
+    })
+
+    test('an adoption that failed or was killed is taken up by the next one, and its copies go', async () => {
+        arrive(sha256('one'), 'one')
+        write('incoming.adopting-x/copies/0', 'left')
+        const failing = createBlobStore({dir, staging, cloner: {sharesBlocks, clone: () => Promise.reject(new Error('interrupted'))}})
+        await expect(failing.adopt(incoming())).rejects.toThrow('interrupted')
+        expect([files(dir), fs.readdirSync(root)]).toEqual([[], ['incoming']])
+        expect((await store.adopt(incoming())).adopted).toEqual([{hash: sha256('one'), size: 3}])
+    })
+
+    test('adopt reads its own copy: what is written to the arrived file later does not get in', async () => {
+        const file = arrive(sha256('one'), 'one')
+        const slow: FileCloner = {
+            sharesBlocks, clone: async (pairs, stagingDir) => {
+                await cloner.clone(pairs, stagingDir)
+                fs.writeFileSync(file, 'two')
+            },
+        }
+        expect((await createBlobStore({dir, staging, cloner: slow}).adopt(incoming())).adopted).toHaveLength(1)
+        expect(fs.readFileSync(store.pathOf(sha256('one')), 'utf8')).toBe('one')
+    })
+
+    test('confirm reads: it names what is stored and sound, not what is missing or damaged', async () => {
+        const [good, bad] = await store.ingest([write('a', 'good'), write('b', 'bad')])
+        fs.chmodSync(store.pathOf(bad.hash), 0o644)
+        fs.writeFileSync(store.pathOf(bad.hash), 'dab')
+        expect(await store.confirm([bad.hash, sha256('nothing'), good.hash])).toEqual([good.hash])
+        expect(await store.confirm([])).toEqual([])
+    })
+
     test('clone handles names with a leading dash, quotes and accents', async () => {
         const names = ['-r', '--help', 'it\'s "here".wav', 'Basse e\u0301lectrique.wav', 'a b ', '*', '$HOME', 'x\ny']
         const pairs = names.map(name => ({from: write(`in/${name}`, name), to: path.join(root, 'out', name)}))

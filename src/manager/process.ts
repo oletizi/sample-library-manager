@@ -25,6 +25,8 @@ export interface RunOptions {
     readonly maxOutput?: number
     /** The program is stopped, and has failed, if it still runs after this many milliseconds. */
     readonly maxMs?: number
+    /** The program is stopped, and has failed, once its standard error has this: for one that gives up but does not end. */
+    readonly stopAt?: RegExp
     /** Gives the error for a program that ran but failed, in the place of COMMAND_FAILED. */
     readonly failure?: (failed: FailedRun) => Error
 }
@@ -32,7 +34,7 @@ export interface RunOptions {
 export interface CommandRunner {
     /**
      * Runs a program and returns its standard output. It has failed if it exits with another code than 0 or before all
-     * the input was taken, or if it was stopped for passing `maxOutput` or `maxMs`. That is COMMAND_FAILED with standard
+     * the input was taken, or if it was stopped for `maxOutput`, `maxMs` or `stopAt`. That is COMMAND_FAILED with standard
      * error first in the details, then any standard output, or else what `failure` makes of it. A program that is not
      * installed is TOOL_MISSING. An error thrown by the input stops the program and is passed on.
      */
@@ -41,6 +43,9 @@ export interface CommandRunner {
 
 /** How long a program that is told to end may take for that. */
 const GRACE_MS = 2000
+
+/** What `stopAt` looks for can come in two pieces, but is no longer than this. */
+const LONGEST_SIGN = 200
 
 /** How much of a failed program's output is kept in the error. */
 const FAILED_OUTPUT_LIMIT = 64 * 1024
@@ -53,15 +58,20 @@ function quoted(args: readonly string[]): string {
     return all.length <= QUOTED_ARGUMENTS_LIMIT ? all : `${all.slice(0, QUOTED_ARGUMENTS_LIMIT)}...`
 }
 
+function removeVariables(env: NodeJS.ProcessEnv, prefix: string): void {
+    Object.keys(env).filter(name => name.startsWith(prefix)).forEach(name => delete env[name])
+}
+
 function environment(command: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {...process.env, LC_ALL: 'C'}
-    if (path.basename(command) === 'git') {
+    const program = path.basename(command)
+    if (program === 'rsync') {
+        // Such as RSYNC_PROTECT_ARGS, which changes how the two sides talk.
+        removeVariables(env, 'RSYNC_')
+    }
+    if (program === 'git') {
         // Inherited variables such as GIT_DIR would redirect git, and the owner's settings could run hooks.
-        for (const name of Object.keys(env)) {
-            if (name.startsWith('GIT_')) {
-                delete env[name]
-            }
-        }
+        removeVariables(env, 'GIT_')
         env.GIT_CONFIG_GLOBAL = '/dev/null'
         env.GIT_CONFIG_NOSYSTEM = '1'
     }
@@ -124,11 +134,12 @@ export function startProgram(
 
 async function run(command: string, args: readonly string[], options: RunOptions = {}): Promise<Buffer> {
     const child = await startProgram(command, args, {cwd: options.cwd, env: environment(command, options.env)})
-    const {maxOutput = Infinity, maxMs} = options
+    const {maxOutput = Infinity, maxMs, stopAt} = options
     const out: Buffer[] = []
     const err: Buffer[] = []
     let isTooMuch = false
     let isTooLate = false
+    let hasGivenUp = false
     let killing: NodeJS.Timeout | undefined
     const stop = (): void => {
         if (killing === undefined) {
@@ -159,8 +170,18 @@ async function run(command: string, args: readonly string[], options: RunOptions
         }
     }
     let brokenPipe: Error | undefined
+    let lastSaid = ''
     child.stdout.on('data', keepIn(out))
     child.stderr.on('data', keepIn(err))
+    if (stopAt) {
+        child.stderr.on('data', chunk => {
+            lastSaid = lastSaid.slice(-LONGEST_SIGN) + String(chunk)
+            if (stopAt.test(lastSaid)) {
+                hasGivenUp = true
+                stop()
+            }
+        })
+    }
     child.stdin.on('error', error => brokenPipe = error)
     const closed = new Promise<number | null>(resolve => child.on('close', code => resolve(code)))
     const ending = maxMs === undefined ? undefined : setTimeout(() => {
@@ -183,7 +204,7 @@ async function run(command: string, args: readonly string[], options: RunOptions
     }
 
     const status = await closed
-    if (status === 0 && fedAll && !brokenPipe && !isTooMuch && !isTooLate) {
+    if (status === 0 && fedAll && !brokenPipe && !isTooMuch && !isTooLate && !hasGivenUp) {
         return Buffer.concat(out)
     }
     if (options.failure) {
@@ -193,9 +214,22 @@ async function run(command: string, args: readonly string[], options: RunOptions
     const stdout = Buffer.concat(out).subarray(-FAILED_OUTPUT_LIMIT).toString()
     const reason = isTooMuch ? `was stopped, as it printed more than ${maxOutput} bytes`
         : isTooLate && maxMs !== undefined ? `was stopped, as it still ran after ${maxMs / 1000} s`
-            : status === 0 ? 'stopped before taking all its input' : `failed (${status ?? child.signalCode})`
+            : hasGivenUp ? 'was stopped after it gave up'
+                : status === 0 ? 'stopped before taking all its input' : `failed (${status ?? child.signalCode})`
     throw new ManagerError('COMMAND_FAILED', `${command} ${quoted(args)} ${reason}: ${stderr}`,
         stdout === '' ? [stderr] : [stderr, stdout])
+}
+
+/**
+ * Runs a program with the input and outputs of this process, and returns its exit code, or null if a signal ended it. One
+ * that is not installed is TOOL_MISSING.
+ */
+export function runInPlace(command: string, args: readonly string[], cwd: string): Promise<number | null> {
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, args, {cwd, env: environment(command), stdio: 'inherit'})
+        child.once('error', error => reject(startFailure(command, cwd, error)))
+        child.once('exit', code => resolve(code))
+    })
 }
 
 export function createCommandRunner(): CommandRunner {

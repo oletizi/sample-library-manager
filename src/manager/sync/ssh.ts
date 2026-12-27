@@ -58,6 +58,19 @@ function parsed(text: string): unknown {
     }
 }
 
+/** What rsync says itself, beside what ssh and the other machine say. Ssh says the last when rsync ends it. */
+const RSYNC_LINE = /^(rsync( error|\(\d+\))?: |\[(sender|receiver|generator)\] |Killed by signal )/i
+/** How ssh begins what it says when it fails itself, and what it says at the end of a connection. */
+const SSH_LINES: readonly RegExp[] = [
+    /^(ssh(_[a-z_]+)?: |kex_|client_loop: |Connection (to|closed|reset|timed out)|Timeout, server |Received disconnect)/i,
+    /^Host key verification failed|IDENTIFICATION HAS CHANGED|: Permission denied \(|Too many authentication failures/i,
+    /Cannot execute command-line and remote command/i,
+]
+/** Rsync's exit codes if some files did not come, and the others did: they could not be read, or had gone. */
+export const SOME_MISSING: readonly (number | null)[] = [23, 24]
+/** How both rsyncs say that nothing moved for the time that they were given. */
+const STOOD_STILL = /error: poll: timeout|io timeout after/
+
 /** The one line that tells most. */
 function gist(said: string): string | null {
     const lines = linesOf(said)
@@ -150,9 +163,69 @@ function inWords(ms: number): string {
     return ms < 120_000 ? `${ms / 1000} s` : `${ms / 60_000} minutes`
 }
 
+/** The failures that ssh and the shell there tell by an exit code of their own, whatever was to be run. */
+function connectionFailure(peer: PeerAddress, command: string, status: number | null, said: string): ManagerError | null {
+    const {address, program} = peer
+    if (status === SSH_FAILED) {
+        return unreachable(peer, said)
+    }
+    if (status === NO_PROGRAM && NO_NODE.test(said)) {
+        // All that is known is where the program is said to be.
+        const script = program.split(' ').filter(word => word.endsWith('.js')).pop() ?? '/srv/app/dist/cli/main.js'
+        return peerFailed(`Commands that log in on ${address} do not find Node there, so this failed: ${command}. Give the full `
+            + `paths of both, such as: --program "/opt/node/bin/node ${script}". In a terminal there, this tells where Node is: `
+            + 'command -v node', saidLines(said))
+    }
+    if (status === NO_PROGRAM) {
+        return peerFailed(`This was not found on ${address}: ${command}. Commands that log in find less there than a terminal `
+            + 'does. Install sample-library on that machine if it is not there, and give the full path of it with --program', saidLines(said))
+    }
+    return null
+}
+
+/**
+ * What ssh ended with. Rsync 3 gives that as its own exit code only if ssh has ended by the time when it looks, and otherwise
+ * says that the connection was closed. Then what was said has to tell.
+ */
+function sshStatus({program}: PeerAddress, status: number | null, lines: readonly string[]): number | null {
+    if (SOME_MISSING.includes(status)) {
+        return status
+    }
+    if (lines.some(line => SSH_LINES.some(each => each.test(line)))) {
+        return SSH_FAILED
+    }
+    const [first] = program.split(' ')
+    const isNotFound = (line: string): boolean => NO_NODE.test(line) || (line.includes(first) && /not found|no such file/i.test(line))
+    return lines.some(isNotFound) ? NO_PROGRAM : status
+}
+
+/** Why rsync failed that ran `command` on the other machine. What ssh said is told as by `askOverSsh`. */
+export function transferFailure(peer: PeerAddress, command: string, idleS: number,
+                                {status, stderr, isTooMuch}: FailedRun): ManagerError {
+    const {address} = peer
+    const lines = saidLines(stderr.subarray(-DETAIL_LIMIT).toString())
+    const others = lines.filter(line => !RSYNC_LINE.test(line))
+    // First, as it can quote anything.
+    const told = others.map(line => toldBy(peer, parsed(line))).find(error => error !== null)
+    if (told) {
+        return told
+    }
+    const failure = isTooMuch ? null : connectionFailure(peer, command, sshStatus(peer, status, others), others.join('\n'))
+    if (failure) {
+        return failure
+    }
+    if (lines.some(line => STOOD_STILL.test(line))) {
+        return new ManagerError('UNREACHABLE', `Nothing moved between this machine and ${address} for ${idleS} s, so the transfer `
+            + 'was ended. Try again: what has arrived is not sent again', others)
+    }
+    const reason = gist(others.join('\n')) ?? gist(lines.join('\n'))
+    return new ManagerError('COMMAND_FAILED', `Moving audio between this machine and ${address} failed (rsync `
+        + `${isTooMuch ? 'said too much' : `ended with ${status ?? 'a signal'}`})${reason === null ? '' : `: ${reason}`}`, lines)
+}
+
 function failureOf(peer: PeerAddress, command: string, maxMs: number,
                    {status, stdout, stderr, isTooMuch, isTooLate}: FailedRun): ManagerError {
-    const {address, program} = peer
+    const {address} = peer
     const said = stderr.subarray(-DETAIL_LIMIT).toString()
     const printed = stdout.toString()
     if (isTooMuch) {
@@ -166,19 +239,9 @@ function failureOf(peer: PeerAddress, command: string, maxMs: number,
             + 'again later, and if it stays so, see on that machine what this command does', saidLines(said))
     }
     // If a signal ended ssh, the connection is gone too.
-    if (status === SSH_FAILED || status === null) {
-        return unreachable(peer, said)
-    }
-    if (status === NO_PROGRAM && NO_NODE.test(said)) {
-        // All that is known is where the program is said to be.
-        const script = program.split(' ').filter(word => word.endsWith('.js')).pop() ?? '/srv/app/dist/cli/main.js'
-        return peerFailed(`Commands that log in on ${address} do not find Node there, so this failed: ${command}. Give the full `
-            + `paths of both, such as: --program "/opt/node/bin/node ${script}". In a terminal there, this tells where Node is: `
-            + 'command -v node', saidLines(said))
-    }
-    if (status === NO_PROGRAM) {
-        return peerFailed(`This was not found on ${address}: ${command}. Commands that log in find less there than a terminal `
-            + 'does. Install sample-library on that machine if it is not there, and give the full path of it with --program', saidLines(said))
+    const failure = connectionFailure(peer, command, status ?? SSH_FAILED, said)
+    if (failure) {
+        return failure
     }
     const told = toldBy(peer, valueIn(peer, printed))
     if (told) {

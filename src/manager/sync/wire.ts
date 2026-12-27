@@ -3,6 +3,7 @@ import {FORMAT} from "@/manager/journal/format"
 import {CHANGE_ID, isMachineId} from "@/manager/journal/change-meta"
 import {isInboxRef} from "@/manager/journal/passing-refs"
 import {ManagerError} from "@/manager/errors"
+import {Adoption} from "@/manager/sync/adoption"
 import {isIdentity} from "@/manager/sync/peers"
 import {Hello} from "@/manager/sync/types"
 import {Content} from "@/manager/types"
@@ -12,6 +13,7 @@ export const PROTOCOL = 1
 /** The format of our journals, as it is told to others. */
 export const OUR_FORMAT = FORMAT.trim()
 
+const HASH = /^[0-9a-f]{64}$/
 const CONTENT = /^([0-9a-f]{64}) (0|[1-9][0-9]{0,15})$/
 /** Longer than any line of a list of contents. */
 const LINE_LIMIT = 100
@@ -36,6 +38,11 @@ export interface LackingAnswer {
 /** What to answer to `accept`: the ref that was accepted. */
 export interface AcceptAnswer {
     readonly accepted: string
+}
+
+/** What to answer to `adopt`. The count is there for the same reason as with `lacking`. */
+export interface AdoptAnswer extends Adoption {
+    readonly asked: number
 }
 
 /** Thousands of contents are sent as input, one on each line: a command cannot have so many words. */
@@ -102,6 +109,15 @@ export function isLackingAnswer(value: unknown): value is LackingAnswer {
         && Object.keys(value).length === 2
         && 'asked' in value && typeof value.asked === 'number'
         && 'lacking' in value && Array.isArray(value.lacking) && value.lacking.every(line => typeof line === 'string')
+}
+
+export function isAdoptAnswer(value: unknown): value is AdoptAnswer {
+    const areHashes = (list: unknown): boolean => Array.isArray(list) && list.every(each => isText(each, HASH))
+    return typeof value === 'object' && value !== null
+        && Object.keys(value).length === 3
+        && 'asked' in value && typeof value.asked === 'number'
+        && 'held' in value && areHashes(value.held)
+        && 'refused' in value && areHashes(value.refused)
 }
 
 export function isAcceptAnswer(value: unknown): value is AcceptAnswer {

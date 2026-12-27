@@ -2,11 +2,12 @@
 import {execFileSync, spawnSync} from "node:child_process"
 import {randomUUID} from "node:crypto"
 import {runPeer} from "@/cli/peer-command"
+import {serverArguments} from "@/manager/sync/rsync"
 import {MOST_CONTENTS, readContents} from "@/manager/sync/wire"
 import {createLibraryLab, LibraryLab} from "../manager/library-lab"
 import {hashOf} from "../manager/sample-folder"
 import {journalOf, machineOf} from "../manager/twin-lab"
-import {writeFileSync} from "node:fs"
+import {mkdirSync, writeFileSync} from "node:fs"
 import path from "node:path"
 import {compiledCli} from "./compiled-cli"
 import {LAB_TIMEOUT} from "./machine-lab"
@@ -42,7 +43,7 @@ const failed = (code: string, message = '') =>
     ({code: 1, answer: {error: {code, message: expect.stringContaining(message), details: expect.any(Array)}}})
 
 test('words that are too few, too many or unknown are refused', async () => {
-    for (const words of [[], ['hello'], ['hello', asker, 'x'], ['lacking', asker, 'x'], ['accept', asker], ['nope', asker],
+    for (const words of [[], ['hello'], ['hello', asker, 'x'], ['lacking', asker, 'x'], ['accept', asker], ['nope', asker], ['adopt', asker, 'x'],
         ['toString', asker], ['--help']]) {
         expect(await peer(words)).toEqual({...failed('BAD_USAGE'), code: 2})
     }
@@ -51,7 +52,7 @@ test('words that are too few, too many or unknown are refused', async () => {
 test('an ID that is not one is refused by every verb, and nothing is changed', async () => {
     const before = refs()
     for (const id of ['', '../../heads/main', '-x', 'A'.repeat(36), `${asker}\n`, 'x y']) {
-        for (const words of [['hello', id], ['lacking', id], ['accept', id, `refs/inbox/${id}/1-${randomUUID()}`]]) {
+        for (const words of [['hello', id], ['lacking', id], ['accept', id, `refs/inbox/${id}/1-${randomUUID()}`], ['adopt', id]]) {
             expect(await peer(words)).toEqual(failed('PEER_FAILED', 'Not the ID of a machine'))
         }
     }
@@ -60,7 +61,7 @@ test('an ID that is not one is refused by every verb, and nothing is changed', a
 
 test('its own ID is refused', async () => {
     const own = machineOf(lab)
-    for (const words of [['hello', own], ['accept', own, `refs/inbox/${own}/1-${randomUUID()}`]]) {
+    for (const words of [['hello', own], ['accept', own, `refs/inbox/${own}/1-${randomUUID()}`], ['adopt', own]]) {
         expect(await peer(words)).toEqual(failed('PEER_FAILED', 'copy'))
     }
 })
@@ -82,6 +83,58 @@ test('the list of contents is read whatever its pieces are, and anything odd in 
     for (const bad of [`${kick} 4`, `${kick}\n`, `${kick} 04\n`, `${kick} -1\n`, `${kick} 99999999999999999999\n`, '\n',
         `${kick.toUpperCase()} 4\n`, `../../${kick.slice(6)} 4\n`, 'x'.repeat(500)]) {
         expect(await peer(['lacking', asker], bad)).toEqual(failed('PEER_FAILED', 'list'))
+    }
+})
+
+test('adopt takes in what the asker has delivered, and holds of what is expected only what it has read', async () => {
+    const [kick, sent, other] = ['kick', 'sent', 'other'].map(text => `${hashOf(text)} ${text.length}\n`)
+    const folder = path.join(lab.data, 'incoming', 'delivered', asker, hashOf('sent').slice(0, 2))
+    mkdirSync(folder, {recursive: true})
+    writeFileSync(path.join(folder, hashOf('sent')), 'sent')
+    expect(await peer(['adopt', randomUUID()], sent)).toEqual({code: 0, answer: {asked: 1, held: [], refused: []}})
+    expect(await peer(['adopt', asker], other, kick, sent))
+        .toEqual({code: 0, answer: {asked: 3, held: [hashOf('kick'), hashOf('sent')], refused: []}})
+    expect(lab.isStored('sent')).toBe(true)
+    expect(await peer(['adopt', asker], 'x\n')).toEqual(failed('PEER_FAILED', 'list'))
+})
+
+/** What each rsync gives to the other side for our commands. */
+const OUT = ['--server', '--sender', '-trRe.iLsfxCIvu', '--timeout=60', '--files-from=-', '--from0', '.', './']
+const APPLE_IN = ['--server', '-r', '-t', '--ignore-existing', '--relative', '--dirs', '.', './']
+
+test('rsync is started with the words of our own commands, and with no others', () => {
+    expect(serverArguments('rsync-out', OUT).slice(-OUT.length)).toEqual(OUT)
+    expect(serverArguments('rsync-in', APPLE_IN)).toEqual(['--timeout=120', ...APPLE_IN])
+    const changed = (words: readonly string[], index: number, ...put: readonly string[]): string[] =>
+        [...words.slice(0, index), ...put, ...words.slice(index + 1)]
+    for (const words of [
+        // Another direction, another folder, more than one.
+        OUT.filter(word => word !== '--sender'), changed(OUT, 7, '/etc/'), changed(OUT, 7, '../'), changed(OUT, 6, '.', '../journal'),
+        OUT.slice(1), [], ['.', './'], ['--server', '--sender'], ['--daemon', '--config=/tmp/x', '.', './'],
+        // Options that remove, follow links, write or run something.
+        ...['--remove-source-files', '--delete', '-L', '-trLRe.iLsfxCIvu', '--copy-links', '-K', '--log-file=/tmp/x', '--files-from=/etc/passwd',
+            '--temp-dir=/tmp', '--backup-dir=/tmp', '--write-batch=/tmp/x', '--exclude-from=/etc/passwd', '--include=*', '--timeout=x', '-s', '-l',
+            '-e', 'e.x', '--rsh=x', '-tre.i\n', ''].map(word => changed(OUT, 3, word)),
+    ]) {
+        expect(() => serverArguments('rsync-out', words)).toThrow(expect.objectContaining({code: 'PEER_FAILED'}))
+    }
+    for (const words of [OUT, [...APPLE_IN.slice(0, -1), '/etc/'], changed(APPLE_IN, 1, '--files-from=-'), changed(APPLE_IN, 1, '--link-dest=/tmp')]) {
+        expect(() => serverArguments('rsync-in', words)).toThrow(expect.objectContaining({code: 'PEER_FAILED'}))
+    }
+})
+
+test('the rsync verbs print an error where rsync prints its own, and nothing as output', async () => {
+    const own = machineOf(lab)
+    for (const [words, message] of [
+        [['rsync-out'], 'Not the ID'], [['rsync-in', '../x', ...APPLE_IN], 'Not the ID'], [['rsync-in', own, ...APPLE_IN], 'copy'],
+        [['rsync-out', asker, '--daemon'], 'Not how rsync is started'],
+    ] as const) {
+        const [out, err]: string[][] = [[], []]
+        const code = await runPeer(words, {
+            input: chunks([]), out: line => out.push(line), err: line => err.push(line), env: {SAMPLE_LIBRARY_CONFIG: config}, cwd: lab.root,
+        })
+        expect([code, out, err.length]).toEqual([1, [], 1])
+        expect(JSON.parse(err[0])).toMatchObject({error: {code: 'PEER_FAILED', message: expect.stringContaining(message)}})
     }
 })
 

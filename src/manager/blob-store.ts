@@ -1,7 +1,8 @@
 import {createHash, randomUUID} from "node:crypto"
 import {createReadStream} from "node:fs"
-import {chmod, link, mkdir, mkdtemp, rename, rm, stat} from "node:fs/promises"
+import {chmod, link, mkdir, mkdtemp, readdir, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
+import {listArrived, removeArrived} from "@/manager/arrivals"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
 import {errorCode, flushPath, mapLimited, moveWithoutReplacing} from "@/manager/files"
@@ -22,6 +23,17 @@ export interface BlobStore {
      * contents is replaced by a good one and kept beside it as `<hash>.damaged-<uuid>`.
      */
     ingest(sources: readonly string[]): Promise<readonly Content[]>
+
+    /**
+     * Takes in what another machine has put into the folder as `<first 2 digits>/<hash>`: every file whose content matches
+     * its name, durably. `refused` has the names of the others. Then removes the folder with all that is in it. It is not
+     * trusted: a link is not followed, and other names are not looked at. Works beside the folder, not in staging, so it
+     * needs no lock. If it fails, the folder stays, and the next call goes on with it.
+     */
+    adopt(folder: string): Promise<{adopted: readonly Content[]; refused: readonly string[]}>
+
+    /** Those of the contents that are stored: read just now, matching their names, and durable. */
+    confirm(hashes: readonly ContentHash[]): Promise<readonly ContentHash[]>
 
     /** False if the content is missing or damaged. */
     verify(hash: ContentHash): Promise<boolean>
@@ -140,11 +152,44 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
     /**
      * Makes the names durable, those found already there too: whoever placed them may not have flushed yet.
      */
-    async function flushNames(contents: readonly Content[]): Promise<void> {
-        const folders = new Set(contents.map(content => path.dirname(pathOf(content.hash))))
+    async function flushNames(hashes: readonly ContentHash[]): Promise<void> {
+        if (hashes.length === 0) {
+            return
+        }
+        const folders = new Set(hashes.map(hash => path.dirname(pathOf(hash))))
         await mapLimited([...folders], FILES_AT_ONCE, flushPath)
         await flushPath(dir)
         await flushPath(path.dirname(dir))
+    }
+
+    /**
+     * Copies the files to a new folder whose path begins with `prefix`, reads the copies, and stores those that are wanted.
+     * Returns the contents of all.
+     */
+    async function take(sources: readonly string[], prefix: string,
+                        isWanted: (content: Content, index: number) => boolean): Promise<readonly Content[]> {
+        const work = await mkdtemp(prefix)
+        try {
+            const pairs = sources.map((from, index) => ({from, to: path.join(work, 'copies', `${index}`), index}))
+            await cloner.clone(pairs, path.join(work, 'cloning'))
+            // So that each content is placed or checked once, however many sources hold it.
+            const placed = new Map<ContentHash, Promise<void>>()
+            // The copy is hashed, not the source, which may change at any time.
+            const contents = await mapLimited(pairs, FILES_AT_ONCE, async ({to, index}) => {
+                const content = await hashFile(to)
+                if (!isWanted(content, index)) {
+                    return content
+                }
+                const placing = placed.get(content.hash) ?? place(to, content.hash)
+                placed.set(content.hash, placing)
+                await placing
+                return content
+            })
+            await flushNames(contents.filter(isWanted).map(({hash}) => hash))
+            return contents
+        } finally {
+            await rm(work, {recursive: true, force: true})
+        }
     }
 
     async function ingest(sources: readonly string[]): Promise<readonly Content[]> {
@@ -152,26 +197,42 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
             return []
         }
         await mkdir(staging, {recursive: true})
-        const work = await mkdtemp(path.join(path.resolve(staging), 'ingest-'))
-        try {
-            const pairs = sources.map((from, index) => ({from, to: path.join(work, 'copies', `${index}`)}))
-            await cloner.clone(pairs, path.join(work, 'cloning'))
-            // So that each content is placed or checked once, however many sources hold it.
-            const placed = new Map<ContentHash, Promise<void>>()
-            // The copy is hashed, not the source, which may change at any time.
-            const contents = await mapLimited(pairs, FILES_AT_ONCE, async ({to}) => {
-                const content = await hashFile(to)
-                const placing = placed.get(content.hash) ?? place(to, content.hash)
-                placed.set(content.hash, placing)
-                await placing
-                return content
-            })
-            await flushNames(contents)
-            return contents
-        } finally {
-            await rm(work, {recursive: true, force: true})
+        return take(sources, path.join(path.resolve(staging), 'ingest-'), () => true)
+    }
+
+    /** Removes the copies of an adoption that was killed. */
+    async function sweepCopies(prefix: string): Promise<void> {
+        const parent = path.dirname(prefix)
+        const names = await readdir(parent).catch(e => {
+            if (errorCode(e) === 'ENOENT') {
+                return []
+            }
+            throw e
+        })
+        for (const name of names.filter(each => each.startsWith(path.basename(prefix)))) {
+            await removeArrived(path.join(parent, name))
         }
     }
 
-    return {has, holds, pathOf, ingest, verify, condition}
+    async function adopt(folder: string): Promise<{adopted: readonly Content[]; refused: readonly string[]}> {
+        const from = path.resolve(folder)
+        const copies = `${from}.adopting-`
+        await sweepCopies(copies)
+        const {files, others} = await listArrived(from)
+        const isRight = ({hash}: Content, index: number): boolean => hash === files[index]
+        // Copied before they are read: whoever sent them could still be writing.
+        const contents = files.length === 0 ? []
+            : await take(files.map(hash => path.join(from, hash.slice(0, 2), hash)), copies, isRight)
+        await removeArrived(from)
+        return {adopted: contents.filter(isRight), refused: [...others, ...files.filter((_, index) => !isRight(contents[index], index))]}
+    }
+
+    async function confirm(hashes: readonly ContentHash[]): Promise<readonly ContentHash[]> {
+        const sound = await mapLimited(hashes, FILES_AT_ONCE, verify)
+        const confirmed = hashes.filter((_, index) => sound[index])
+        await flushNames(confirmed)
+        return confirmed
+    }
+
+    return {has, holds, pathOf, ingest, adopt, confirm, verify, condition}
 }

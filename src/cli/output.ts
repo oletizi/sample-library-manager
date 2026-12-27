@@ -12,6 +12,7 @@ import {LibraryStatus} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
+import {sizeText} from "@/manager/sizes"
 import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
 import {hiddenBy, Unreadable} from "@/manager/unreadable"
 
@@ -35,12 +36,6 @@ function localTime(date: Date): string {
 
 export function count(n: number): string {
     return `${n} ${n === 1 ? 'sample' : 'samples'}`
-}
-
-function size(bytes: number): string {
-    const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
-    const unit = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(bytes, 1)) / 3))
-    return `${unit === 0 ? bytes : (bytes / 1000 ** unit).toFixed(1)} ${units[unit]}`
 }
 
 /** `where` tells after the last line where all of them are. */
@@ -216,7 +211,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
     ]
     return [
         `Library: ${folder}`,
-        `${count(samples)}, ${size(bytes)}`,
+        `${count(samples)}, ${sizeText(bytes)}`,
         ...updating ? [UPDATING] : pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
         ...conflictGroups(conflicts, {...around, scan}, typed),

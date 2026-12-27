@@ -100,6 +100,26 @@ describe('command runner', () => {
             .rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('0.3 s')})
     })
 
+    test('a program that says it gave up, but does not end, is stopped', async () => {
+        const code = 'process.stderr.write("given "); setTimeout(() => process.stderr.write("up"), 200); setInterval(() => undefined, 1000)'
+        await expect(runner.run(node, script(code), {stopAt: /given up/}))
+            .rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('gave up'), details: ['given up']})
+        expect(String(await runner.run(node, script('console.error("fine"); console.log("x")'), {stopAt: /given up/}))).toBe('x\n')
+    })
+
+    test('rsync gets none of the inherited RSYNC_ variables', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-'))
+        const rsync = path.join(dir, 'rsync')
+        fs.writeFileSync(rsync, '#!/bin/sh\nexec env\n', {mode: 0o755})
+        process.env.RSYNC_PROTECT_ARGS = '1'
+        try {
+            expect(String(await runner.run(rsync, []))).not.toContain('RSYNC_')
+        } finally {
+            delete process.env.RSYNC_PROTECT_ARGS
+            fs.rmSync(dir, {recursive: true})
+        }
+    })
+
     test('a program that ends in time is not disturbed', async () => {
         expect(String(await runner.run(node, script('process.stdout.write("x")'), {maxMs: 25_000}))).toBe('x')
     })
