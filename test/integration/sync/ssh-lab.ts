@@ -14,7 +14,7 @@ export interface SshLab {
     readonly ssh: readonly string[]
     /** The home folder of whoever logs in, empty at first. */
     readonly home: string
-    /** Ends sshd, and removes what the lab has made. To be called in afterAll, also after a failure. */
+    /** Ends sshd, and removes what the lab has made. To be called in afterAll, also after a failure. A second call does nothing. */
     stop(): Promise<void>
 }
 

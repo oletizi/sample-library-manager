@@ -13,6 +13,8 @@ export interface FailedRun {
     readonly stderr: Buffer
     /** It was stopped because it printed more than `maxOutput`. What it had printed until then is here. */
     readonly isTooMuch: boolean
+    /** It was stopped because it had not ended after `maxMs`. */
+    readonly isTooLate: boolean
 }
 
 export interface RunOptions {
@@ -21,18 +23,24 @@ export interface RunOptions {
     readonly env?: Record<string, string>
     /** The program is stopped, and has failed, once it has printed more bytes than this on one of its two outputs. */
     readonly maxOutput?: number
+    /** The program is stopped, and has failed, if it still runs after this many milliseconds. */
+    readonly maxMs?: number
     /** Gives the error for a program that ran but failed, in the place of COMMAND_FAILED. */
     readonly failure?: (failed: FailedRun) => Error
 }
 
 export interface CommandRunner {
     /**
-     * Runs a program and returns its standard output. A non-zero exit, or one before all the input was taken,
-     * is COMMAND_FAILED with standard error first in the details, then any standard output. A program that
-     * is not installed is TOOL_MISSING. An error thrown by the input stops the program and is passed on.
+     * Runs a program and returns its standard output. It has failed if it exits with another code than 0 or before all
+     * the input was taken, or if it was stopped for passing `maxOutput` or `maxMs`. That is COMMAND_FAILED with standard
+     * error first in the details, then any standard output, or else what `failure` makes of it. A program that is not
+     * installed is TOOL_MISSING. An error thrown by the input stops the program and is passed on.
      */
     run(command: string, args: readonly string[], options?: RunOptions): Promise<Buffer>
 }
+
+/** How long a program that is told to end may take for that. */
+const GRACE_MS = 2000
 
 /** How much of a failed program's output is kept in the error. */
 const FAILED_OUTPUT_LIMIT = 64 * 1024
@@ -116,17 +124,33 @@ export function startProgram(
 
 async function run(command: string, args: readonly string[], options: RunOptions = {}): Promise<Buffer> {
     const child = await startProgram(command, args, {cwd: options.cwd, env: environment(command, options.env)})
-    const {maxOutput = Infinity} = options
+    const {maxOutput = Infinity, maxMs} = options
     const out: Buffer[] = []
     const err: Buffer[] = []
     let isTooMuch = false
+    let isTooLate = false
+    let killing: NodeJS.Timeout | undefined
+    const stop = (): void => {
+        if (killing === undefined) {
+            // Asked first, so that ssh can also end what it has started itself.
+            child.kill('SIGTERM')
+            killing = setTimeout(() => child.kill('SIGKILL'), GRACE_MS)
+            // Another program that got its outputs from it could keep them open for ever.
+            const letGo = (): void => [child.stdout, child.stderr].forEach(stream => stream.destroy())
+            if (child.exitCode !== null || child.signalCode !== null) {
+                letGo()
+            } else {
+                child.once('exit', letGo)
+            }
+        }
+    }
     const keepIn = (kept: Buffer[]): (chunk: Buffer) => void => {
         let size = 0
         return chunk => {
             size += chunk.length
             if (size > maxOutput) {
                 isTooMuch = true
-                child.kill('SIGKILL')
+                stop()
             }
             // What still comes until it is gone is dropped.
             if (!isTooMuch) {
@@ -139,6 +163,14 @@ async function run(command: string, args: readonly string[], options: RunOptions
     child.stderr.on('data', keepIn(err))
     child.stdin.on('error', error => brokenPipe = error)
     const closed = new Promise<number | null>(resolve => child.on('close', code => resolve(code)))
+    const ending = maxMs === undefined ? undefined : setTimeout(() => {
+        isTooLate = true
+        stop()
+    }, maxMs)
+    void closed.then(() => {
+        clearTimeout(ending)
+        clearTimeout(killing)
+    })
 
     let fedAll: boolean
     try {
@@ -151,16 +183,17 @@ async function run(command: string, args: readonly string[], options: RunOptions
     }
 
     const status = await closed
-    if (status === 0 && fedAll && !brokenPipe && !isTooMuch) {
+    if (status === 0 && fedAll && !brokenPipe && !isTooMuch && !isTooLate) {
         return Buffer.concat(out)
     }
     if (options.failure) {
-        throw options.failure({status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), isTooMuch})
+        throw options.failure({status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), isTooMuch, isTooLate})
     }
     const stderr = Buffer.concat(err).toString()
     const stdout = Buffer.concat(out).subarray(-FAILED_OUTPUT_LIMIT).toString()
     const reason = isTooMuch ? `was stopped, as it printed more than ${maxOutput} bytes`
-        : status === 0 ? 'stopped before taking all its input' : `failed (${status ?? child.signalCode})`
+        : isTooLate && maxMs !== undefined ? `was stopped, as it still ran after ${maxMs / 1000} s`
+            : status === 0 ? 'stopped before taking all its input' : `failed (${status ?? child.signalCode})`
     throw new ManagerError('COMMAND_FAILED', `${command} ${quoted(args)} ${reason}: ${stderr}`,
         stdout === '' ? [stderr] : [stderr, stdout])
 }

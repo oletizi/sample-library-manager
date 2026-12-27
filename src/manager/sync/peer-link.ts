@@ -2,7 +2,7 @@
 import {requireAddress, requireProgram} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {CommandRunner} from "@/manager/process"
-import {askOverSsh, badAnswer, Question, sshWords} from "@/manager/sync/ssh"
+import {askOverSsh, badAnswer, Question, questionCutOff, sshWords} from "@/manager/sync/ssh"
 import {Hello, PeerAddress} from "@/manager/sync/types"
 import {
     contentLine, isAcceptAnswer, isHello, isLackingAnswer, OUR_FORMAT, PROTOCOL, requireMachineId,
@@ -10,7 +10,7 @@ import {
 import {Content} from "@/manager/types"
 
 /**
- * No connection is UNREACHABLE. What our program there refuses arrives with its own code and details, and any other
+ * No connection, or no answer in time, is UNREACHABLE. What our program there refuses arrives with its own code and details, and any other
  * answer than one of our program is PEER_FAILED.
  */
 export interface PeerLink {
@@ -22,6 +22,17 @@ export interface PeerLink {
     /** For rsync and git: the command that connects, with the options that every connection has. */
     readonly ssh: readonly string[]
 }
+
+/** How many milliseconds each question may take, the connection included. */
+export interface AnswerLimits {
+    readonly hello: number
+    readonly lacking: number
+    readonly accept: number
+}
+
+const MINUTE = 60_000
+/** The last two can have much to read on a slow disk. */
+const DEFAULT_LIMITS: AnswerLimits = {hello: MINUTE, lacking: 30 * MINUTE, accept: 30 * MINUTE}
 
 /** More than any answer that does not tell of contents one by one. */
 const ANSWER_LIMIT = 1024 * 1024
@@ -48,13 +59,14 @@ function requireSameVersion({address}: PeerAddress, value: unknown): void {
 
 /** `asker` is the ID of this machine. */
 export function createPeerLink(peer: PeerAddress, asker: string,
-                               deps: {runner: CommandRunner; ssh: readonly string[]}): PeerLink {
+                               deps: {runner: CommandRunner; ssh: readonly string[]; limits?: AnswerLimits}): PeerLink {
     requireAddress(peer.address)
     requireProgram(peer.program)
     requireMachineId(asker)
 
-    const ask = (verb: string, question: Partial<Question> = {}): Promise<unknown> =>
-        askOverSsh(peer, {maxAnswer: ANSWER_LIMIT, ...question, words: ['peer', verb, asker, ...question.words ?? []]}, deps)
+    const {limits = DEFAULT_LIMITS} = deps
+    const ask = (verb: keyof AnswerLimits, question: Partial<Question> = {}): Promise<unknown> =>
+        askOverSsh(peer, {maxAnswer: ANSWER_LIMIT, maxMs: limits[verb], ...question, words: ['peer', verb, asker, ...question.words ?? []]}, deps)
     const refuse = (value: unknown): ManagerError => badAnswer(peer, JSON.stringify(value))
 
     return {
@@ -76,7 +88,10 @@ export function createPeerLink(peer: PeerAddress, asker: string,
 
             const value = await ask('lacking', {input: list(), maxAnswer: ANSWER_LIMIT + CONTENT_LIMIT * contents.length})
             const asked = new Set(contents.map(contentLine))
-            if (!isLackingAnswer(value) || value.asked !== contents.length || !value.lacking.every(line => asked.has(line))) {
+            if (isLackingAnswer(value) && value.asked !== contents.length) {
+                throw questionCutOff(peer)
+            }
+            if (!isLackingAnswer(value) || !value.lacking.every(line => asked.has(line))) {
                 throw refuse(value)
             }
             const lacking = new Set(value.lacking)

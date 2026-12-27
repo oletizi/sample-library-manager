@@ -2,6 +2,7 @@
 import {execFileSync, spawnSync} from "node:child_process"
 import {randomUUID} from "node:crypto"
 import {runPeer} from "@/cli/peer-command"
+import {MOST_CONTENTS, readContents} from "@/manager/sync/wire"
 import {createLibraryLab, LibraryLab} from "../manager/library-lab"
 import {hashOf} from "../manager/sample-folder"
 import {journalOf, machineOf} from "../manager/twin-lab"
@@ -82,6 +83,20 @@ test('the list of contents is read whatever its pieces are, and anything odd in 
         `${kick.toUpperCase()} 4\n`, `../../${kick.slice(6)} 4\n`, 'x'.repeat(500)]) {
         expect(await peer(['lacking', asker], bad)).toEqual(failed('PEER_FAILED', 'list'))
     }
+})
+
+test('a list of contents that does not end is refused', async () => {
+    let sent = 0
+    async function* endless(): AsyncGenerator<Buffer> {
+        for (; ; sent++) {
+            yield Buffer.from(`${hashOf('kick')} 4\n`.repeat(10))
+        }
+    }
+
+    await expect(readContents(endless(), 100)).rejects.toMatchObject({code: 'PEER_FAILED', message: expect.stringContaining('100')})
+    expect(sent).toBeLessThanOrEqual(10)
+    expect(await readContents(chunks([`${hashOf('kick')} 4\n`.repeat(100)]), 100)).toHaveLength(100)
+    expect(MOST_CONTENTS).toBeGreaterThanOrEqual(10 * 260_000)
 })
 
 test('the built program prints one JSON value, reads no options, and needs no input to end', async () => {

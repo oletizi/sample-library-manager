@@ -23,6 +23,9 @@ export function requireMachineId(asker: string): void {
     }
 }
 
+/** Far more than a large library has in all its versions, and still a list that fits in memory. */
+export const MOST_CONTENTS = 5_000_000
+
 /** What to answer to `lacking`. The count shows that the whole question arrived, and nothing there read a part of it. */
 export interface LackingAnswer {
     readonly asked: number
@@ -50,14 +53,17 @@ function parseContent(line: string): Content {
     return {hash, size}
 }
 
-/** Reads a list of contents, and refuses it at the first line that is not one. */
-export async function readContents(input: AsyncIterable<unknown>): Promise<readonly Content[]> {
+/** Reads a list of contents, and refuses it at the first line that is not one, or that is one too many. */
+export async function readContents(input: AsyncIterable<unknown>, most = MOST_CONTENTS): Promise<readonly Content[]> {
     const contents: Content[] = []
     let rest = ''
     for await (const chunk of input) {
         const lines = (rest + String(chunk)).split('\n')
         rest = lines.pop() ?? ''
         for (const line of lines) {
+            if (contents.length === most) {
+                throw new ManagerError('PEER_FAILED', `The list of contents is too long: it has more than ${most}`)
+            }
             contents.push(parseContent(line))
         }
         if (rest.length > LINE_LIMIT) {

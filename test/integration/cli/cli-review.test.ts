@@ -1,6 +1,8 @@
 /** Behaviour that came out of using the command line. */
 import fs from "node:fs"
 import path from "node:path"
+import {ManagerError} from "@/manager/errors"
+import {depsWith} from "../manager/library-lab"
 import {CliLab, createCliLab, run} from "./cli-lab"
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'pad.wav': 'pad'}
@@ -180,4 +182,11 @@ test('log shows the changes of one machine, and show names it', async () => {
     expect(await count('Studio')).toBe(0)
     expect(await lab.ok('show', change.id)).toContain('machine Studio Mac')
     expect(await lab.ok('log', '--help')).toContain('--machine')
+})
+
+test('what another program said is shown line by line, without what the message has already', async () => {
+    await lab.init({'a.wav': 'a'})
+    const failing = new ManagerError('UNREACHABLE', 'No connection: refused by it', ['refused by it\r\n', 'one\r\n\r\n  two\u0007\r\nrefused by it\r\n'])
+    const deps = depsWith({runner: {run: () => Promise.reject(failing)}})
+    expect((await run(['ls'], lab.env, {deps})).err.split('\n')).toEqual(['No connection: refused by it', 'one', 'two?'])
 })

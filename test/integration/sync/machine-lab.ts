@@ -56,8 +56,13 @@ export async function createMachineLab(): Promise<MachineLab> {
         return file
     }
 
-    function madeOf(lab: LibraryLab, name: string): LabMachine {
+    /** From here on the folder is removed in the end, whatever happens to the machine. */
+    function registered(lab: LibraryLab): LibraryLab {
         machines.push(lab)
+        return lab
+    }
+
+    function madeOf(lab: LibraryLab, name: string): LabMachine {
         const config = path.join(lab.root, 'config.json')
         fs.writeFileSync(config, `${JSON.stringify({version: 1, folder: lab.folder})}\n`)
         const program = script(name, `SAMPLE_LIBRARY_CONFIG='${config}' exec '${process.execPath}' '${main}' "$@"`)
@@ -71,17 +76,20 @@ export async function createMachineLab(): Promise<MachineLab> {
     return {
         sshLab, ssh: sshLab.ssh, script,
         async machine(name, files = {}, folder = ODD_FOLDER) {
-            const lab = createLibraryLab(folder)
+            const lab = registered(createLibraryLab(folder))
             await lab.init(files)
             // Nothing here has to survive a power cut, and waiting for the disk is most of the time a change takes.
             execFileSync('git', [`--git-dir=${journalOf(lab)}`, 'config', 'core.fsync', 'none'])
             return madeOf(lab, name)
         },
-        twin: (of, name) => madeOf(createTwin(of, name), name),
+        twin: (of, name) => madeOf(registered(createTwin(of, name)), name),
         link: (from, to) => createPeerLink(to.peer, from.id, {runner, ssh: sshLab.ssh}),
         async cleanUp() {
-            await sshLab.stop()
-            machines.forEach(lab => lab.cleanUp())
+            try {
+                await sshLab.stop()
+            } finally {
+                machines.forEach(lab => lab.cleanUp())
+            }
         },
     }
 }

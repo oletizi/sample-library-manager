@@ -1,5 +1,7 @@
+import {spawnSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import {setTimeout as sleep} from "node:timers/promises"
 import {inboxRef} from "@/manager/journal/passing-refs"
 import {withLock} from "@/manager/lock"
 import {ManagerError} from "@/manager/errors"
@@ -43,6 +45,15 @@ function answering(name: string, text: string, status = 0): PeerLink {
 
 function expectNamed(error: ManagerError, ...parts: readonly string[]): void {
     parts.forEach(part => expect(error.message).toContain(part))
+}
+
+/** No process has this among its words, after a moment in which one can still be ending. */
+async function expectNoneOf(word: string): Promise<void> {
+    const found = (): string => spawnSync('pgrep', ['-fl', word], {encoding: 'utf8'}).stdout
+    for (const end = Date.now() + 5000; found() !== '' && Date.now() < end;) {
+        await sleep(50)
+    }
+    expect(found()).toBe('')
 }
 
 describe('asking another machine', () => {
@@ -215,6 +226,61 @@ describe('asking another machine', () => {
         expectNamed(error, 'studio', 'There is no coffee', 'OUT_OF_COFFEE')
     })
 
+    it.each(['RECORDED_NOT_APPLIED', 'NEEDS_CONFIRMATION'])('%s of the other machine is no statement about this one', async code => {
+        const text = JSON.stringify({error: {code, message: 'It is so', details: ['x']}})
+        const error = await refusal(answering('their-own', text, 1).hello())
+        expect(error).toMatchObject({code: 'PEER_FAILED', details: ['x']})
+        expectNamed(error, 'On studio: It is so', code)
+    })
+
+    it('a program that never answers is UNREACHABLE once its time is over, and no ssh is left', async () => {
+        const program = lab.script('hanging', 'exec sleep 6')
+        const limits = {hello: 1000, lacking: 1500, accept: 2000}
+        const hanging = createPeerLink({address: 'studio', program}, laptop.id, {runner, ssh: lab.ssh, limits})
+        for (const [ask, time] of [
+            [() => hanging.hello(), '1 s'], [() => hanging.lacking([contentOf('kick')]), '1.5 s'],
+            [() => hanging.accept(inboxRef(laptop.id, new Date())), '2 s'],
+        ] as const) {
+            const error = await refusal(ask())
+            expect(error.code).toBe('UNREACHABLE')
+            expectNamed(error, 'studio was connected to', 'no answer', time)
+        }
+        // Nor one that ssh has started itself to get there.
+        const [, port = ''] = /^ *Port (\d{4,})$/m.exec(fs.readFileSync(lab.ssh[2], 'utf8')) ?? []
+        const around = [...lab.ssh, '-o', `ProxyCommand=${lab.ssh.join(' ')} -W 127.0.0.1:${port} between`]
+        const further = createPeerLink({address: 'studio', program}, laptop.id, {runner, ssh: around, limits})
+        expect(await refusal(further.hello())).toMatchObject({code: 'UNREACHABLE', message: expect.stringContaining('no answer')})
+        await expectNoneOf(lab.ssh[2])
+    })
+
+    it('a program that ends well without taking the whole question is PEER_FAILED, and that is said', async () => {
+        // More than ssh takes in before anyone reads it.
+        const many = Array.from({length: 100_000}, (_, index) => contentOf(`other ${index}`))
+        const error = await refusal(asking({program: lab.script('not-reading', 'exec 0<&-', 'sleep 1')}).lacking(many))
+        expect(error.code).toBe('PEER_FAILED')
+        expectNamed(error, 'studio', 'did not take the whole question')
+        expect(error.message).not.toContain('exit code 0')
+        // A short question is gone before that shows, but the answer tells how much of it arrived.
+        const noInput = createPeerLink(studio.peer, laptop.id, {runner, ssh: [...lab.ssh, '-o', 'StdinNull=yes']})
+        expectNamed(await refusal(noInput.lacking([contentOf('kick')])), 'studio', 'did not take the whole question')
+    })
+
+    it('where ssh says nothing, the message names the command that makes it speak', async () => {
+        const quiet = createPeerLink({...studio.peer, address: NOT_KNOWN}, laptop.id,
+            {runner, ssh: [...lab.ssh, '-o', 'LogLevel=QUIET']})
+        const error = await refusal(quiet.hello())
+        expect(error).toMatchObject({code: 'UNREACHABLE', details: []})
+        expectNamed(error, `ssh -v ${NOT_KNOWN}`)
+    })
+
+    it('a RemoteCommand in the SSH config is named, and the network is not blamed', async () => {
+        const link = createPeerLink(studio.peer, laptop.id, {runner, ssh: [...lab.ssh, '-o', 'RemoteCommand=uptime']})
+        const error = await refusal(link.hello())
+        expect(error.code).toBe('UNREACHABLE')
+        expectNamed(error, 'RemoteCommand', 'studio', 'SSH config')
+        expect(error.message).not.toContain('network')
+    })
+
     it('an answer that is not just what we asked for is PEER_FAILED', async () => {
         const hello = await link.hello()
         const wrong = [
@@ -224,6 +290,7 @@ describe('asking another machine', () => {
                 {inbox: 'refs/heads/main'}, {inbox: inboxRef(studio.id, new Date())}, {freeBytes: -1}, {freeBytes: '1'},
                 {sharesBlocks: 1}, {machine: {...hello.machine, id: 'x'}}, {machine: {...hello.machine, id: laptop.id}},
                 {machine: null}, {more: 1},
+                ...['', 'a\nb', 'x'.repeat(100_000)].map(name => ({machine: {...hello.machine, name}})),
             ].map(changed => JSON.stringify({...hello, ...changed})),
         ]
         for (const text of wrong) {

@@ -13,13 +13,17 @@ function login(ssh: readonly string[]): number | null {
 
 test('no sshd is left once the lab has been stopped, and nothing of its files', async () => {
     const lab = await createSshLab()
-    expect(login(lab.ssh)).toBe(0)
-    const [, port] = /^ *Port (\d{4,})$/m.exec(readFileSync(lab.ssh[2], 'utf8')) ?? []
-    await lab.stop()
-    expect(existsSync(path.dirname(lab.ssh[2]))).toBe(false)
-    expect(spawnSync('ssh', ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'UserKnownHostsFile=/dev/null', '-o',
-        'IdentityAgent=none', '-o', 'IdentityFile=/dev/null', '-p', port, '127.0.0.1', 'true'], {encoding: 'utf8'}).stderr)
-        .toContain('Connection refused')
+    try {
+        expect(login(lab.ssh)).toBe(0)
+        const [, port] = /^ *Port (\d{4,})$/m.exec(readFileSync(lab.ssh[2], 'utf8')) ?? []
+        await lab.stop()
+        expect(existsSync(path.dirname(lab.ssh[2]))).toBe(false)
+        expect(spawnSync('ssh', ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'UserKnownHostsFile=/dev/null', '-o',
+            'IdentityAgent=none', '-o', 'IdentityFile=/dev/null', '-p', port, '127.0.0.1', 'true'], {encoding: 'utf8'}).stderr)
+            .toContain('Connection refused')
+    } finally {
+        await lab.stop()
+    }
 })
 
 test('sshd ends by itself if the process that made the lab is killed', async () => {

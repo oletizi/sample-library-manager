@@ -73,8 +73,35 @@ describe('command runner', () => {
                 return new Error(`too much: ${isTooMuch}`)
             },
         })).rejects.toThrow('too much: true')
-        expect(kept).toBeGreaterThanOrEqual(0)
+        // What came before that is there.
+        expect(kept).toBeGreaterThan(0)
         expect(kept).toBeLessThanOrEqual(100_000)
+    })
+
+    test.each([
+        ['waits', 'setInterval(() => undefined, 1000)'],
+        ['ignores being told to end', 'process.on("SIGTERM", () => undefined); setInterval(() => undefined, 1000)'],
+        ['has started another that keeps its output open',
+            'require("child_process").spawn("sleep", ["8"], {stdio: "inherit"}); setInterval(() => undefined, 1000)'],
+    ])('a program that %s is stopped once its time is over', async (_, code) => {
+        const begun = Date.now()
+        let pid = 0
+        const failure = runner.run(node, script(`process.stdout.write(String(process.pid)); ${code}`), {
+            maxMs: 1500, failure: ({stdout, isTooLate}) => {
+                pid = Number(stdout.toString())
+                return new Error(`too late: ${isTooLate}`)
+            },
+        })
+        await expect(failure).rejects.toThrow('too late: true')
+        expect(Date.now() - begun).toBeLessThan(7000)
+        expect(pid).toBeGreaterThan(0)
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({code: 'ESRCH'}))
+        await expect(runner.run(node, script(code), {maxMs: 300}))
+            .rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('0.3 s')})
+    })
+
+    test('a program that ends in time is not disturbed', async () => {
+        expect(String(await runner.run(node, script('process.stdout.write("x")'), {maxMs: 25_000}))).toBe('x')
     })
 
     test('output up to the limit is returned', async () => {

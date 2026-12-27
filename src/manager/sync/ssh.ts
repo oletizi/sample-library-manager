@@ -22,6 +22,9 @@ const NO_NODE = /(?:^|[\s'‘"/])node['’"]?:.*(?:not found|no such file)|(?:no
 /** What names the cause among the lines that a failing program prints. */
 const TELLING = /error|cannot|could not|not found|no such|denied|refused|timed out/i
 
+/** What our program says so is about the machine that it runs on. Taken over, it would be about this one. */
+const ABOUT_ITSELF: readonly string[] = ['RECORDED_NOT_APPLIED', 'NEEDS_CONFIRMATION']
+
 const PROGRAM_ADVICE = 'If that is not how sample-library starts there, give the command that starts it with --program'
 
 /** The words that connect, for whoever adds an address and a command: the options are the same for all. */
@@ -35,6 +38,8 @@ export interface Question {
     readonly input?: Iterable<string>
     /** The other side is cut off once it has printed more bytes than this. */
     readonly maxAnswer: number
+    /** How many milliseconds the other side has for its answer, the connection included. */
+    readonly maxMs: number
 }
 
 const linesOf = (text: string): readonly string[] => text.split(/[\r\n]+/).filter(line => line.trim() !== '')
@@ -69,6 +74,12 @@ export function badAnswer({address}: PeerAddress, printed: string): ManagerError
         + 'have the same version, and that the shell there prints nothing when a command logs in')
 }
 
+/** The program there ended well, but did not get, or did not take, all that it was sent as input. */
+export function questionCutOff({address}: PeerAddress, details: readonly string[] = []): ManagerError {
+    return peerFailed(`The program on ${address} did not take the whole question. ${PROGRAM_ADVICE}. If it is, see that nothing there `
+        + 'reads the input when a command logs in, and that your SSH config has no StdinNull for that machine', details)
+}
+
 /**
  * The value that was printed; undefined if there is none. Text beside it is refused, even though the value could be found
  * in it: what a startup file prints would also be in the way of git and rsync.
@@ -98,7 +109,7 @@ function toldBy({address}: PeerAddress, value: unknown): ManagerError | null {
         return null
     }
     const {code, message, details} = value.error
-    return isErrorCode(code) ? new ManagerError(code, `On ${address}: ${message}`, details)
+    return isErrorCode(code) && !ABOUT_ITSELF.includes(code) ? new ManagerError(code, `On ${address}: ${message}`, details)
         : new ManagerError('PEER_FAILED', `On ${address}: ${message} (${code})`, details)
 }
 
@@ -120,11 +131,25 @@ function unreachable({address}: PeerAddress, said: string): ManagerError {
             + `Set one up (ssh-copy-id does that) and, if it has a passphrase, add it with ssh-add. This must then work without `
             + `a question: ${login}`)
     }
-    return because(`No connection to ${address}, or it broke: ${gist(said) ?? 'ssh does not say why'}. Check that the machine is `
+    if (/Cannot execute command-line and remote command/i.test(said)) {
+        return because(`Your SSH config has a RemoteCommand for ${address}, so ssh cannot run sample-library there. Give that machine `
+            + 'another Host entry without a RemoteCommand, and use the name of that as the address')
+    }
+    const reason = gist(said)
+    if (reason === null) {
+        return because(`There is no connection to ${address}, or it broke, or the program there was ended. ssh does not say which; `
+            + `this shows more: ssh -v ${address}`)
+    }
+    return because(`No connection to ${address}, or it broke: ${reason}. Check that the machine is `
         + `on and in the network, and that this works: ${login}`)
 }
 
-function failureOf(peer: PeerAddress, command: string, {status, stdout, stderr, isTooMuch}: FailedRun): ManagerError {
+function inWords(ms: number): string {
+    return ms < 120_000 ? `${ms / 1000} s` : `${ms / 60_000} minutes`
+}
+
+function failureOf(peer: PeerAddress, command: string, maxMs: number,
+                   {status, stdout, stderr, isTooMuch, isTooLate}: FailedRun): ManagerError {
     const {address, program} = peer
     const said = stderr.subarray(-DETAIL_LIMIT).toString()
     const printed = stdout.toString()
@@ -132,6 +157,11 @@ function failureOf(peer: PeerAddress, command: string, {status, stdout, stderr, 
         const [first = ''] = linesOf(printed === '' ? stderr.toString() : printed)
         return peerFailed(`${address} printed far more than an answer, such as ${JSON.stringify(cut(first))}, and was cut off. `
             + `It was asked with: ${command}. ${PROGRAM_ADVICE}`)
+    }
+    if (isTooLate) {
+        return new ManagerError('UNREACHABLE', `${address} was connected to, but gave no answer within ${inWords(maxMs)}, so it is `
+            + `no longer waited for. It was asked with: ${command}. It may be very busy, or the program there hangs. Try again later, `
+            + 'and if it stays so, see on that machine what this command does', said === '' ? [] : [said])
     }
     // If a signal ended ssh, the connection is gone too.
     if (status === SSH_FAILED || status === null) {
@@ -152,6 +182,9 @@ function failureOf(peer: PeerAddress, command: string, {status, stdout, stderr, 
     if (told) {
         return told
     }
+    if (status === 0) {
+        return questionCutOff(peer, [said])
+    }
     const reason = gist(said) ?? gist(printed)
     return peerFailed(`This failed on ${address} (exit code ${status}): ${command}${reason === null ? '' : `. It said: ${reason}`}. `
         + PROGRAM_ADVICE, [said])
@@ -159,15 +192,16 @@ function failureOf(peer: PeerAddress, command: string, {status, stdout, stderr, 
 
 /**
  * Asks our program on another machine, and returns the one JSON value that it printed, whose form nobody has checked yet.
- * No connection is UNREACHABLE. An error of our program there is thrown as it told it, with the machine named. Anything
- * else that is not an answer is PEER_FAILED.
+ * No connection, or no answer in time, is UNREACHABLE. An error of our program there is thrown as it told it, with the
+ * machine named, but as PEER_FAILED if its code would say something about this machine. Anything else that is not an
+ * answer is PEER_FAILED.
  */
-export async function askOverSsh(peer: PeerAddress, {words, input, maxAnswer}: Question,
+export async function askOverSsh(peer: PeerAddress, {words, input, maxAnswer, maxMs}: Question,
                                  {runner, ssh}: {runner: CommandRunner; ssh: readonly string[]}): Promise<unknown> {
     const [connect, ...options] = sshWords(ssh)
     const command = [peer.program, ...words].join(' ')
     const printed = (await runner.run(connect, [...options, '--', peer.address, [peer.program, ...words.map(shellWord)].join(' ')], {
-        input, maxOutput: maxAnswer, failure: failed => failureOf(peer, command, failed),
+        input, maxOutput: maxAnswer, maxMs, failure: failed => failureOf(peer, command, maxMs, failed),
     })).toString()
     const value = valueIn(peer, printed)
     if (value === undefined) {

@@ -389,8 +389,9 @@ function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number 
         io.err(plain(message))
         // What would be affected has been shown already.
         if (code !== 'NEEDS_CONFIRMATION') {
-            details.filter(detail => detail !== '' && !message.includes(detail))
-                .forEach(detail => io.err(plain(detail)))
+            // What another program said comes in lines, some of which the message can have already.
+            details.flatMap(detail => message.includes(detail) ? [] : detail.split(/[\r\n]+/)).map(line => line.trim())
+                .filter(line => line !== '' && !message.includes(line)).forEach(line => io.err(plain(line)))
         }
         if (code === 'BAD_USAGE') {
             io.err('See: sample-library --help')
