@@ -107,7 +107,10 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 | Command | What it does |
 |---|---|
 | `init` | Start a library from an existing folder |
-| `join <machine>` | Connect another machine |
+| `join <machine> --to <folder>` | Make this machine a member of a library that another one has, in a new folder |
+| `import <folder>` | Compare an older copy of the samples with the library, and take in what it lacks |
+| `connect`, `disconnect` | Remember another machine that has the library, or forget it |
+| `machine` | Show this machine's name and role; `--archive` marks it as the one that keeps everything |
 | `add`, `mv`, `rm` | Add, move or delete samples or folders |
 | `record` | Record files that were edited or created in the folder |
 | `edit <path>` | In a linked folder, make one sample separate and writable |
@@ -167,15 +170,15 @@ The choice is a list of paths, and the most specific one wins:
 
 Machines talk over SSH, and any two can sync. A connection in one direction is enough, because the connecting side both fetches and sends. History travels by git, and audio by rsync.
 
-Each machine moves only its own head of the journal. Each machine has a permanent ID, and a wiped machine that rejoins gets a new one. Others deliver history to a separate ref under their own ID, and nothing is ever force-pushed. The head moves only if it is still where the operation found it; otherwise the operation starts again from the new head. Delivering history therefore cannot disturb work in progress.
+Each machine moves only its own head of the journal. Each machine has a permanent ID, and a wiped machine that rejoins gets a new one. Others deliver history to an inbox, where the receiving machine checks it before it keeps it under the sender's ID. Nothing is ever force-pushed. The head moves only if it is still where the operation found it; otherwise the operation starts again from the new head. Delivering history therefore cannot disturb work in progress.
 
 `sync` does this:
 
 1. Send the full machine any audio it lacks and this machine has, including old versions and audio that came from others. Audio is verified by hash on arrival, under a temporary name.
-2. Exchange history and merge it.
-3. Fetch audio for the folders held here, then update the folder. An old file stays until its replacement has arrived and been verified.
+2. Fetch the others' history, and the audio for the folders held here, and merge. Then update the folder. An old file stays until its replacement has arrived and been verified.
+3. Send the others the audio they need, then the merged history.
 
-If the full machine is unreachable, history is still exchanged, so a record can arrive before its audio. `status` therefore tells these apart:
+The full machine is marked as such on that machine, and the others learn it when they sync. If it is unreachable, history is still exchanged, so a record can arrive before its audio. `status` therefore tells these apart:
 
 | State | Meaning |
 |---|---|
@@ -216,15 +219,20 @@ Paths count as the same if they differ only by letter case or accent encoding, b
 
 ### Joining a machine that already has files
 
-The first library is created with `init` on the machine with the most complete copy. `join` then matches the new machine's files against it by content:
+The first library is created with `init` on the machine with the most complete copy. Any other machine then takes two steps **(proposed)**:
+
+1. `join` makes it a member, with an ID of its own and a new sample folder. It writes nothing to the shared history. Audio that an older copy on that machine already has can be taken from there instead of being sent. An interrupted join is run again and goes on.
+2. `import` compares an older copy with the library by content, and adds what the library lacks:
 
 - **Same path, same content:** already in the library.
-- **Same path, different content:** handled as a conflict.
-- **Same content, different path:** the owner chooses, folder by folder, between "this was moved" and "this is another copy". Nothing is collapsed silently.
-- **New content:** offered as additions.
+- **Same path, an earlier version of that sample:** already in the library's history. Nothing is done.
+- **Same path, other content:** both are kept. The file is added beside the sample, named "(other version)". The two share no history, so `status` does not list this as a conflict.
+- **Same content, different path:** the owner chooses, folder by folder, between "this was moved", "this is another copy" and "leave it as the library has it". So too for content that the library has only in its past. Nothing is collapsed silently.
+- **New content:** added.
 
+`import` shows this as a preview and changes nothing until confirmed. All of it is one change, which `undo` reverses. The older copy is only read. Before the owner retires it, `import --dry-run` confirms that the content of every file in it is in the library.
 
-`join` shows this as a preview and changes nothing until confirmed. The new folder is built separately, so an interrupted join can simply be run again. The existing folder is kept, untouched. Before the owner retires it, `check` confirms that every file in it is in the library.
+A machine whose history the others refuse, or that was wiped, joins again in the same way.
 
 ### Safety
 
