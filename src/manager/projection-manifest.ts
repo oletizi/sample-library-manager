@@ -1,0 +1,319 @@
+import {createHash, randomUUID} from "node:crypto"
+import {mkdir, open, readdir, readFile, rm, rmdir, unlink} from "node:fs/promises"
+import path from "node:path"
+import {ManagerError} from "@/manager/errors"
+import {errorCode, flushPath, PROBE_PREFIX, replaceFile, thenCleanUp} from "@/manager/files"
+import {FolderEntry, FolderState, isStateLine, StateLine} from "@/manager/folder-state"
+import {UUID} from "@/manager/record"
+import {ChangeId, LibraryPath} from "@/manager/types"
+
+/*
+ * A projection has a folder of its own in aside, which holds everything it has in flight:
+ *
+ *   manifest.json   the complete plan, written before the sample folder is touched
+ *   notes           where the work differs from the plan, each noted before it is done
+ *   0, 1, 2 ...     files taken out of the sample folder, by their index in the plan
+ *   new/0 ...       files to be added, copied from the store
+ *
+ * A file that is here has not arrived. One that is not here is where its last note says, or else where
+ * the plan says. So what the sample folder holds never has to be guessed from its files.
+ */
+
+/** A place in the sample folder and the state entry for the file there. */
+export interface Placement {
+    /** The name on disk, relative to the sample folder. */
+    readonly name: string
+    readonly line: StateLine
+}
+
+/** A file that a projection takes out of the sample folder. */
+export interface AsideFile extends Placement {
+    /** Where it is going; null if it is to be removed. */
+    readonly to: Placement | null
+}
+
+export interface Changes {
+    readonly gone: readonly LibraryPath[]
+    readonly set: readonly StateLine[]
+}
+
+export interface Manifest {
+    readonly version: 1
+    readonly head: ChangeId
+    /** Identifies the state the projection was given. While that is still the state, the result was not saved. */
+    readonly givenState: string
+    /** The entries of all files that are not moved or added here, as changes to the given state. */
+    readonly others: Changes
+    readonly files: readonly AsideFile[]
+    readonly adds: readonly Placement[]
+    /** Files that an earlier interrupted projection had to put beside their path. */
+    readonly beside: readonly LibraryPath[]
+    /** Folders on disk that files are taken from, to be removed if that leaves them empty. */
+    readonly emptied: readonly string[]
+    /** The aside folder of the interrupted projection that this one goes on from and replaces. */
+    readonly replaces: string | null
+}
+
+/** Where one file goes instead of where the plan says. */
+export type Verdict =
+    | {readonly index: number; readonly goes: 'back' | 'elsewhere'; readonly name: string; readonly line: StateLine}
+    /** Beside its old path, which was occupied. It has no entry any more. */
+    | {readonly index: number; readonly goes: 'beside'; readonly name: string}
+    /** Removed, because its old path was occupied and its content is stored. */
+    | {readonly index: number; readonly goes: 'nowhere'}
+
+export type Note =
+    | Verdict
+    /** Every file has been taken out. From now on files are removed. */
+    | {readonly phase: 'removing'}
+    /** Every file to be removed is gone or has a verdict. From now on files are placed. */
+    | {readonly phase: 'placing'}
+    /** Interrupted before placing: every file goes back, except those already gone. */
+    | {readonly phase: 'returning'; readonly gone: readonly number[]}
+
+export interface Aside {
+    readonly dir: string
+    readonly manifest: Manifest
+    /** Writes notes down; when it returns, they are on the disk. */
+    note(...notes: readonly Note[]): Promise<void>
+    readonly phase: 'taking' | 'removing' | 'placing' | 'returning'
+    readonly gone: ReadonlySet<number>
+    readonly verdicts: ReadonlyMap<number, Verdict>
+}
+
+const MANIFEST = 'manifest.json'
+const NOTES = 'notes'
+const NEW = 'new'
+const OURS = new RegExp(`^(manifest\\.json(\\.new-.*)?|notes|new|${PROBE_PREFIX}.*)$`)
+const INDEX = /^(0|[1-9][0-9]*)$/
+
+/** Identifies a state by its content. */
+export function identify(state: FolderState): string {
+    const digest = createHash('sha256').update(JSON.stringify(state.applied))
+    for (const [name, {id, hash, size, mtimeMs}] of state.entries) {
+        digest.update(JSON.stringify([name, id, hash, size, mtimeMs]))
+    }
+    return digest.digest('hex')
+}
+
+export function changesBetween(before: ReadonlyMap<LibraryPath, FolderEntry>,
+    after: ReadonlyMap<LibraryPath, FolderEntry>): Changes {
+    const same = (a: FolderEntry | undefined, b: FolderEntry): boolean => a === b || (a !== undefined
+        && a.id === b.id && a.hash === b.hash && a.size === b.size && a.mtimeMs === b.mtimeMs)
+    return {
+        gone: [...before.keys()].filter(name => !after.has(name)),
+        set: [...after].filter(([name, entry]) => !same(before.get(name), entry))
+            .map(([name, entry]) => ({path: name, ...entry})),
+    }
+}
+
+function isObject(value: unknown): value is object {
+    return typeof value === 'object' && value !== null
+}
+
+function isStrings(value: unknown): value is string[] {
+    return Array.isArray(value) && value.every(item => typeof item === 'string')
+}
+
+function isPlacement(value: unknown): value is Placement {
+    return isObject(value) && 'name' in value && typeof value.name === 'string'
+        && 'line' in value && isStateLine(value.line)
+}
+
+function isAsideFile(value: unknown): value is AsideFile {
+    return isPlacement(value) && 'to' in value && (value.to === null || isPlacement(value.to))
+}
+
+function isManifest(value: unknown): value is Manifest {
+    return isObject(value)
+        && 'version' in value && value.version === 1
+        && 'head' in value && typeof value.head === 'string'
+        && 'givenState' in value && typeof value.givenState === 'string'
+        && 'others' in value && isObject(value.others)
+        && 'gone' in value.others && isStrings(value.others.gone)
+        && 'set' in value.others && Array.isArray(value.others.set) && value.others.set.every(isStateLine)
+        && 'files' in value && Array.isArray(value.files) && value.files.every(isAsideFile)
+        && 'adds' in value && Array.isArray(value.adds) && value.adds.every(isPlacement)
+        && 'beside' in value && isStrings(value.beside)
+        && 'emptied' in value && isStrings(value.emptied)
+        && 'replaces' in value && (value.replaces === null || typeof value.replaces === 'string')
+}
+
+function isNote(value: unknown): value is Note {
+    if (!isObject(value)) {
+        return false
+    }
+    if ('phase' in value) {
+        return value.phase === 'removing' || value.phase === 'placing' || (value.phase === 'returning'
+            && 'gone' in value && Array.isArray(value.gone) && value.gone.every(Number.isSafeInteger))
+    }
+    if (!('index' in value && Number.isSafeInteger(value.index) && 'goes' in value)) {
+        return false
+    }
+    return value.goes === 'nowhere'
+        || (value.goes === 'beside' && 'name' in value && typeof value.name === 'string')
+        || ((value.goes === 'back' || value.goes === 'elsewhere') && isPlacement(value))
+}
+
+/** The notes as far as they were completed: what a cut-off one announces has not been done. */
+async function readNotes(file: string): Promise<Note[]> {
+    const notes: Note[] = []
+    for (const text of (await readFile(file, 'utf8')).split('\n').slice(0, -1)) {
+        let value: unknown
+        try {
+            value = JSON.parse(text)
+        } catch {
+            continue
+        }
+        if (!isNote(value)) {
+            throw new ManagerError('BAD_RECORD', `${file} is not as this program writes it`, [file])
+        }
+        notes.push(value)
+    }
+    return notes
+}
+
+function asAside(dir: string, manifest: Manifest, earlier: readonly Note[]): Aside {
+    let phase: Aside['phase'] = 'taking'
+    let gone: ReadonlySet<number> = new Set()
+    const verdicts = new Map<number, Verdict>()
+
+    function apply(note: Note): void {
+        if (!('phase' in note)) {
+            verdicts.set(note.index, note)
+            return
+        }
+        phase = note.phase
+        if (note.phase === 'returning') {
+            gone = new Set(note.gone)
+            // Nothing has been placed, so nothing is elsewhere yet.
+            verdicts.forEach((verdict, index) => verdict.goes === 'elsewhere' && verdicts.delete(index))
+        }
+    }
+
+    earlier.forEach(apply)
+    return {
+        dir, manifest, verdicts,
+        get phase() {
+            return phase
+        },
+        get gone() {
+            return gone
+        },
+        note: async (...notes) => {
+            const handle = await open(path.join(dir, NOTES), 'a')
+            await thenCleanUp(async () => {
+                // Starts a line of its own even if an interruption cut the last one off.
+                await handle.writeFile(notes.map(note => `\n${JSON.stringify(note)}\n`).join(''))
+                await handle.sync()
+            }, () => handle.close())
+            notes.forEach(apply)
+        },
+    }
+}
+
+async function namesIn(dir: string): Promise<string[]> {
+    try {
+        return (await readdir(dir)).filter(name => name !== '.DS_Store')
+    } catch (e) {
+        if (errorCode(e) === 'ENOENT') {
+            return []
+        }
+        throw e
+    }
+}
+
+async function indexesIn(dir: string): Promise<Set<number>> {
+    return new Set((await namesIn(dir)).filter(name => INDEX.test(name)).map(Number).sort((a, b) => a - b))
+}
+
+/** The indexes of the files that are still in the projection's folder. */
+export function filesIn(dir: string): Promise<Set<number>> {
+    return indexesIn(dir)
+}
+
+export function addsIn(dir: string): Promise<Set<number>> {
+    return indexesIn(path.join(dir, NEW))
+}
+
+export function asideFile(dir: string, index: number): string {
+    return path.join(dir, `${index}`)
+}
+
+export function addedFile(dir: string, index: number): string {
+    return path.join(dir, NEW, `${index}`)
+}
+
+/** Removes a projection's folder. Refuses if it holds files taken from the sample folder. */
+export async function discardAside(dir: string): Promise<void> {
+    const names = await namesIn(dir)
+    if (!names.every(name => OURS.test(name))) {
+        throw new ManagerError('BAD_RECORD', `${dir} holds files but nothing says where they belong`, [dir])
+    }
+    // The manifest first: without it the rest means nothing.
+    for (const name of names.filter(name => name !== NOTES && name !== NEW)) {
+        await unlink(path.join(dir, name))
+    }
+    for (const name of [NOTES, NEW, '.DS_Store']) {
+        await rm(path.join(dir, name), {recursive: true, force: true})
+    }
+    await rmdir(dir)
+}
+
+/** A folder for a new projection. Until it has its manifest, it means nothing. */
+export async function makeAsideFolder(aside: string): Promise<string> {
+    const dir = path.join(aside, randomUUID())
+    await mkdir(dir, {recursive: true})
+    await flushPath(aside)
+    await flushPath(path.dirname(aside))
+    return dir
+}
+
+/** Begins the projection: when it returns, the manifest is on the disk. */
+export async function beginAside(dir: string, manifest: Manifest): Promise<Aside> {
+    await (await open(path.join(dir, NOTES), 'wx')).close()
+    await replaceFile(path.join(dir, MANIFEST), handle => handle.writeFile(JSON.stringify(manifest)))
+    return asAside(dir, manifest, [])
+}
+
+async function readManifest(file: string): Promise<Manifest> {
+    let value: unknown
+    try {
+        value = JSON.parse(await readFile(file, 'utf8'))
+    } catch (e) {
+        throw new ManagerError('BAD_RECORD', `Cannot read ${file}: ${String(e)}`, [file])
+    }
+    if (!isManifest(value)) {
+        throw new ManagerError('BAD_RECORD', `${file} is not as this program writes it`, [file])
+    }
+    return value
+}
+
+/** The one projection that may be unfinished or unsaved. Discards those that never began or were replaced. */
+export async function openAside(aside: string): Promise<Aside | null> {
+    const found: Aside[] = []
+    for (const name of (await namesIn(aside)).filter(name => UUID.test(name))) {
+        const dir = path.join(aside, name)
+        if ((await namesIn(dir)).includes(MANIFEST)) {
+            found.push(asAside(dir, await readManifest(path.join(dir, MANIFEST)), await readNotes(path.join(dir, NOTES))))
+        } else {
+            await discardAside(dir)
+        }
+    }
+    const replaced = new Set(found.map(({manifest}) => manifest.replaces))
+    const current = found.filter(({dir}) => !replaced.has(path.basename(dir)))
+    if (current.length > 1) {
+        throw new ManagerError('BAD_RECORD', `More than one unfinished projection in ${aside}`, current.map(({dir}) => dir))
+    }
+    for (const {dir} of found.filter(({dir}) => replaced.has(path.basename(dir)))) {
+        await discardAside(dir)
+    }
+    return current[0] ?? null
+}
+
+/** Whether the caller saved what the projection returned, so that its folder is no longer needed. */
+export async function isSaved({dir, manifest}: Aside, state: FolderState): Promise<boolean> {
+    // The head alone does not tell: the same head may be projected again, to finish what was blocked.
+    return state.applied === manifest.head && (await filesIn(dir)).size === 0
+        && identify(state) !== manifest.givenState
+}

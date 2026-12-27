@@ -1,0 +1,153 @@
+import {mkdir} from "node:fs/promises"
+import path from "node:path"
+import {BlobStore, ContentCondition} from "@/manager/blob-store"
+import {ManagerError} from "@/manager/errors"
+import {FreeBytes, probeBlockSharing} from "@/manager/file-cloner"
+import {mapLimited} from "@/manager/files"
+import {listFolder, locate, OnUnreadable, scanFolder, tolerantHash, UNREADABLE_HASH} from "@/manager/folder-scanner"
+import {FolderState} from "@/manager/folder-state"
+import {Journal} from "@/manager/git-journal"
+import {Layout} from "@/manager/layout"
+import {findWaiting} from "@/manager/library-status"
+import {isUnder} from "@/manager/paths"
+import {CommandRunner} from "@/manager/process"
+import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
+
+export interface CheckReport {
+    /**
+     * Nothing is missing, damaged or unreadable, the journal has no problems, and copies still share their blocks if they
+     * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count.
+     */
+    readonly ok: boolean
+    /** Contents of any version in the history that the store lacks. */
+    readonly missing: readonly ContentHash[]
+    /** Contents whose stored copy does not match its name or cannot be read. */
+    readonly damaged: readonly ContentHash[]
+    /** Live samples whose current content is missing or damaged. */
+    readonly affected: readonly LibraryPath[]
+    /** Where the journal has problems, the other findings may be incomplete. */
+    readonly journal: readonly string[]
+    /** Samples whose file differs from what the tool wrote. */
+    readonly edited: readonly LibraryPath[]
+    /** Live samples that have no file in the folder. Where the folder cannot be read, nothing is said of them. */
+    readonly absent: readonly LibraryPath[]
+    /** As in LibraryStatus. */
+    readonly waiting: readonly LibraryPath[]
+    readonly lastCopies: readonly LibraryPath[]
+    /** Files and folders of the sample folder that could not be read, so that nothing is known of them. */
+    readonly unreadable: readonly string[]
+    /** As measured now. */
+    readonly sharesBlocks: boolean
+}
+
+export interface CheckDeps {
+    readonly layout: Layout
+    readonly journal: Journal
+    readonly store: BlobStore
+    readonly runner: CommandRunner
+    /** Whether copies shared their blocks when the library was made. */
+    readonly sharesBlocks: boolean
+    readonly freeBytes?: FreeBytes
+    /** What the tool last wrote to the folder, worked out without writing anything. */
+    readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>,
+        onUnreadable: OnUnreadable) => Promise<FolderState>
+}
+
+const FILES_AT_ONCE = 8
+
+interface Comparison extends Pick<CheckReport, 'edited' | 'absent'> {
+    /** Finds the samples that are waiting, once it is known which contents the store lacks. */
+    readonly waitingWithout: (bad: ReadonlySet<ContentHash>) => ReturnType<typeof findWaiting>
+}
+
+/** The samples whose file differs from what the tool wrote, and the live samples that have no file. */
+async function compare({layout: {folder}, journal, readState}: CheckDeps,
+    unreadable: Set<string>): Promise<Comparison> {
+    const onUnreadable: OnUnreadable = name => unreadable.add(name)
+    const look = tolerantHash(folder, onUnreadable)
+    const read = async () => {
+        const head = await journal.head()
+        const records = await journal.records(head)
+        return {records, state: await readState(head, records, onUnreadable)}
+    }
+    const {state} = await read()
+    const {edited} = await scanFolder(folder, state, {rehashAll: true, hash: look, onUnreadable})
+    // Reading everything takes long, and the tool may have written some of these files meanwhile.
+    const now = await read()
+    const listing = await listFolder(folder, onUnreadable)
+    const files = locate(listing.files, now.state.entries.keys())
+    const live = [...now.records.values()].filter(record => !record.deleted)
+    const recorded = new Map(live.map(record => [record.path, record.content.hash]))
+    const present = locate(listing.files, recorded.keys())
+    const isHidden = (name: LibraryPath): boolean =>
+        [...unreadable].some(closed => closed === '.' || isUnder(name, closed))
+    const absent = [...recorded.keys()].filter(name => !present.has(name) && !isHidden(name)).sort()
+    const differs = await mapLimited(edited, FILES_AT_ONCE, async ({path: name}) => {
+        const entry = now.state.entries.get(name)
+        const file = files.get(name)
+        if (!entry || !file) {
+            return false
+        }
+        const hash = await look(path.join(folder, file.name))
+        return hash !== '' && hash !== UNREADABLE_HASH && hash !== entry.hash && hash !== recorded.get(name)
+    })
+    const changed = new Set([...edited.map(edit => edit.path),
+        ...[...now.state.entries.keys()].filter(name => !files.has(name))])
+    return {
+        edited: edited.filter((_, index) => differs[index]).map(edit => edit.path).sort(), absent,
+        waitingWithout: bad => findWaiting(now.records, now.state, changed, async ({hash}) => !bad.has(hash)),
+    }
+}
+
+/**
+ * Verifies the journal, every content in the history and every file the tool wrote. Takes no lock, since it
+ * can run for hours: it verifies what the history holds when it starts.
+ */
+export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
+    const {layout, journal, store, runner} = deps
+    // First, so that a failure here does not throw away hours of reading. In staging, which the next change
+    // sweeps, so that the files of a check that is killed do not stay.
+    await mkdir(layout.staging, {recursive: true})
+    const sharesBlocks = await probeBlockSharing(runner, layout.staging, deps.freeBytes)
+    const problems = await journal.problems()
+    /** What cannot be read in a journal with problems is left out of the report, which names those. */
+    async function unlessReported<T>(work: () => Promise<T>, nothing: T): Promise<T> {
+        try {
+            return await work()
+        } catch (e) {
+            const isUnreadableJournal = e instanceof ManagerError
+                && (e.code === 'BAD_RECORD' || e.code === 'COMMAND_FAILED')
+            if (isUnreadableJournal && problems.length > 0) {
+                return nothing
+            }
+            throw e
+        }
+    }
+
+    const head = await journal.head()
+    const contents = await unlessReported(async () => [...(await journal.contents()).keys()], [])
+    const live = await unlessReported(
+        async () => [...(await journal.records(head)).values()].filter(record => !record.deleted), [])
+
+    const conditions = (hashes: readonly ContentHash[]): Promise<ContentCondition[]> =>
+        mapLimited(hashes, FILES_AT_ONCE, hash => store.condition(hash))
+    const first = await conditions(contents)
+    const suspects = contents.filter((_, index) => first[index] !== 'sound')
+    const unreadable = new Set<string>()
+    const {edited, absent, waitingWithout} = await unlessReported(() => compare(deps, unreadable),
+        {edited: [], absent: [], waitingWithout: async () => ({waiting: [], lastCopies: []})})
+    // Once more: a good copy may have come in meanwhile.
+    const second = await conditions(suspects)
+
+    const found = (condition: ContentCondition): ContentHash[] =>
+        suspects.filter((_, index) => second[index] === condition).sort()
+    const missing = found('missing')
+    const damaged = found('damaged')
+    const bad = new Set([...missing, ...damaged])
+    return {
+        ok: bad.size === 0 && unreadable.size === 0 && problems.length === 0 && (sharesBlocks || !deps.sharesBlocks),
+        missing, damaged, journal: problems, edited, absent, unreadable: [...unreadable].sort(), sharesBlocks,
+        ...await waitingWithout(bad),
+        affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
+    }
+}
