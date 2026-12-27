@@ -168,6 +168,10 @@ export function parseArguments(argv: readonly string[]): Arguments {
         }
         throw new UsageError(`--${name} was given more than once`)
     }
+    // As false they would change nothing, which is not what someone who typed one meant.
+    if (values['archive'] === false || values['no-archive'] === false) {
+        throw new UsageError('The role is set with machine --archive or with machine --no-archive; neither takes false')
+    }
     if (flag('archive') && flag('no-archive')) {
         throw new UsageError('--archive and --no-archive cannot both be given')
     }

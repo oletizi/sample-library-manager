@@ -226,7 +226,7 @@ it('status lists an unreadable file whose size and date are unchanged')
   - `MachineFile` version 2 with `readonly archive: boolean`; version 1 is refused with a message, as no real library exists
   - `Layout` gains `peers` (`peers.json`), `archived` (folder `archived/`), `incoming` (folder `incoming/`) and `syncLock` (`sync.lock`)
   - `loadPeers(file): Promise<readonly Peer[]>`, `savePeers(file, peers): Promise<void>`
-  - `requireAddress(address: string): void`, matching `^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`; `requireProgram(program: string): void`, matching `^[A-Za-z0-9_~./][A-Za-z0-9_ ~./@%+=:,-]*$`. Otherwise `PEER_FAILED`, which says to use a host from the SSH config, or a small script on the other machine
+  - `requireAddress(address: string): void`, matching `^[A-Za-z0-9_][A-Za-z0-9_.-]*(@[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`; `requireProgram(program: string): void`, matching `^[A-Za-z0-9_~./][A-Za-z0-9_ ~./@%+=:,-]*$`. Otherwise `PEER_FAILED`, which says to use a host from the SSH config, or a small script on the other machine
   - `SampleLibrary.machine(): Promise<MachineIdentity>`, `SampleLibrary.setArchive(archive: boolean): Promise<void>`, which holds `sync.lock`. Whoever calls `savePeers` holds it too, from before `loadPeers`
   - CLI: `machine` shows name, ID and role; `machine --archive` and `machine --no-archive` set the role
 

@@ -61,6 +61,23 @@ test('both roles at once, a preview, or an argument are bad usage', async () => 
     expect(await machine()).toMatchObject({archive: false})
 })
 
+test.each([['--archive=false'], ['--archive', 'false'], ['--no-archive=false'], ['--no-archive', 'false']])(
+    '%s is refused, with the two forms that there are', async (...argv) => {
+        const refused = await lab.cli('machine', ...argv, '--json')
+        expect(refused.code).toBe(2)
+        expect(JSON.parse(refused.out).error).toMatchObject({
+            code: 'BAD_USAGE', message: expect.stringMatching(/machine --archive.*machine --no-archive/),
+        })
+        expect(await machine()).toMatchObject({archive: false})
+    })
+
+test('=true says the same as the flag alone', async () => {
+    await lab.ok('machine', '--archive=true')
+    expect(await machine()).toMatchObject({archive: true})
+    await lab.ok('machine', '--no-archive', 'true')
+    expect(await machine()).toMatchObject({archive: false})
+})
+
 test('help tells of it', async () => {
     expect(await lab.ok('--help')).toContain('sample-library machine')
     const help = await lab.ok('machine', '--help')

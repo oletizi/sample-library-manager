@@ -55,6 +55,11 @@ describe('peers.json', () => {
         ['a wrong type', holding({...studio, applied: 'yes'})],
         ['an ID that is none', holding({...studio, machine: {...studio.machine, id: 'x'}})],
         ['a date that is none', holding({...studio, lastSync: 'yesterday'})],
+        ['a number for a date', holding({...studio, lastSync: '1'})],
+        ['a date in words', holding({...studio, lastSync: 'March 5'})],
+        ['a day without a time', holding({...studio, lastSync: '2026-03-05'})],
+        ['a date not as it is written', holding({...studio, lastSync: '2026-03-05T18:30:00Z'})],
+        ['a day that does not exist', holding({...studio, lastSync: '2026-02-30T00:00:00.000Z'})],
         ['a change that is none', holding({...studio, delivered: 'HEAD'})],
         ['a malformed address', holding({...studio, address: '-oProxyCommand=x'})],
         ['a malformed program', holding({...studio, program: 'a; rm b'})],
@@ -85,7 +90,8 @@ describe('what is given to SSH', () => {
         expect(() => requireAddress(address)).not.toThrow()
     })
 
-    test.each(['', '-oProxyCommand=x', '.hidden', '@host', 'a b', 'host;ls', 'host:22', 'ssh://host', 'host\n', '$x'])(
+    test.each(['', '-oProxyCommand=x', '.hidden', '@host', 'a b', 'host;ls', 'host:22', 'ssh://host', 'host\n', '$x',
+        'a@-Fconf', 'a@', 'a@b@c', 'a@.b', 'a@@b'])(
         'refuses the address %j', address => {
             expect(() => requireAddress(address)).toThrow(expect.objectContaining({code: 'PEER_FAILED'}))
             expect(() => requireAddress(address)).toThrow(/SSH config/)

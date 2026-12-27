@@ -6,8 +6,11 @@ import {CHANGE_ID} from "@/manager/journal/change-meta"
 import {UUID} from "@/manager/record"
 import {MachineIdentity, Peer} from "@/manager/sync/types"
 
-/** No leading "-", which SSH would take for an option, and nothing that a shell or rsync reads as more than a name. */
-const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.@-]*$/
+/**
+ * A host, or a user and a host. Neither begins with "-", which SSH would take for an option, also when rsync has split
+ * the two; and nothing that a shell or rsync reads as more than a name.
+ */
+const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(@[A-Za-z0-9_][A-Za-z0-9_.-]*)?$/
 /** The other machine's shell runs this, so it holds no quote, expansion or second command. */
 const PROGRAM = /^[A-Za-z0-9_~./][A-Za-z0-9_ ~./@%+=:,-]*$/
 
@@ -25,6 +28,18 @@ export function requireProgram(program: string): void {
     }
 }
 
+function requireUsable(peers: readonly Peer[]): void {
+    for (const {address, program} of peers) {
+        requireAddress(address)
+        requireProgram(program)
+    }
+}
+
+/** Only the form that toISOString gives, which is how it is written. */
+function isMoment(text: string): boolean {
+    return !Number.isNaN(Date.parse(text)) && new Date(text).toISOString() === text
+}
+
 function isIdentity(value: unknown): value is MachineIdentity {
     return typeof value === 'object' && value !== null
         && Object.keys(value).length === 3
@@ -40,7 +55,7 @@ function isPeer(value: unknown): value is Peer {
         && 'program' in value && typeof value.program === 'string'
         && 'machine' in value && isIdentity(value.machine)
         && 'lastSync' in value
-        && (value.lastSync === null || (typeof value.lastSync === 'string' && !Number.isNaN(Date.parse(value.lastSync))))
+        && (value.lastSync === null || (typeof value.lastSync === 'string' && isMoment(value.lastSync)))
         && 'delivered' in value
         && (value.delivered === null || (typeof value.delivered === 'string' && CHANGE_ID.test(value.delivered)))
         && 'applied' in value && typeof value.applied === 'boolean'
@@ -59,7 +74,7 @@ function isPeersFile(value: unknown): value is PeersFile {
         && 'peers' in value && Array.isArray(value.peers) && value.peers.every(isPeer)
 }
 
-/** The list that the value holds. What is read and what is written both pass here. */
+/** The list that the value holds, if it has the form of one. Addresses and programs are not looked at here. */
 function peersOf(file: string, value: unknown): readonly Peer[] {
     const bad = (reason: string): ManagerError =>
         new ManagerError('BAD_RECORD', `Bad list of known machines ${file}: ${reason}`, [file])
@@ -69,14 +84,6 @@ function peersOf(file: string, value: unknown): readonly Peer[] {
     const {peers} = value
     if (new Set(peers.map(peer => peer.machine.id)).size !== peers.length) {
         throw bad('a machine is listed twice')
-    }
-    for (const {address, program} of peers) {
-        try {
-            requireAddress(address)
-            requireProgram(program)
-        } catch (e) {
-            throw e instanceof ManagerError ? bad(e.message) : e
-        }
     }
     return peers
 }
@@ -98,16 +105,21 @@ export async function loadPeers(file: string): Promise<readonly Peer[]> {
     } catch (e) {
         throw new ManagerError('BAD_RECORD', `Cannot read the list of known machines ${file}: ${String(e)}`, [file])
     }
-    return peersOf(file, value)
+    const peers = peersOf(file, value)
+    try {
+        requireUsable(peers)
+    } catch (e) {
+        // In a file, a bad address is one more way for the list to be bad.
+        throw e instanceof ManagerError
+            ? new ManagerError('BAD_RECORD', `Bad list of known machines ${file}: ${e.message}`, [file]) : e
+    }
+    return peers
 }
 
 /** Replaces the list. Whoever calls this holds `sync.lock`, from before the list was loaded. */
 export async function savePeers(file: string, peers: readonly Peer[]): Promise<void> {
-    // These first, so that whoever gave a bad one is told what to do about it.
-    peers.forEach(({address, program}) => {
-        requireAddress(address)
-        requireProgram(program)
-    })
+    // First, so that whoever gave a bad one is told what to do about it.
+    requireUsable(peers)
     const value = {version: 1, peers} as const
     peersOf(file, value)
     await replaceFile(file, handle => handle.writeFile(`${JSON.stringify(value)}\n`))
