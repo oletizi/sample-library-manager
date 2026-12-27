@@ -44,13 +44,15 @@ These settle what the spec left open or what part 1 handed over. The spec is ame
 
 1. **`join` and taking in old files are two commands.** `join` only makes this machine a member, with a new and empty sample folder. `import <folder>` then compares an old folder with the library. So an interrupted join is finished by `sync`, nothing is written to the shared history before the owner has seen the comparison, and an old folder can be compared again later.
 2. **`import` offers a third choice, "leave".** The spec has "this was moved" and "this is another copy". On a drifted copy the usual truth is that the library was tidied up since, and neither applies.
-3. **A different file at a path the library uses is added beside it** as `kick (other version).wav`. It is told in the preview and is not a conflict in `status`: the two share no history from which a conflict could be worked out. A file that is just an older version of the sample at its path is not added.
-4. **The machine that keeps everything is marked on that machine** with `machine --archive`. It receives every version of all audio. The others learn of the mark when they sync, and remember it. In this part all other machines hold the audio of every live sample; older versions come with `sync --all-versions`.
+3. **A different file at a path the library uses is added beside it** as `kick (other version).wav`. It is told in the preview and is not a conflict in `status`: the two share no history from which a conflict could be worked out. Only audio that the library never had is added this way; an older version of the sample at that path is not. An import that is run again recognises the files it has put beside others.
+4. **The machine that keeps everything is marked on that machine** with `machine --archive`. It receives every version of all audio. The others learn of the mark when they sync, and remember it. In this part all other machines hold the audio of every live sample; older versions come with `sync --all-versions`. The role counts whichever machine connects: an archive that runs `sync` itself fetches every version, also of deleted samples.
 5. **Each machine's choice of folders (part 3) needs format 3.** It is not added now: a format should not be frozen around rules that have not been designed. Nothing is lost by waiting, as no real library exists before part 3 is done.
 6. **Our own changes are checked by the rules that others apply,** before our branch moves. An ordinary change is checked in itself; a merge also by comparing the whole library with its own writes.
 7. **A machine whose history the others refuse joins again** under a new ID into a new folder, and takes its unsent work along with `import`.
-8. **Two locks.** `sync.lock` lasts for the whole sync. The library's lock is taken only while merging and updating the folder, so the owner can keep working during long transfers. What another machine asks of us takes neither, or two machines syncing at once would refuse each other.
+8. **Two locks.** `sync.lock` lasts for the whole sync. The library's lock is taken only while merging and updating the folder, so the owner can keep working during long transfers. What another machine asks of us takes neither, or two machines syncing at once would refuse each other. `connect`, `disconnect` and `machine --archive` take `sync.lock` too, so that a sync never writes back an old list of machines. While a sync runs they are `LOCKED`, and nothing is changed.
 9. **`status` uses no network.** It tells what was true at the last sync, with its date.
+10. **Known is not the same as held.** The journal knows contents whose audio is not on this machine. "Held" and "archived" are only ever said of audio that a machine has confirmed to be in its store after checking its hash, never worked out from the absence of an error.
+11. **`import` stores every sound in the old folder that this machine's store lacks,** also where nothing is recorded because the library knows it already. The next sync takes such audio to the archive, as it does with all versions.
 
 **Left for later:** received merges are not worked out again (a faulty program could drop one of several competing writes unnoticed; its audio stays in the history). `apply` trusts the plan it is given, which matters once a web app exists. Git's packs are not tidied up.
 
@@ -66,13 +68,13 @@ These settle what the spec left open or what part 1 handed over. The spec is ame
 
 1. Take `sync.lock`. Ask each machine for its `hello`, archives first. One that does not answer is noted and passed over.
 2. Send each archive the audio it lacks and we have, in every version.
-3. From each machine: fetch its history to a temporary ref, check it, and keep it as `refs/machines/<its ID>`. Fetch the audio of the samples live there that we lack.
+3. From each machine: fetch its history to a temporary ref, check it, and keep it as `refs/machines/<its ID>`. Fetch the audio of the samples live there that we lack; if we are an archive, or with `--all-versions`, that of every content in the received history.
 4. Merge every received history that our head does not contain, also those delivered here earlier by machines that cannot be reached now.
-5. Fetch the audio that the merged library still lacks, from any machine that has it. Then bring the folder up to date.
+5. Fetch the audio that the merged library still lacks, from any machine that has it: for an archive, or with `--all-versions`, every content in the whole merged history, also of deleted samples and replaced versions; otherwise that of live samples. What no machine had is reported. Then bring the folder up to date.
 6. For each machine: send the audio it lacks (an archive: all versions; others: live samples), then push our head to the inbox ref that its `hello` gave, and ask it to accept that.
-7. Report for each machine what was fetched, sent and delivered, and whether it has applied it.
+7. Report for each machine what was fetched, what it confirmed to hold of what was sent, whether it accepted our history, and whether it has applied it.
 
-A failure with one machine ends the work with that machine only.
+A failure with one machine ends the work with that machine only. The sync as a whole then still exits with 4.
 
 ## File Structure
 
@@ -120,8 +122,11 @@ export interface Peer extends PeerAddress {
 }
 export interface MachineOutcome {
   readonly name: string; readonly address: string
-  readonly reached: boolean; readonly problem: string | null
-  readonly audioFetched: number; readonly audioSent: number
+  readonly reached: boolean
+  readonly problem: string | null          // the first thing asked of this machine that was not done, whatever the cause
+  readonly audioFetched: number
+  readonly audioSent: number               // confirmed by it as held
+  readonly audioUnconfirmed: number        // sent or tried, but not confirmed; any makes a problem
   readonly received: boolean               // its changes are in our library
   readonly delivered: boolean              // it has accepted ours
   readonly applied: boolean                // its library contains ours
@@ -131,12 +136,15 @@ export interface SyncReport {
   readonly affected: number                // samples shown differently here since
   readonly machines: readonly MachineOutcome[]
   readonly missing: readonly LibraryPath[] // no machine that was reached has the audio
+  /** The same for contents that only older versions or deleted samples need. Empty unless every version was asked for. */
+  readonly missingOldVersions: readonly ContentHash[]
   readonly kept: readonly LibraryPath[]
 }
 /** What `status` adds. */
 export interface Sharing {
   readonly unsent: number                  // changes that no other machine has accepted
-  readonly notArchived: readonly LibraryPath[] | null   // null if no archive is known
+  /** Samples with any version that no archive has confirmed, by their present or last path. Null if no archive is known. */
+  readonly notArchived: readonly LibraryPath[] | null
   readonly missing: readonly LibraryPath[]
   readonly unmerged: readonly string[]     // names of machines whose changes were delivered here, not merged
   readonly machines: readonly Peer[]
@@ -219,10 +227,10 @@ it('status lists an unreadable file whose size and date are unchanged')
   - `Layout` gains `peers` (`peers.json`), `archived` (folder `archived/`), `incoming` (folder `incoming/`) and `syncLock` (`sync.lock`)
   - `loadPeers(file): Promise<readonly Peer[]>`, `savePeers(file, peers): Promise<void>`
   - `requireAddress(address: string): void`, matching `^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`; `requireProgram(program: string): void`, matching `^[A-Za-z0-9_~./][A-Za-z0-9_ ~./@%+=:,-]*$`. Otherwise `PEER_FAILED`, which says to use a host from the SSH config, or a small script on the other machine
-  - `SampleLibrary.machine(): Promise<MachineIdentity>`, `SampleLibrary.setArchive(archive: boolean): Promise<void>`
+  - `SampleLibrary.machine(): Promise<MachineIdentity>`, `SampleLibrary.setArchive(archive: boolean): Promise<void>`, which holds `sync.lock`. Whoever calls `savePeers` holds it too, from before `loadPeers`
   - CLI: `machine` shows name, ID and role; `machine --archive` and `machine --no-archive` set the role
 
-- [ ] **Step 1: Write the failing tests:** both files are read back as written; an unknown key, version or malformed address is refused; `-oProxyCommand=x` is refused as an address; `machine --archive` survives reopening the library.
+- [ ] **Step 1: Write the failing tests:** both files are read back as written; an unknown key, version or malformed address is refused; `-oProxyCommand=x` is refused as an address; `machine --archive` survives reopening the library, and is `LOCKED` while another process holds `sync.lock`.
 - [ ] **Step 2: Implement. Step 3: Run the suite; commit** `feat: this machine's role, and the machines it knows`.
 
 ---
@@ -281,17 +289,21 @@ export interface PeerLink {
   /** Those of the contents that it does not hold. */
   lacking(contents: readonly Content[]): Promise<readonly Content[]>
   accept(ref: string): Promise<void>
-  /** Has it check and take in the audio that was sent. Returns what it refused. */
-  adopt(): Promise<readonly ContentHash[]>
+  /** Has it check and take in the audio that was sent, and tell which of these contents its store now holds. */
+  adopt(expected: readonly Content[]): Promise<Adoption>
   /** For rsync and git. */
   readonly ssh: readonly string[]
+}
+export interface Adoption {
+  readonly held: readonly ContentHash[]     // of those expected: stored durably, and the stored file has this hash
+  readonly refused: readonly string[]       // arrived, but not with the content of its name
 }
 export function createPeerLink(peer: PeerAddress, asker: string, deps: {runner: CommandRunner; ssh: readonly string[]}): PeerLink
 export interface PeerService {
   hello(asker: string): Promise<Hello>
   lacking(contents: readonly Content[]): Promise<readonly Content[]>
   accept(asker: string, ref: string): Promise<void>
-  adopt(asker: string): Promise<readonly ContentHash[]>
+  adopt(asker: string, expected: readonly Content[]): Promise<Adoption>
 }
 ```
 
@@ -332,8 +344,8 @@ it('an error of the other machine arrives with its code, message and details')
 **Interfaces:**
 - Produces:
   - `BlobStore.adopt(folder: string): Promise<{adopted: readonly Content[]; refused: readonly string[]}>`: takes in every `aa/<hash>` file whose content matches its name, durably, and removes the rest of the folder
-  - `sendAudio(link, contents, deps): Promise<{sent: readonly Content[]; refused: readonly ContentHash[]}>`
-  - `fetchAudio(link, contents, deps): Promise<{fetched: readonly Content[]; lacking: readonly Content[]}>`
+  - `sendAudio(link, contents, deps): Promise<{confirmed: readonly Content[]; unconfirmed: readonly Content[]}>`. `confirmed` is exactly what `adopt` there returned as `held`; the two together are what was asked for. A batch whose answer is lost is unconfirmed
+  - `fetchAudio(link, contents, deps): Promise<{fetched: readonly Content[]; lacking: readonly Content[]}>`. `fetched` is what our own store adopted; `lacking` is all the rest
   - Batches of at most 1,000 files or 1 GiB, each adopted before the next begins; `onProgress` with a `SyncProgress` after each
 
 - [ ] **Step 1: Write the failing tests**
@@ -343,6 +355,9 @@ it('sends and fetches audio byte for byte, and the stored files are read-only')
 it('takes a file that arrived damaged for refused: it is not stored, and is sent again by the next sync')
 it('a sound file that is stored already stays as it is')
 it('damaged-* files are never sent')
+it('of ten files, three gone from the sender and one damaged on the way: six are confirmed, and four are lacking when asked again')
+it('fetching counts in the same way: six fetched, four lacking')
+it('a file that arrived but whose confirmation was lost is unconfirmed, and the next run does not send it again')
 it('a connection cut in the third batch keeps the first two, and the next run sends only the rest')     // counts files sent
 it('two machines deliver to one at the same time, and all of it arrives')
 it('a machine can fetch from another while that one delivers to it')
@@ -351,7 +366,7 @@ it('is NO_SPACE before anything moves if the disk would keep less than 1 GiB, wi
 it('works with Apple\'s rsync and rsync 3 on either side')     // where both are installed
 ```
 
-- [ ] **Step 2: Implement.** Rsync is run as `rsync -rt --ignore-existing --files-from=<list> -e <ssh> --rsync-path='<program> peer rsync-out <our ID>' <address>:./ <folder>/`, and the other way round with `rsync-in`. What we fetch goes to `incoming/fetched/<their ID>`, what is delivered to `incoming/delivered/<their ID>`. Exit 23 means that some files were not there: adopt what came. Where copies do not share blocks, a file needs twice its size.
+- [ ] **Step 2: Implement.** Rsync is run as `rsync -rt --ignore-existing --files-from=<list> -e <ssh> --rsync-path='<program> peer rsync-out <our ID>' <address>:./ <folder>/`, and the other way round with `rsync-in`. What we fetch goes to `incoming/fetched/<their ID>`, what is delivered to `incoming/delivered/<their ID>`. Exit 23 means that some files were not there: adopt what came. Neither rsync's exit code nor what it prints ever counts as delivery. Where copies do not share blocks, a file needs twice its size.
 - [ ] **Step 3: Run the suite; commit** `feat: move audio between machines`.
 
 ---
@@ -368,7 +383,7 @@ it('works with Apple\'s rsync and rsync 3 on either side')     // where both are
   - `SampleLibrary.sync(options?: {machines?: readonly string[]; allVersions?: boolean; onProgress?: (step: SyncProgress) => void}): Promise<SyncReport>`
   - `SampleLibrary.connect(peer: PeerAddress): Promise<Peer>`, `SampleLibrary.disconnect(name: string): Promise<void>`
   - `LibraryStatus.sharing: Sharing`; `CheckReport.oldVersions: readonly ContentHash[]`, for contents that only older versions need, which count against `ok` only on an archive
-  - CLI: `sync [machines..] [--all-versions]`, `connect <address> [--program <command>]`, `disconnect <machine>`. Exit code 4 if a machine was not reached, audio is missing or a file was kept
+  - CLI: `sync [machines..] [--all-versions]`, `connect <address> [--program <command>]`, `disconnect <machine>`. Exit code 4 if any machine's `problem` is not null (not reached, history refused by either side, another protocol, audio unconfirmed, or anything else), if `missing` or `missingOldVersions` is not empty, or if a file was kept. 0 only if everything asked for was done
 
 - [ ] **Step 1: Write the failing tests for what a sync does**
 
@@ -380,6 +395,9 @@ it('passes changes on: what one machine got from a second reaches a third')
 it('a new version stays out of the folder until its audio is there; the old file stays')
 it('fetches the audio of an edit that wins over a delete, though no machine shows it live')
 it('versions made and replaced offline reach the archive')
+it('an archive that connects gets them too: replaced versions and deleted samples, and its check is ok, though the other never ran sync')
+it('an archive tells which old versions no machine in reach has, exits with 4, and gets them once one that has them is reached')
+it('an old version received from a third machine is fetched from whichever machine has it')
 it('sends a machine that is no archive only the audio of live samples; --all-versions fetches the rest')
 it('with no machine in reach, merges what was delivered earlier and finishes what is pending')
 it('unreachable archive: history is exchanged with the others, and status tells what is not archived')
@@ -399,12 +417,15 @@ it('a second sync on this machine is LOCKED and names the first')
 it('killed at every step, and then run again, ends as if it had not been')
 it('the connection cut at every step: nothing is lost, and the next sync ends right')
 it('a machine whose history is refused is told of with its reason, and the others are synced')
+it('exits with 4 when a machine that was reached refuses our history, has another protocol, or does not confirm audio; the others are synced')
+it('connect, disconnect and machine --archive are LOCKED during a sync, change nothing, and work after it')
+it('what is not confirmed is shown as not archived')
 ```
 
 - [ ] **Step 3: Write the failing tests for `status`:** `unsent`, `notArchived`, `missing` and `unmerged` in each state of the spec's table, with the date of the last sync, and without any network call.
 - [ ] **Step 4: Implement as in "How a sync goes".**
   - Send and fetch by the exact head that was merged, not by the branch, which may move.
-  - Always ask an archive about every content: its earlier answers may be from before it was restored. Its answer replaces `archived/<its ID>`, a sorted list of the hashes that it holds.
+  - Always ask an archive about every content: its earlier answers may be from before it was restored. Its answer replaces `archived/<its ID>`, a sorted list of the hashes that it holds; later in the sync only confirmed contents are added to it. `lacking` looks at name and size, which is enough because nothing gets into a store unchecked; damage since then is for `check` on that machine to find.
   - A change counts as sent if a head in `refs/machines/*`, or one that a machine accepted, contains it.
   - If a history is refused because it is older than what was received before, still do step 6 with that machine.
   - Text for a refused history of our own: join again, and take unsent work along with `import` (decision 7).
@@ -446,6 +467,7 @@ it('writes the config last, and refuses if another library is configured')
 
 **Files:**
 - Create: `src/manager/import-planner.ts`
+- Create: `src/manager/import-source.ts` (reading the old folder, and checking it again)
 - Modify: `src/manager/{types,sample-library,record-planner,plan-input}.ts`, `src/manager/journal/{git-journal,journal-reader}.ts`, `src/cli/{args,commands,output}.ts`
 - Test: `test/unit/manager/import-planner.test.ts`, `test/integration/manager/library-import.test.ts`, `test/integration/cli/cli-import.test.ts`
 
@@ -456,16 +478,25 @@ it('writes the config last, and refuses if another library is configured')
 export type ImportChoice = 'moved' | 'copies' | 'leave'
 // Operation gains:
 | { kind: 'import'; source: string; choices: readonly {folder: LibraryPath; choice: ImportChoice}[] }   // '' means all of it
-// Plan gains `readonly comparison: Comparison | null`, null for other operations:
+// Plan gains `readonly comparison: Comparison | null` and `readonly sources: readonly SourceFile[]` (every file
+// that was read), null and empty for other operations:
+export interface SourceFile { readonly path: LibraryPath; readonly content: Content; readonly seen: Seen }
 export interface Comparison {
-  readonly same: number                                   // same path, same content
+  readonly same: number                                   // same path, same content, or put beside it by an earlier import
   readonly older: readonly LibraryPath[]                  // an earlier version of the sample at that path: nothing to do
   readonly added: readonly LibraryPath[]                  // content that the library never had
   readonly besides: readonly {path: LibraryPath; as: LibraryPath}[]
   readonly elsewhere: readonly ElsewhereGroup[]
   readonly unusable: readonly string[]                    // links, special and unreadable files, and names the library cannot have
-  /** Every file was read, and the store holds its content. */
+  /** Known to the library or not, this machine's store has no sound copy of these now. An import stores them. */
+  readonly notHeld: readonly LibraryPath[]
+  /**
+   * Every file was read, none is unusable, the library's history knows the content of each, and this machine's
+   * store has a copy of each whose hash was checked just now.
+   */
   readonly allHeld: boolean
+  /** Files whose content no archive has confirmed, as of the last sync. Null if no archive is known. */
+  readonly notArchived: number | null
 }
 export interface ElsewhereGroup {
   readonly folder: LibraryPath                            // in the source
@@ -474,39 +505,60 @@ export interface ElsewhereGroup {
 }
 ```
 
+  - `ApplyResult` gains `readonly comparison: Comparison | null`: for an import, how the source stands after it
   - `Journal.contentsBySample(): Promise<ReadonlyMap<SampleId, ReadonlySet<ContentHash>>>`, over the whole history
   - CLI: `import <folder> [--moved <folder>]… [--copies <folder>]… [--leave <folder>]… [--dry-run]`
 
-**What becomes of a file**, by the first line that fits. Paths are compared by `pathKey`.
+**What becomes of a file** is settled in three passes over the whole source. Paths are compared by `pathKey`, files are taken in order of path, and no place is given out before the last pass.
+
+*First, what each file is,* by the first line that fits:
 
 | The library has | Result |
 |---|---|
 | That content live at that path | `same` |
 | A live sample at that path that once had that content | `older` |
-| Another live sample at that path | `besides`: added as `<name> (other version)`, numbered if need be |
+| That content live at `<name> (other version)`, with or without a number, beside that path | `same`: an earlier import put it there |
 | That content live at other paths, or only in its past | `elsewhere`: the choice for the most specific folder given |
-| Neither | `added` |
+| None of these: content that it never had | new |
 
-`moved` moves the sample with that content that the source has no file for at the sample's own path, the first by path if there are several, each once. `copies` adds a sample. `leave` does nothing. Without a sample to move, only the other two are open for that file, and it stays undecided until one is given.
+*Second, what moves.* A sample that made a file `same` or `older` stays where it is. Each file with the choice `moved` gets, of the other live samples with its content, the first by path, each sample once. All these moves count as made at once, so two samples can change places, and longer rings work too. A move whose destination is still taken by a sample that does not move away is dropped, and this is repeated until no more are dropped, since a dropped one keeps its own place taken. A file without a move left has only `copies` and `leave` open, and stays undecided until one is given.
+
+*Third, places.* With the moves made, each new file and each file with the choice `copies` gets its own path if that is free, and is listed under `added` if it is new. Otherwise it goes beside it as `<name> (other version)`, numbered if need be, and is listed under `besides`. Places given to earlier files of this import count as taken. A file below what is a file in the library is `unusable`. `leave` records nothing, is not remembered, and is asked again by the next import.
+
+**What is stored.** Whatever a file is called above, its content is stored if this machine's store has no sound copy of it. If nothing else is to be done, no change is recorded and the head stays.
+
+**Applying** reads the source again. Another set of files, or a file whose content differs from the plan, even with the same size and date, is `STALE_PLAN`, and nothing is recorded. What is stored is a copy whose own hash was compared with the plan.
 
 - [ ] **Step 1: Write the failing unit tests,** one for each line of the table and each choice, then:
 
 ```ts
 it('two copies of one sound in the source, one of them where the library has it: the other is no move')
-it('swapped names are two moves')
+it('swapped names are two moves, and a ring of three is three')                       // in one folder, with 'moved'
+it('swapped names where only one of the two folders is given as moved: neither moves, and the first stays undecided')
+it('a new sound at a path that a move leaves free is added there, not beside it')
+it('a move onto a sample that stays is not offered; copies puts the file beside it')
 it('a choice for a folder holds for what is below it, and one for a deeper folder wins there')
 it('nothing is applied while a choice is open: NEEDS_CONFIRMATION, naming the folders')
 it('moves and additions are one change, and one undo reverses both')
 it('a source inside the library folder or its data, or around it, is refused')
-it('allHeld is true after an import with no unusable files, whatever was left, and false if a file was changed since')
-it('running it again finds nothing to add')
+it('an older version, a left file and a live sample whose audio is not here: the preview lists them as notHeld and allHeld is false')
+it('importing them stores the audio byte for byte, records nothing, leaves the head, and then allHeld is true')
+it('audio stored that way reaches the archive with the next sync')
+it('a damaged stored copy counts as not held, and an import replaces it')
+it('a dry run writes nothing, neither to the store nor to the journal')
+it('allHeld is false with an unusable file, or an open choice for content that is not held')
+it('a file altered between plan and apply with its size and date kept is STALE_PLAN, also if it was same, older or left')
+it('a file that came or went between plan and apply is STALE_PLAN')
+it('running it again after additions, copies and moves finds nothing to add and nothing to choose')
+it('running it again after a file was put beside another adds no "(other version) 2"')
+it('two old folders with different sounds at one path give two versions beside it, and neither is added again')
 it('the source is never written to')
 ```
 
-  `leave` counts as held, since the store has that audio. A source file altered between plan and apply is `STALE_PLAN`, as with `add`.
+  The swap and the repeated import run against a real library too, with the folder checked and one undo after it.
 
 - [ ] **Step 2: Implement.** The change is of kind `add`, with a summary such as "Import 312 samples and move 40, from an older copy", without the folder's path.
-- [ ] **Step 3: The preview** gives the count of each group, the first files of each, and for every open folder the words to type. Last comes one of: "Every file in <folder> is in the library", or how many are not and why.
+- [ ] **Step 3: The preview** gives the count of each group, the first files of each, and for every open folder the words to type. Last comes how the old folder stands, before and again after an import: "The audio of every file in <folder> is in this machine's library" only if `allHeld`, or else how many are not and why. Below it, how many of them the archive has not confirmed, with "run sync", or that no archive is known. It never says that the folder can be deleted.
 - [ ] **Step 4: Run the suite; commit** `feat: compare an old folder with the library and take in what it lacks`.
 
 ---
@@ -516,8 +568,8 @@ it('the source is never written to')
 **Files:**
 - Create: `test/integration/sync/session-sync-random.test.ts`
 
-- [ ] **Step 1: Write it.** Three to five machines on one computer, one an archive. Random steps: every kind of change; an edit in the folder left unrecorded; `sync` with one or all; a machine out of reach; a killed sync; a cut connection; damaged audio on the way; a machine wiped and joined again; the archive put back to an earlier copy. Then all are reachable, and each syncs until nothing is new.
-- [ ] **Step 2: At the end check** that all have the same records, conflicts and folder, apart from unrecorded edits, which are all still there; that the archive holds every version that any surviving machine had; that `check` is clean on each; that no temporary ref, inbox ref or incoming file is left.
+- [ ] **Step 1: Write it.** Three to five machines on one computer, one an archive. Random steps: every kind of change; an edit in the folder left unrecorded; `sync` with one or all; a machine out of reach; a killed sync; a cut connection; damaged audio on the way; an old folder imported twice; a machine wiped and joined again; the archive put back to an earlier copy. Then all are reachable, and each syncs until nothing is new.
+- [ ] **Step 2: At the end check** that all have the same records, conflicts and folder, apart from unrecorded edits, which are all still there; that the archive holds every version that any surviving machine had, also in runs where only the archive connects; that `check` is clean on each; that no temporary ref, inbox ref or incoming file is left.
 - [ ] **Step 3: Keep the suite's share under a minute; run 200 seeds once, split over processes.** Commit `test: random sessions of several machines over SSH`.
 
 ---

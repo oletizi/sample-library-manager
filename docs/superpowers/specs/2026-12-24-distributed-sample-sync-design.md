@@ -175,8 +175,10 @@ Each machine moves only its own head of the journal. Each machine has a permanen
 `sync` does this:
 
 1. Send the full machine any audio it lacks and this machine has, including old versions and audio that came from others. Audio is verified by hash on arrival, under a temporary name.
-2. Fetch the others' history, and the audio for the folders held here, and merge. Then update the folder. An old file stays until its replacement has arrived and been verified.
+2. Fetch the others' history, and the audio for the folders held here, and merge. The full machine fetches every version in the merged history, also of deleted samples, so it does not matter which machine connects. Then update the folder. An old file stays until its replacement has arrived and been verified.
 3. Send the others the audio they need, then the merged history.
+
+Audio counts as delivered only once the receiving machine has confirmed that it is stored and verified. If anything asked of a machine was not done, `sync` goes on with the others and ends with an error code.
 
 The full machine is marked as such on that machine, and the others learn it when they sync. If it is unreachable, history is still exchanged, so a record can arrive before its audio. `status` therefore tells these apart:
 
@@ -225,12 +227,14 @@ The first library is created with `init` on the machine with the most complete c
 2. `import` compares an older copy with the library by content, and adds what the library lacks:
 
 - **Same path, same content:** already in the library.
-- **Same path, an earlier version of that sample:** already in the library's history. Nothing is done.
-- **Same path, other content:** both are kept. The file is added beside the sample, named "(other version)". The two share no history, so `status` does not list this as a conflict.
-- **Same content, different path:** the owner chooses, folder by folder, between "this was moved", "this is another copy" and "leave it as the library has it". So too for content that the library has only in its past. Nothing is collapsed silently.
+- **Same path, an earlier version of that sample:** already in the library's history. Nothing is recorded.
+- **Same path, other content:** both are kept. The file is added beside the sample, named "(other version)". The two share no history, so `status` does not list this as a conflict. Importing again does not add it twice.
+- **Same content, different path:** the owner chooses, folder by folder, between "this was moved", "this is another copy" and "leave it as the library has it". So too for content that the library has only in its past. Samples that have changed places are two moves. Nothing is collapsed silently.
 - **New content:** added.
 
-`import` shows this as a preview and changes nothing until confirmed. All of it is one change, which `undo` reverses. The older copy is only read. Before the owner retires it, `import --dry-run` confirms that the content of every file in it is in the library.
+`import` shows this as a preview and changes nothing until confirmed. All of it is one change, which `undo` reverses. The older copy is only read.
+
+The journal can know audio that this machine does not have. `import` therefore also stores every sound in the older copy that is not in this machine's store, even where it records nothing. Before the owner retires the copy, `import --dry-run` reads all of it again and tells whether this machine's store has a verified copy of every file's content, and separately how much of that the full machine has not confirmed yet.
 
 A machine whose history the others refuse, or that was wiped, joins again in the same way.
 
