@@ -24,6 +24,10 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
+      # For the tests, which start an sshd of their own as an ordinary user. No service has to run.
+      - name: Install sshd and rsync
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y openssh-server rsync
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build --if-present

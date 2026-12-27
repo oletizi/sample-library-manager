@@ -43,6 +43,12 @@ export interface SyncReport {
     readonly missingOldVersions: readonly ContentHash[]
     readonly kept: readonly LibraryPath[]
 }
+/** How far the audio is that moves between this machine and another. */
+export interface SyncProgress {
+    readonly machine: string; readonly direction: 'fetching' | 'sending'
+    readonly files: number; readonly ofFiles: number
+    readonly bytes: number; readonly ofBytes: number
+}
 /** What `status` adds. */
 export interface Sharing {
     readonly unsent: number                  // changes that no other machine has accepted

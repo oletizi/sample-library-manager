@@ -1,0 +1,303 @@
+import fs from "node:fs"
+import path from "node:path"
+import {inboxRef} from "@/manager/journal/passing-refs"
+import {withLock} from "@/manager/lock"
+import {ManagerError} from "@/manager/errors"
+import {createPeerLink, PeerLink} from "@/manager/sync/peer-link"
+import {Content} from "@/manager/types"
+import {carryOut, refusal, runner} from "../manager/library-lab"
+import {journalOf} from "../manager/twin-lab"
+import {hashOf} from "../manager/sample-folder"
+import {compiledCli} from "./compiled-cli"
+import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
+import {createSshLab, NO_SUCH_HOST, NOT_KNOWN, NOT_LET_IN, NOT_LISTENING, OTHER_KEY} from "./ssh-lab"
+
+const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare!'}
+const contentOf = (text: string): Content => ({hash: hashOf(text), size: text.length})
+
+let lab: MachineLab
+let studio: LabMachine
+let laptop: LabMachine
+let link: PeerLink
+beforeAll(async () => {
+    lab = await createMachineLab()
+    studio = await lab.machine('studio', FILES)
+    laptop = lab.twin(studio, 'laptop')
+    link = lab.link(laptop, studio)
+}, LAB_TIMEOUT)
+afterAll(async () => {
+    await lab?.cleanUp()
+})
+
+/** What the laptop asks with when the address or the program is another one. */
+function asking(changed: {address?: string; program?: string}, asker = laptop.id): PeerLink {
+    return createPeerLink({...studio.peer, ...changed}, asker, {runner, ssh: lab.ssh})
+}
+
+/** A program that prints this and ends so. */
+function answering(name: string, text: string, status = 0): PeerLink {
+    const file = path.join(lab.sshLab.home, `${name}.txt`)
+    fs.writeFileSync(file, text)
+    return asking({program: lab.script(name, `cat '${file}'`, `exit ${status}`)})
+}
+
+function expectNamed(error: ManagerError, ...parts: readonly string[]): void {
+    parts.forEach(part => expect(error.message).toContain(part))
+}
+
+describe('asking another machine', () => {
+    it('hello tells who it is, its role, its head and its library', async () => {
+        const journal = await studio.journal()
+        const [head, library] = [await journal.head(), await journal.firstChange()]
+        const hello = await link.hello()
+        expect(hello).toEqual({
+            protocol: 1, format: '2', library, head, received: null,
+            machine: {id: studio.id, name: 'studio', archive: false},
+            journal: journalOf(studio), inbox: expect.stringMatching(new RegExp(`^refs/inbox/${laptop.id}/\\d+-`)),
+            freeBytes: expect.any(Number), sharesBlocks: expect.any(Boolean),
+        })
+        expect(hello.freeBytes).toBeGreaterThan(0)
+
+        await (await studio.open()).setArchive(true)
+        expect((await link.hello()).machine.archive).toBe(true)
+        await (await studio.open()).setArchive(false)
+    })
+
+    it('a host whose key is not known is UNREACHABLE, and the message says to log in once with ssh to compare the key', async () => {
+        const error = await refusal(asking({address: NOT_KNOWN}).hello())
+        expect(error).toMatchObject({code: 'UNREACHABLE', details: [expect.stringContaining('Host key verification failed')]})
+        expectNamed(error, 'Log in once', `ssh ${NOT_KNOWN}`, 'ompare the key')
+    })
+
+    it('a host with another key than before is UNREACHABLE, and the message does not say to accept it', async () => {
+        const error = await refusal(asking({address: OTHER_KEY}).hello())
+        expect(error.code).toBe('UNREACHABLE')
+        expectNamed(error, OTHER_KEY, 'not the one that it had before')
+        expect(error.message).not.toContain('Log in once')
+    })
+
+    it('a refused connection and an unknown host are UNREACHABLE, with what ssh said', async () => {
+        for (const [address, said] of [[NOT_LISTENING, 'Connection refused'], [NO_SUCH_HOST, 'Could not resolve hostname']]) {
+            const error = await refusal(asking({address}).hello())
+            expect(error).toMatchObject({code: 'UNREACHABLE', details: [expect.stringContaining(said)]})
+            expectNamed(error, address, said)
+        }
+    })
+
+    it('a machine that does not take our key is UNREACHABLE, and the message says that no password can be typed', async () => {
+        const error = await refusal(asking({address: NOT_LET_IN}).hello())
+        expect(error.code).toBe('UNREACHABLE')
+        expectNamed(error, NOT_LET_IN, 'password', 'key')
+    })
+
+    it('a machine without our program is PEER_FAILED: names the command that failed, and --program', async () => {
+        const error = await refusal(asking({program: '/nowhere/sample-library'}).hello())
+        expect(error.code).toBe('PEER_FAILED')
+        expectNamed(error, 'studio', '/nowhere/sample-library peer hello', '--program')
+    })
+
+    it('a program there that cannot find node is PEER_FAILED, and the message says what to give to --program', async () => {
+        const main = await compiledCli()
+        for (const program of [main, `node ${main}`]) {
+            const error = await refusal(asking({program: `env PATH=/nowhere ${program}`}).hello())
+            expect(error.code).toBe('PEER_FAILED')
+            expectNamed(error, 'studio', 'Node', '--program "/', 'main.js')
+        }
+    })
+
+    it('knows how the shells say that there is no Node, and does not take a folder of that name for it', async () => {
+        const failing = (said: string): Promise<ManagerError> =>
+            refusal(asking({program: lab.script('no-node', `echo "${said}" >&2`, 'exit 127')}).hello())
+        for (const said of ['zsh:1: command not found: node', 'bash: line 1: node: command not found', 'sh: 1: node: not found',
+            'env: ‘node’: No such file or directory', 'bash: /opt/bin/node: No such file or directory', 'fish: Unknown command: node']) {
+            expectNamed(await failing(said), 'do not find Node')
+        }
+        const other = await failing('bash: /opt/node/bin/sample-library: No such file or directory')
+        expect(other.message).not.toContain('do not find Node')
+        expectNamed(other, 'was not found on studio', '--program')
+    })
+
+    it('any other failure of the program there is PEER_FAILED, with the command and what it said', async () => {
+        const error = await refusal(asking({program: lab.script('broken', 'echo "it is broken" >&2', 'exit 7')}).hello())
+        expect(error).toMatchObject({code: 'PEER_FAILED', details: ['it is broken\n']})
+        expectNamed(error, 'studio', 'broken peer hello', '7', 'it is broken', '--program')
+    })
+
+    it('a shell that prints a greeting is PEER_FAILED: says so and quotes its first line', async () => {
+        const greeting = await createSshLab({greeting: 'Welcome to the studio!\nHave fun.'})
+        try {
+            const greeted = (program: string) =>
+                createPeerLink({address: 'studio', program}, laptop.id, {runner, ssh: greeting.ssh})
+            const error = await refusal(greeted(studio.peer.program).hello())
+            expect(error.code).toBe('PEER_FAILED')
+            expectNamed(error, 'studio', 'printed', '"Welcome to the studio!"')
+            // Whatever else is wrong, that is told first where both can be seen.
+            const alsoFailing = await refusal(greeted(studio.peer.program).accept('refs/heads/main'))
+            expectNamed(alsoFailing, '"Welcome to the studio!"')
+            expectNamed(await refusal(greeted('/nowhere/sample-library').hello()), '--program')
+        } finally {
+            await greeting.stop()
+        }
+    })
+
+    it('a machine without a library there gives NO_LIBRARY, naming the machine', async () => {
+        const main = await compiledCli()
+        const program = lab.script('empty', `SAMPLE_LIBRARY_CONFIG=/nowhere/config.json exec '${process.execPath}' '${main}' "$@"`)
+        const error = await refusal(asking({address: 'attic', program}).hello())
+        expect(error.code).toBe('NO_LIBRARY')
+        expectNamed(error, 'attic', '/nowhere/config.json')
+    })
+
+    it('another protocol or journal format says on which machine to update the program', async () => {
+        const hello = await link.hello()
+        const [there, here] = ['Update sample-library on studio', 'Update sample-library on this machine']
+        for (const [changed, advice] of [
+            [{protocol: 2}, here], [{protocol: 0}, there], [{format: '3'}, here], [{format: '1'}, there],
+            // Whatever else a newer program says, this comes first.
+            [{protocol: 2, more: true}, here],
+        ] as const) {
+            const error = await refusal(answering('other-version', JSON.stringify({...hello, ...changed})).hello())
+            expect(error.code).toBe('PEER_FAILED')
+            expectNamed(error, advice)
+        }
+    })
+
+    it("our own ID there is refused: it is a copy of this machine's data, and has to join instead", async () => {
+        const error = await refusal(asking({}, studio.id).hello())
+        expect(error.code).toBe('PEER_FAILED')
+        expectNamed(error, 'studio', 'copy', 'join')
+    })
+
+    it('lacking answers for 20,000 contents', async () => {
+        const others = Array.from({length: 20_000}, (_, index) => contentOf(`other ${index}`))
+        const {hash} = contentOf('snare!')
+        const asked = [contentOf('kick'), ...others, contentOf('snare!'), {hash, size: 7}]
+        expect(await link.lacking(asked)).toEqual([...others, {hash, size: 7}])
+        expect(await link.lacking([contentOf('kick')])).toEqual([])
+        expect(await link.lacking([])).toEqual([])
+    })
+
+    it('works with a library folder that has spaces, quotes and $ in its path', async () => {
+        const journal = journalOf(studio)
+        ;[' ', "'", '"', '$'].forEach(odd => expect(journal).toContain(odd))
+        await carryOut(await studio.open(), {kind: 'move', from: 'Drums/kick.wav', to: 'Drums/bass.wav'})
+        const [ours, theirs] = [await laptop.journal(), await studio.journal()]
+        const before = await link.hello()
+        expect(before.journal).toBe(journal)
+
+        // To us, by a fetch.
+        const source = {kind: 'ssh', address: studio.name, journal: before.journal, ssh: link.ssh} as const
+        expect(await ours.receive(source, before.machine.id)).toBe(before.head)
+        expect((await ours.received()).get(studio.id)).toBe(await theirs.head())
+
+        // To them, by a push that their program then accepts.
+        await carryOut(await laptop.open(), {kind: 'move', from: 'Drums/snare.wav', to: 'Drums/rim.wav'})
+        const head = await ours.head()
+        await ours.deliver(head, source, before.inbox)
+        expect((await theirs.received()).size).toBe(0)
+        await link.accept(before.inbox)
+        expect((await theirs.received()).get(laptop.id)).toBe(head)
+        expect(await link.hello()).toMatchObject({received: head, head: before.head})
+    })
+
+    it('an error of the other machine arrives with its code, message and details', async () => {
+        const ref = inboxRef(laptop.id, new Date())
+        const nothing = await refusal(link.accept(ref))
+        expect(nothing).toMatchObject({code: 'NOT_FOUND', details: [ref]})
+        expectNamed(nothing, 'studio', 'has delivered nothing')
+        expect(await refusal(link.accept('refs/heads/main'))).toMatchObject({code: 'JOURNAL_REFUSED', details: ['refs/heads/main']})
+    })
+
+    it('an error of a kind that we do not know is PEER_FAILED, with what it says', async () => {
+        const text = JSON.stringify({error: {code: 'OUT_OF_COFFEE', message: 'There is no coffee', details: ['a cup']}})
+        const error = await refusal(answering('odd-error', text, 1).hello())
+        expect(error).toMatchObject({code: 'PEER_FAILED', details: ['a cup']})
+        expectNamed(error, 'studio', 'There is no coffee', 'OUT_OF_COFFEE')
+    })
+
+    it('an answer that is not just what we asked for is PEER_FAILED', async () => {
+        const hello = await link.hello()
+        const wrong = [
+            '', 'null', '[]', '{}', '"hello"', '{"protocol":1', JSON.stringify({error: 'no'}),
+            ...[
+                {format: 2}, {library: 'x'}, {head: `${hello.head}\n`}, {received: 'main'}, {journal: 'journal'}, {journal: '/a\0b'},
+                {inbox: 'refs/heads/main'}, {inbox: inboxRef(studio.id, new Date())}, {freeBytes: -1}, {freeBytes: '1'},
+                {sharesBlocks: 1}, {machine: {...hello.machine, id: 'x'}}, {machine: {...hello.machine, id: laptop.id}},
+                {machine: null}, {more: 1},
+            ].map(changed => JSON.stringify({...hello, ...changed})),
+        ]
+        for (const text of wrong) {
+            expect([text, (await refusal(answering('wrong', text).hello())).code]).toEqual([text, 'PEER_FAILED'])
+        }
+        const kick = contentOf('kick')
+        const line = `${kick.hash} ${kick.size}`
+        expect(await answering('right', JSON.stringify({asked: 1, lacking: [line]})).lacking([kick])).toEqual([kick])
+        for (const value of [
+            {}, {lacking: [line]}, {asked: 1, lacking: 'x'}, {asked: 1, lacking: [1]}, {asked: 1, lacking: [`${hashOf('x')} 1`]},
+            {asked: 1, lacking: [], more: 1}, [line],
+            // Something there read a part of what we asked, so what it does not name can still be lacking.
+            {asked: 0, lacking: []},
+        ]) {
+            expect((await refusal(answering('wrong', JSON.stringify(value)).lacking([kick]))).code).toBe('PEER_FAILED')
+        }
+        for (const value of [null, {}, {accepted: 'refs/heads/main'}]) {
+            const accepted = answering('wrong', JSON.stringify(value)).accept(inboxRef(laptop.id, new Date()))
+            expect((await refusal(accepted)).code).toBe('PEER_FAILED')
+        }
+    })
+
+    it('endless output is PEER_FAILED, on either stream, and is cut off', async () => {
+        for (const [name, line] of [['endless', 'exec yes'], ['endless-errors', 'exec yes >&2']]) {
+            const error = await refusal(asking({program: lab.script(name, line)}).hello())
+            expect(error.code).toBe('PEER_FAILED')
+            expectNamed(error, 'studio', 'far more')
+            expect(error.details.join('').length).toBeLessThan(100_000)
+        }
+    })
+
+    it('answers while the lock of the library and the sync lock are held there', async () => {
+        await withLock(path.join(studio.data, 'lock'), 'testing', () =>
+            withLock(path.join(studio.data, 'sync.lock'), 'testing', async () => {
+                expect((await link.hello()).machine.id).toBe(studio.id)
+                expect(await link.lacking([contentOf('kick')])).toEqual([])
+                const [journal, {inbox}] = [await laptop.journal(), await link.hello()]
+                await journal.deliver(await journal.head(), {address: 'studio', journal: journalOf(studio), ssh: link.ssh}, inbox)
+                await link.accept(inbox)
+            }))
+    })
+
+    it('refuses an address, a program or an ID of its own that cannot be used, before it connects', () => {
+        for (const bad of [{address: '-oProxyCommand=x'}, {program: 'x; rm y'}, {program: '$(x)'}]) {
+            expect(() => asking(bad)).toThrow(ManagerError)
+        }
+        expect(() => asking({}, "x'; y")).toThrow(ManagerError)
+    })
+
+    it('gives rsync and git the options that every connection has', () => {
+        expect(link.ssh.slice(0, lab.ssh.length)).toEqual(lab.ssh)
+        for (const option of ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'ConnectTimeout=10', 'ServerAliveInterval=15',
+            'ServerAliveCountMax=4', 'ClearAllForwardings=yes']) {
+            expect(link.ssh[link.ssh.indexOf(option) - 1]).toBe('-o')
+        }
+        expect(link.ssh).toContain('-T')
+    })
+})
+
+describe('a journal that cannot be shared', () => {
+    it.each([
+        ['shallow', 'shallow', (journal: string, head: string) => fs.writeFileSync(path.join(journal, 'shallow'), `${head}\n`)],
+        ['grafted', 'grafts', (journal: string, head: string) => {
+            fs.mkdirSync(path.join(journal, 'info'), {recursive: true})
+            fs.writeFileSync(path.join(journal, 'info', 'grafts'), `${head}\n`)
+        }],
+        ['with a .git in it', '.git', (journal: string) => fs.mkdirSync(path.join(journal, '.git'))],
+        ['not bare', 'bare', (journal: string) =>
+            fs.appendFileSync(path.join(journal, 'config'), '\n[core]\n\tbare = false\n')],
+    ])('hello refuses one that is %s, and names the cause', async (_, cause, spoil) => {
+        const attic = lab.twin(studio, 'attic')
+        spoil(journalOf(attic), await (await attic.journal()).head())
+        const error = await refusal(lab.link(laptop, attic).hello())
+        expect(error.code).toBe('JOURNAL_REFUSED')
+        expectNamed(error, 'attic', cause)
+    })
+})
