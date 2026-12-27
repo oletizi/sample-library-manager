@@ -10,7 +10,7 @@ import {FolderEntry, saveState} from "@/manager/folder-state"
 import {createJournal} from "@/manager/journal/git-journal"
 import {dataLayout, findFolder, Layout, onOtherDisk, statsIfAny} from "@/manager/layout"
 import {withLock} from "@/manager/lock"
-import {saveMachine} from "@/manager/machine-file"
+import {requireMachineName, saveMachine} from "@/manager/machine-file"
 import {findClashes, hasTooLongName} from "@/manager/paths"
 import {samples} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
@@ -110,6 +110,7 @@ async function build(folder: string, partial: string, files: readonly DiskFile[]
  */
 export async function makeLibrary(
     folder: string, options: InitOptions, runner: CommandRunner, now: () => Date, freeBytes?: FreeBytes): Promise<Layout> {
+    requireMachineName(options.machineName)
     const layout = await findFolder(folder)
     const parent = path.dirname(layout.data)
     if ((await stat(layout.folder)).dev !== (await stat(parent)).dev) {

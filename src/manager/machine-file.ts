@@ -15,12 +15,29 @@ export interface MachineFile {
     readonly archive: boolean
 }
 
+const NAME_LIMIT = 255
+/** Line breaks and other control characters, and halves of characters. */
+const NOT_IN_NAMES = /[\p{Cc}\p{Zl}\p{Zp}\p{Cs}]/u
+
+/** What a machine can be called, here and on every other machine that is told of it. */
+export function isMachineName(name: string): boolean {
+    return name.length <= NAME_LIMIT && name.trim() !== '' && !NOT_IN_NAMES.test(name)
+}
+
+export function requireMachineName(name: string): void {
+    if (!isMachineName(name)) {
+        const shown = JSON.stringify(name.slice(0, NAME_LIMIT))
+        throw new ManagerError('BAD_RECORD', `Not a name for a machine: ${shown}. Give one with --name, of 1 to ${NAME_LIMIT} `
+            + 'characters and without line breaks')
+    }
+}
+
 function isMachineFile(value: unknown): value is MachineFile {
     return typeof value === 'object' && value !== null
         && Object.keys(value).length === 5
         && 'version' in value && value.version === 2
         && 'id' in value && typeof value.id === 'string' && UUID.test(value.id)
-        && 'name' in value && typeof value.name === 'string'
+        && 'name' in value && typeof value.name === 'string' && isMachineName(value.name)
         && 'sharesBlocks' in value && typeof value.sharesBlocks === 'boolean'
         && 'archive' in value && typeof value.archive === 'boolean'
 }

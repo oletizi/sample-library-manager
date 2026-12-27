@@ -4,6 +4,7 @@ import {requireAddress, requireProgram} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, replaceFile} from "@/manager/files"
 import {CHANGE_ID} from "@/manager/journal/change-meta"
+import {isMachineName} from "@/manager/machine-file"
 import {UUID} from "@/manager/record"
 import {MachineIdentity, Peer} from "@/manager/sync/types"
 
@@ -23,7 +24,7 @@ export function isIdentity(value: unknown): value is MachineIdentity {
     return typeof value === 'object' && value !== null
         && Object.keys(value).length === 3
         && 'id' in value && typeof value.id === 'string' && UUID.test(value.id)
-        && 'name' in value && typeof value.name === 'string'
+        && 'name' in value && typeof value.name === 'string' && isMachineName(value.name)
         && 'archive' in value && typeof value.archive === 'boolean'
 }
 
