@@ -17,8 +17,17 @@ interface KillPlan {
 let plan: KillPlan | null = null
 let left = 0
 let dead = false
+/** Told of each operation that is done, by its number from 1. */
+let watcher: ((done: number) => void) | null = null
+let begun = 0
 
 export async function gate<R>(work: () => Promise<R>, kind: OperationKind = 'other'): Promise<R> {
+    if (watcher) {
+        const [tell, number] = [watcher, ++begun]
+        const result = await work()
+        tell(number)
+        return result
+    }
     if (!plan) {
         return work()
     }
@@ -50,6 +59,17 @@ export async function runAndKill(killPlan: KillPlan, work: () => Promise<unknown
         plan = null
     }
     return dead
+}
+
+/** Runs the work without killing it, and tells of each operation after it, by the number that a kill plan would give it. */
+export async function runAndWatch(work: () => Promise<unknown>, onDone: (done: number) => void): Promise<void> {
+    watcher = onDone
+    begun = 0
+    try {
+        await work()
+    } finally {
+        watcher = null
+    }
 }
 
 /** In place of node:fs/promises, for jest.mock. */

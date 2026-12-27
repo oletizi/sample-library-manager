@@ -2,7 +2,7 @@
  * Random sessions with three machines that change one library and merge at random, two at a time, without all the audio,
  * stopped at random steps or killed at random file operations, while their owners edit files that are not recorded. Some
  * files hold the same audio, and some trade places. In the end they merge in any order until nothing is new.
- * SESSION_SEEDS=<first>:<count> runs other seeds than the usual ones.
+ * The tests that run them must mock node:fs/promises with the kill switch.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -11,7 +11,7 @@ import {mergeHistory} from "@/manager/merge/history-merger"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {Operation, SampleRecord} from "@/manager/types"
 import {runAndKill} from "./kill-switch"
-import {Contents, createLibraryLab, hashes, isStop, LibraryLab, listed, stoppingAt} from "./library-lab"
+import {hashes, isStop, listed, stoppingAt} from "./library-lab"
 import {createRandom, Random} from "./random"
 import {hashOf} from "./sample-folder"
 import {
@@ -19,10 +19,7 @@ import {
 } from "./session-checks"
 import {createOwner, FOLDERS, NAMES} from "./session-owner"
 import {checkBases, checkPlan, editsOutOfPlace, forgetState, setApart, writeAsOwner} from "./session-origins"
-import {createTwin, deliver, journalOf, machineOf, stateOf} from "./twin-lab"
-
-jest.mock('node:fs/promises', () =>
-    jest.requireActual<typeof import('./kill-switch')>('./kill-switch').killableFilePromises())
+import {deliver, journalOf, machineOf, stateOf} from "./twin-lab"
 
 const STEPS: readonly ApplyStep[] = ['stored', 'noted', 'committed', 'projected', 'state-saved']
 /** What an operation may be refused with. A merge may not be refused at all. */
@@ -79,7 +76,7 @@ function removeEmptyFolders(folder: string): void {
     }
 }
 
-async function session(seed: number, stations: readonly Station[], tally: Tally): Promise<void> {
+export async function session(seed: number, stations: readonly Station[], tally: Tally): Promise<void> {
     const random = createRandom(seed)
     const made = {count: 0}
     const mergeOf = (from: Station): Work => library => library.mergeFrom(journalOf(from.lab), machineOf(from.lab))
@@ -446,40 +443,3 @@ async function session(seed: number, stations: readonly Station[], tally: Tally)
         await checkNothingLost(station)
     }
 }
-
-// In the usual three, everything happens that is to be checked.
-const [first, count] = (process.env.SESSION_SEEDS ?? '300:3').split(':').map(Number)
-
-test(`three machines that merge at random keep every edit and end alike (${count} seeds from ${first})`, async () => {
-    const tally: Tally = {
-        changed: 0, refused: 0, merged: 0, forwarded: 0, interrupted: 0, withoutAudio: 0, arrived: 0, withConflicts: 0, withEdits: 0,
-        stateLost: 0, lostAtRest: 0, secret: 0, swapped: 0, basesChecked: 0, ownFilesChecked: 0,
-        wrongButUncertain: 0, editsForgotten: 0, bypassed: 0, overtaken: 0, contested: 0, resolved: 0, threeVersions: 0,
-        originsUnknown: 0, basesSkipped: 0, plansSkipped: 0,
-    }
-    const original: Contents = {'k.wav': 'first', 'A/k.wav': 'the second', 'A/B/l.wav': 'the second', 'C/m': 'fourth one', 'l.wav': 'first'}
-    for (let seed = first; seed < first + count; seed++) {
-        const labs: LibraryLab[] = [createLibraryLab()]
-        try {
-            await labs[0].init(original, {settleMs: 0})
-            labs.push(createTwin(labs[0]), createTwin(labs[0], 'desktop'))
-            const stations = await Promise.all(labs.map(async (lab): Promise<Station> => ({
-                lab, library: await lab.open(), precious: new Set(Object.values(original)), removed: new Set(), lacking: new Set(),
-                secret: new Set(), origins: new Map(), hasLostState: false,
-            })))
-            await session(seed, stations, tally)
-        } catch (e) {
-            throw new Error(`Seed ${seed} (SESSION_SEEDS=${seed}:1): ${e instanceof Error ? e.stack : String(e)}`)
-        } finally {
-            labs.forEach(lab => lab.cleanUp())
-        }
-    }
-    if (process.env.SESSION_SEEDS) {
-        console.log(tally)
-    } else {
-        // What could not be checked need not happen, but must stay a small part.
-        const {originsUnknown, basesSkipped, plansSkipped, ...wanted} = tally
-        Object.entries(wanted).forEach(([what, times]) => expect({what, happened: times > 0}).toEqual({what, happened: true}))
-        expect(basesSkipped).toBeLessThan((tally.basesChecked + tally.ownFilesChecked) / 10)
-    }
-}, 60000 + count * 90000)

@@ -2,12 +2,12 @@
 import fs from "node:fs"
 import path from "node:path"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
-import {runAndKill} from "./kill-switch"
+import {runAndKill, runAndWatch} from "./kill-switch"
 import {carryOut, createLibraryLab, filesIn, LibraryLab, stoppingAt, stopped} from "./library-lab"
 import {isRoot} from "./locks"
 import {createRandom} from "./random"
 import {hashOf} from "./sample-folder"
-import {CLEAN, createTwin, edit, pull} from "./twin-lab"
+import {CLEAN, createTwin, edit, pull, stateOf} from "./twin-lab"
 
 jest.mock('node:fs/promises', () =>
     jest.requireActual<typeof import('./kill-switch')>('./kill-switch').killableFilePromises())
@@ -16,9 +16,6 @@ const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.w
     'old.wav': 'old'}
 const STEPS: readonly ApplyStep[] = ['stored', 'noted', 'committed', 'projected', 'state-saved']
 const SEEDS = Array.from({length: 20}, (_, index) => index + 1)
-/** The file operations of finishing the merge that come after the first file has moved, and before the state is saved. */
-const FIRST = 30
-const OPERATIONS = 27
 
 /** Our machine before the merge, the same when the merge is recorded but the folder has not followed, and the other one. */
 let before: LibraryLab
@@ -66,17 +63,56 @@ async function look(): Promise<Awaited<ReturnType<SampleLibrary['status']>>> {
     return status
 }
 
+/** The first and the last file operation to be killed at. */
+interface Range {
+    readonly first: number
+    readonly last: number
+}
+
+/**
+ * Finds the operations of finishing the merge that come after the first file has moved, and before the state is saved.
+ * They are counted on a copy, since each system copies files in steps of its own.
+ */
+async function findRange(prepare: () => void = () => undefined): Promise<Range> {
+    await begin(committed)
+    try {
+        prepare()
+        const readState = (): string => fs.readFileSync(stateOf(ours), 'utf8')
+        const [untouched, state] = [JSON.stringify(ours.snapshot()), readState()]
+        const [moved, saved]: [number[], number[]] = [[], []]
+        await runAndWatch(() => library.finishPending(), done => {
+            if (moved.length === 0 && JSON.stringify(ours.snapshot()) !== untouched) {
+                moved.push(done)
+            }
+            if (saved.length === 0 && readState() !== state) {
+                saved.push(done)
+            }
+        })
+        const range = {first: moved[0] + 1, last: saved[0] - 1}
+        // Enough for the seeds to come at many different moments.
+        expect(range.last - range.first).toBeGreaterThan(15)
+        return range
+    } finally {
+        ours.cleanUp()
+    }
+}
+
 /** Kills the folder update at an operation that the seed gives, when the folder has followed partly. */
-async function killInFolder(seed: number): Promise<void> {
+async function killInFolder(seed: number, {first, last}: Range): Promise<void> {
     const random = createRandom(seed)
     const untouched = ours.snapshot()
-    expect(await runAndKill({left: FIRST + random.below(OPERATIONS), afterwards: random.chance(0.5), only: []},
+    expect(await runAndKill({left: first + random.below(last - first + 1), afterwards: random.chance(0.5), only: []},
         () => library.finishPending())).toBe(true)
     expect(ours.snapshot()).not.toEqual(untouched)
     expect(await library.status()).toMatchObject({pending: true})
 }
 
 describe('status in a killed merge lists no file of the tool as edited, new or missing', () => {
+    let range: Range
+    beforeAll(async () => {
+        range = await findRange()
+    })
+
     it.each(STEPS)('stopped at %s', async step => {
         await begin(before)
         await stopped(pull(ours, theirs, stoppingAt(step)))
@@ -90,7 +126,7 @@ describe('status in a killed merge lists no file of the tool as edited, new or m
 
     it.each(SEEDS)('killed in the folder update, seed %i', async seed => {
         await begin(committed)
-        await killInFolder(seed)
+        await killInFolder(seed, range)
         expect((await look()).scan).toEqual(CLEAN)
         await library.finishPending()
         expect(ours.snapshot()).toEqual(AFTER)
@@ -100,9 +136,11 @@ describe('status in a killed merge lists no file of the tool as edited, new or m
 
 describe('status in a killed merge still lists a real edit, under the sample that it belongs to', () => {
     let ids: Map<string, string>
+    let range: Range
     beforeAll(async () => {
         const records = await (await before.open()).list()
         ids = new Map(records.map(record => [record.path, record.id]))
+        range = await findRange(writeEdits)
     })
 
     function writeEdits(): void {
@@ -139,7 +177,7 @@ describe('status in a killed merge still lists a real edit, under the sample tha
     it.each(SEEDS)('killed in the folder update, seed %i', async seed => {
         await begin(committed)
         writeEdits()
-        await killInFolder(seed)
+        await killInFolder(seed, range)
         await expectEdits()
         await library.finishPending()
         expect(ours.snapshot()).toEqual({...AFTER, 'Kit/snare.wav': 'mine', 'Bass/low.wav': 'mine too'})
