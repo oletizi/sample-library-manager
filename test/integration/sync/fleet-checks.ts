@@ -220,7 +220,9 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, bef
     }
     checkMissing(from, report, fleet, stores, reached)
     if (report.kept.length > 0) {
-        expect({name: from.name, kept: report.kept, hasOwn: from.known.own.size > 0}).toEqual({name: from.name, kept: report.kept, hasOwn: true})
+        // A file also stays if it is the last sound copy, as the one in the store is damaged.
+        const {own, damaged} = from.known
+        expect({name: from.name, kept: report.kept, hasReason: own.size + damaged.size > 0}).toEqual({name: from.name, kept: report.kept, hasReason: true})
     }
 }
 

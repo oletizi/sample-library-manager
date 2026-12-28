@@ -42,13 +42,17 @@ function touches(one: LibraryPath, other: LibraryPath): boolean {
 }
 
 /**
- * The folder shows the library. A sample may only be absent if its audio is lost, if its owner has removed the file, or if something
- * that the owner has not recorded is an edit of it or in its way. The file of such a sample can stay where it was, and be in the way of others.
+ * The folder shows the library. A sample may only be absent if its audio is lost, if its owner has removed the file, if something that
+ * the owner has not recorded is an edit of it or in its way, or if its file is the last sound copy of what it had. The file of such a
+ * sample can stay where it was, and be in the way of others.
  */
-export function checkFolder({name, lab, known: {own, removed}}: Station, lost: ReadonlySet<ContentHash>): void {
+export function checkFolder({name, lab, known: {own, removed, damaged}}: Station, lost: ReadonlySet<ContentHash>): void {
     const found = new Map(Object.entries(hashes(lab.snapshot())))
     const shown = samples(lab)
     const edited = new Set([...own.values()].map(({sample}) => sample))
+    if (damaged.size > 0) {
+        shown.filter(({id}) => [...versionsOf(lab, id)].some(hash => damaged.has(hash))).forEach(({id}) => edited.add(id))
+    }
     own.forEach(({content}, at) => {
         expect({name, at, hash: found.get(at)}).toEqual({name, at, hash: hashOf(content)})
         found.delete(at)
