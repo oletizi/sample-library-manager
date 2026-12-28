@@ -69,13 +69,16 @@ room. On other disks every sample takes twice its space, and `init` asks for `--
 | `redo <change> [path]` | Reapply an undone change |
 | `resolve <path>` | Accept what is shown where machines changed the same thing; see [Conflicts](#conflicts) |
 | `restore --at <change> --to <folder>` | Rebuild an earlier state in a new or empty folder |
+| `connect <address> [--program <command>]` | Get to know another machine of this library; see [Several machines](#several-machines) |
+| `disconnect <machine>` | Forget another machine; what came from it stays |
+| `sync [machines..] [--all-versions]` | Exchange changes and audio with the machines that you connected, or only with those that you name |
 | `machine [--archive \| --no-archive]` | Show this machine's name, ID and role, or set the role |
 | `check` | Verify the stored audio and history, and list samples that are missing, edited or waiting in the folder (can take hours) |
 
 A `<change>` is the ID that `log` shows, or at least its first 7 digits.
 
-`machine --archive` marks this machine as the one that is to keep every version of all audio. Nothing uses the mark
-yet, as there is no syncing from the command line.
+`machine --archive` marks this machine as one that keeps every version of all audio. A sync brings it whatever another
+machine has of that, and its `check` finds problems if a version is missing.
 
 Options for every command:
 
@@ -122,6 +125,28 @@ the old file is gone, and its audio is in the store. Other machines may have roo
 Names that differ only in letter case or Unicode form count as the same, as they do on a Mac: `straße.wav` and
 `STRASSE.wav` too.
 
+### Several machines
+
+Machines sync over SSH, directly with each other. Each needs `sample-library`, git and rsync, and `ssh <address>` has to work
+without a question, with a key. Ports, users and keys belong in your SSH config. Only machines whose libraries began as copies
+of one another can sync.
+
+```sh
+sample-library connect studio
+sample-library sync
+```
+
+If `sample-library` is not found there, give the command that starts it, with full paths:
+`--program "/opt/node/bin/node /srv/app/dist/cli/main.js"`.
+
+`sync` fetches what the other machines have changed, merges it, and brings your sample folder up to date. It also sends them your
+changes and the audio for them. It never touches their sample folders: they show your changes once `sync` is run there. If one
+machine cannot be reached, or something is wrong with it, the others are synced all the same. You can go on working meanwhile.
+
+An ordinary machine gets the audio of the samples as they are now, and an archive every version. `sync --all-versions` fetches
+every version to this machine too. `status` shows when each machine was last reached, which changes no other machine has yet, and
+which samples no archive has whole. It asks nobody for that, so it is as of the last sync.
+
 ### Conflicts
 
 When machines change the same thing without knowing of one another, there is a conflict. Every version is kept, every
@@ -156,10 +181,10 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count) |
+| 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions, unless this machine is an archive) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync`: not everything was done with every machine, audio is missing, or a file was kept |
 
 ## For programs
 

@@ -3,7 +3,8 @@ import fs from "node:fs"
 import path from "node:path"
 import {FileCloner} from "@/manager/file-cloner"
 
-export type OperationKind = 'rename' | 'link' | 'unlink' | 'other'
+/** 'command' is for a runner of programs that a test puts behind the gate itself. */
+export type OperationKind = 'rename' | 'link' | 'unlink' | 'command' | 'other'
 
 interface KillPlan {
     /** The operation it happens at, counted from 1. */

@@ -29,6 +29,8 @@ const OPTIONS = {
     'to': {type: 'string', requiresArg: true, describe: 'new or empty folder to write to'},
     'archive': {type: 'boolean', describe: 'mark this machine to keep every version of all audio'},
     'no-archive': {type: 'boolean', describe: 'take that mark away'},
+    'all-versions': {type: 'boolean', describe: 'also fetch the audio of replaced versions and deleted samples'},
+    'program': {type: 'string', requiresArg: true, describe: 'command that starts sample-library there (default: sample-library)'},
 } as const satisfies Record<string, Options>
 
 type OptionName = keyof typeof OPTIONS
@@ -64,6 +66,10 @@ export const COMMANDS: readonly Command[] = [
     command('redo <change> [path]', 'Reapply an undone change', 1, 2),
     command('resolve <path>', 'Accept what is shown where machines changed the same thing; this cannot be undone', 1, 1),
     command('machine', "Show this machine's name, ID and role, or set the role", 0, 0, 'archive', 'no-archive'),
+    command('connect <address>', 'Get to know another machine of this library, by its name in your SSH config', 1, 1, 'program'),
+    command('disconnect <machine>', 'Forget another machine; what came from it stays', 1, 1),
+    command('sync [machines..]', 'Exchange changes and audio with the machines that you connected, or only with these', 0, Infinity,
+        'all-versions'),
     command('restore --at <change> --to <folder>', 'Rebuild an earlier state in another folder', 0, 0, 'at', 'to'),
     command('check', 'Verify the stored audio and history, and compare the folder with them (can take hours)', 0, 0),
 ]
@@ -87,6 +93,8 @@ export interface Arguments {
     readonly to?: string
     /** The role to set; absent when none was asked for. */
     readonly archive?: boolean
+    readonly allVersions: boolean
+    readonly program?: string
 }
 
 /** Whether JSON was asked for, told even from a command line that is otherwise wrong. */
@@ -193,7 +201,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         command: found ?? asked ?? null, positionals, help, version,
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
-        machine: text('machine'), at: text('at'), to: text('to'),
+        machine: text('machine'), program: text('program'), allVersions: flag('all-versions'), at: text('at'), to: text('to'),
         archive: flag('archive') ? true : flag('no-archive') ? false : undefined,
     }
 }

@@ -1,6 +1,8 @@
 /** Running our program on another machine, and telling what went wrong if it did not answer. */
 import {shellWord} from "@/manager/addresses"
 import {isErrorCode, ManagerError} from "@/manager/errors"
+import {GitLimits} from "@/manager/journal/git"
+import {UNREADABLE} from "@/manager/journal/history-source"
 import {CommandRunner, FailedRun} from "@/manager/process"
 import {PeerAddress} from "@/manager/sync/types"
 import {isErrorAnswer} from "@/manager/sync/wire"
@@ -118,6 +120,11 @@ function valueIn(peer: PeerAddress, printed: string): unknown {
     return undefined
 }
 
+/** Whether an error is one that our program there told of, and so about that machine whatever its code is. */
+export function isToldBy({address}: PeerAddress, {message}: ManagerError): boolean {
+    return message.startsWith(`On ${address}: `)
+}
+
 /** An error that our program there told of. */
 function toldBy({address}: PeerAddress, value: unknown): ManagerError | null {
     if (!isErrorAnswer(value)) {
@@ -221,6 +228,46 @@ export function transferFailure(peer: PeerAddress, command: string, idleS: numbe
     const reason = gist(others.join('\n')) ?? gist(lines.join('\n'))
     return new ManagerError('COMMAND_FAILED', `Moving audio between this machine and ${address} failed (rsync `
         + `${isTooMuch ? 'said too much' : `ended with ${status ?? 'a signal'}`})${reason === null ? '' : `: ${reason}`}`, lines)
+}
+
+/** What the git here says when this machine is in trouble, in lines that are not the other machine's. */
+const OUR_DISK = /no space left|disk quota|read-only file system|unable to (?:write|create)|insufficient permission|cannot lock ref/i
+/** Lines that git took over from the git on the other machine, or says about that. */
+const THEIR_LINE = /^(?:remote: |error: remote unpack failed|fatal: remote error)/
+/** What git says after any failure of a connection, beside the cause. */
+const LINE_GONE = /hung up|unexpected disconnect|early EOF|Could not read from remote repository|make sure you have the correct access|and the repository exists|invalid index-pack output/i
+
+/** Why git failed that exchanged history with the other machine. Null if it is trouble of this machine, or of what was fetched. */
+function historyProblem(peer: PeerAddress, direction: 'fetch' | 'push', maxMs: number,
+                        {status, stderr, isTooLate}: FailedRun): ManagerError | null {
+    const {address} = peer
+    const lines = saidLines(stderr.subarray(-DETAIL_LIMIT).toString())
+    if (isTooLate) {
+        return new ManagerError('UNREACHABLE', `Exchanging history with ${address} was not done within ${inWords(maxMs)}, so it was ended. `
+            + 'The connection may be very slow, or it hangs, or git does on that machine. Try again; if it stays so, see whether this '
+            + `answers quickly: ssh ${address} git --version`, lines)
+    }
+    if (lines.some(line => SSH_LINES.some(each => each.test(line)))) {
+        return unreachable(peer, lines.join('\n'))
+    }
+    const ours = lines.filter(line => !THEIR_LINE.test(line))
+    if (status === null || ours.some(line => OUR_DISK.test(line))
+        || (direction === 'fetch' ? lines : ours).some(line => UNREADABLE.test(line))) {
+        return null
+    }
+    if (lines.some(line => /\bgit\b.*(?:not found|no such file)|(?:not found|unknown command): git\b/i.test(line))) {
+        return peerFailed(`Commands that log in on ${address} do not find git there. Install it, or see that the PATH of such commands has `
+            + `it. This must then work: ssh ${address} git --version`, lines)
+    }
+    const telling = lines.filter(line => !LINE_GONE.test(line))
+    const reason = gist(telling.join('\n'))
+    return reason === null ? unreachable(peer, lines.join('\n'))
+        : peerFailed(`Exchanging history with ${address} failed there: ${reason}`, lines)
+}
+
+/** For the git that connects to a machine: how long it may take, and what its failures are. */
+export function historyFailure(peer: PeerAddress, direction: 'fetch' | 'push', maxMs: number): GitLimits {
+    return {maxMs, endsAll: true, failure: failed => historyProblem(peer, direction, maxMs, failed)}
 }
 
 function failureOf(peer: PeerAddress, command: string, maxMs: number,

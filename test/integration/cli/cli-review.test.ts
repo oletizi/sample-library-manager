@@ -137,7 +137,7 @@ test('help for a command, an empty log, and what may take long', async () => {
     expect(made.err).toContain('long time')
     expect((await lab.cli('check')).err).toContain('long time')
     expect(await lab.ok('help', 'rm')).toBe(await lab.ok('rm', '--help'))
-    expect((await lab.cli('help', 'sync')).code).toBe(2)
+    expect((await lab.cli('help', 'synchronize')).code).toBe(2)
     const none = await lab.cli('log', '--until', '2001-01-01')
     expect(none).toMatchObject({code: 0, out: '', err: 'No changes match.'})
     expect(await run(['log', '--until', '2001-01-01', '--json'], lab.env)).toMatchObject({out: '[]'})

@@ -9,7 +9,7 @@ import {commitMessage} from "@/manager/journal/change-meta"
 import {FORMAT, readFormat, requireFormat} from "@/manager/journal/format"
 import {createGit, Git, NO_COMMIT, runGit} from "@/manager/journal/git"
 import {HistorySource, pushHistory, SshJournal} from "@/manager/journal/history-source"
-import {BRANCH, CHECKED, entriesOf, JournalReader} from "@/manager/journal/journal-reader"
+import {BRANCH, CHECKED, entriesOf, JournalReader, SampleVersions} from "@/manager/journal/journal-reader"
 import {isInboxRef, temporaryRef} from "@/manager/journal/passing-refs"
 import {checkReceived} from "@/manager/journal/received-check"
 import {acceptHistory, beginFrom, receiveHistory} from "@/manager/journal/receiver"
@@ -23,6 +23,9 @@ export interface Journal {
     head(): Promise<ChangeId>
 
     records(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>>
+
+    /** The same at any change that the journal has, also at one that was only received. */
+    recordsOf(change: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>>
 
     conflicts(at?: ChangeId): Promise<ReadonlyMap<SampleId, ConflictEntry>>
 
@@ -78,8 +81,17 @@ export interface Journal {
     /** Moves our own history to a change that was received and that contains our head. */
     moveTo(expectedHead: ChangeId, head: ChangeId): Promise<void>
 
-    /** Every content in any version, with its size. */
-    contents(): Promise<ReadonlyMap<ContentHash, number>>
+    /** Every content in any version up to the head, or to another change that is ours or was received, with its size. */
+    contents(at?: ChangeId): Promise<ReadonlyMap<ContentHash, number>>
+
+    /** The same for each sample, also for deleted ones and for conflict copies that are no longer shown. */
+    samples(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleVersions>>
+
+    /** How many changes of our history are in nothing that was received and in none of those that were accepted elsewhere. */
+    countUnsent(accepted: readonly ChangeId[]): Promise<number>
+
+    /** What a machine called itself in its last change that is here, merged or not; null if there is none. */
+    nameOf(machine: string): Promise<string | null>
 
     /**
      * What git fsck finds in our own history and in those received, hook files, and anything in our own that cannot be
@@ -154,8 +166,24 @@ export class GitJournal implements Journal {
         return this.reader.deltas(change)
     }
 
-    contents(): Promise<ReadonlyMap<ContentHash, number>> {
-        return this.reader.contents()
+    recordsOf(change: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>> {
+        return this.reader.recordsOf(change)
+    }
+
+    contents(at?: ChangeId): Promise<ReadonlyMap<ContentHash, number>> {
+        return this.reader.contents(at)
+    }
+
+    samples(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleVersions>> {
+        return this.reader.samples(at)
+    }
+
+    countUnsent(accepted: readonly ChangeId[]): Promise<number> {
+        return this.reader.countUnsent(accepted)
+    }
+
+    nameOf(machine: string): Promise<string | null> {
+        return this.reader.nameOf(machine)
     }
 
     problems(): Promise<readonly string[]> {

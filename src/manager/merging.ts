@@ -35,9 +35,10 @@ export interface Merging {
 
     /**
      * The same for everything that was received and that our head does not contain, one machine after another by ID. It
-     * tells itself what was recorded before a failure.
+     * tells itself what was recorded before a failure. With `onRefused` a history that turns out to be bad is told to that,
+     * and the others are merged all the same.
      */
-    mergeReceivedLocked(): Promise<readonly MergeResult[]>
+    mergeReceivedLocked(onRefused?: (sender: string, error: ManagerError) => void): Promise<readonly MergeResult[]>
 }
 
 /** Has the journal receive another machine's history, or tells whose was refused. `own` is the ID of this machine. */
@@ -99,7 +100,7 @@ export function createMerging({layout, machine, journal, pending, runner, onStep
         }
     }
 
-    async function mergeReceivedLocked(): Promise<readonly MergeResult[]> {
+    async function mergeReceivedLocked(onRefused?: (sender: string, error: ManagerError) => void): Promise<readonly MergeResult[]> {
         const results: MergeResult[] = []
         for (const [sender, theirs] of await journal.received()) {
             // Asked each time, since what came from one machine can contain what came from the next.
@@ -107,6 +108,11 @@ export function createMerging({layout, machine, journal, pending, runner, onStep
                 try {
                     results.push(await recording(onRecorded => mergeLocked(theirs, sender, onRecorded)))
                 } catch (e) {
+                    // Nothing was recorded then. Whatever else fails is about this machine, not about what it has received.
+                    if (onRefused && e instanceof ManagerError && (e.code === 'BAD_RECORD' || e.code === 'JOURNAL_REFUSED')) {
+                        onRefused(sender, e)
+                        continue
+                    }
                     throw afterOthers(results.length, e)
                 }
             }

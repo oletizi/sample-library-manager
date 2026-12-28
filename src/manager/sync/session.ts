@@ -1,0 +1,309 @@
+/** The work with one other machine during a sync. What goes wrong with it stays here, and is told in the end. */
+import {ManagerError} from "@/manager/errors"
+import {Journal} from "@/manager/journal/git-journal"
+import {isOlder} from "@/manager/journal/receiver"
+import {Layout} from "@/manager/layout"
+import {fetchedFrom} from "@/manager/sync/adoption"
+import {loadArchived, saveArchived} from "@/manager/sync/archived"
+import {fetchAudio, sendAudio, TransferDeps, Trouble} from "@/manager/sync/audio-transfer"
+import {storedOf} from "@/manager/sync/contents"
+import {requireSameLibrary} from "@/manager/sync/known-machines"
+import type {PeerLink} from "@/manager/sync/peer-link"
+import {historyFailure, isToldBy} from "@/manager/sync/ssh"
+import {Hello, MachineOutcome, Peer} from "@/manager/sync/types"
+import {ChangeId, Content, ContentHash} from "@/manager/types"
+
+export interface SessionDeps {
+    readonly layout: Layout
+    readonly journal: Journal
+    readonly transfer: TransferDeps
+    readonly now: () => Date
+    /** How many milliseconds a fetch or push of history may take. */
+    readonly gitMs: number
+}
+
+/**
+ * Nothing here rejects because of the other machine: that ends the work with it, or only the part that failed. It rejects if
+ * this machine is in trouble, since that would stop the work with the others too.
+ */
+export interface Session {
+    /** Whether more can be done with the machine. */
+    isOpen(): boolean
+    isArchive(): boolean
+    /** What is known of it now, for the list of known machines. */
+    peer(): Peer
+    /** Asks who it is. Has to come first. */
+    greet(): Promise<void>
+    /** Takes the one that answered for the one that is meant, if that is possible. `others` are the other machines that are known. */
+    recognize(others: readonly Peer[]): Promise<void>
+    /** Fetches its history, and gives the head that was received; null if there is none. */
+    receive(): Promise<ChangeId | null>
+    /** Fetches those of the contents that it has. */
+    fetch(contents: readonly Content[]): Promise<void>
+    /** Whether it said of a content that it has it, whatever came of that. */
+    offered(hash: ContentHash): boolean
+    /** Sends those of the contents that it lacks and we have. If it is an archive, what it holds of them is noted. */
+    send(contents: readonly Content[]): Promise<void>
+    /** Has it take in our history up to this change. */
+    deliver(head: ChangeId): Promise<void>
+    /** Ends the work with it, as something is wrong with what came from it. */
+    refuse(problem: string): void
+    /** `head` is our own. */
+    outcome(head: ChangeId): Promise<MachineOutcome>
+}
+
+const plural = (n: number): string => n === 1 ? 'One file of audio' : `${n} files of audio`
+
+/** Whether an error is about this machine and not about the other one. */
+function isOwn(peer: Peer, error: unknown): boolean {
+    return !(error instanceof ManagerError) || (!isToldBy(peer, error)
+        && ['COMMAND_FAILED', 'TOOL_MISSING', 'BAD_RECORD', 'FOLDER_UNAVAILABLE', 'NO_LIBRARY', 'LOCKED'].includes(error.code))
+}
+
+/** Tells of trouble with this machine itself, and of what was done before it. */
+function requireNotOwn({problem, isOwn: isOurs}: Trouble, moved: number): void {
+    if (problem !== null && isOurs) {
+        throw moved === 0 ? problem : new ManagerError(problem.code, `${problem.message}. ${plural(moved)} had been moved before that, `
+            + 'and will not be moved again', problem.details)
+    }
+}
+
+export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): Session {
+    const {layout, journal, transfer} = deps
+    const {store} = transfer
+    let peer = known
+    let hello: Hello | null = null
+    let [isOver, reached] = [false, false]
+    let [problem, note]: (string | null)[] = [null, null]
+    let receivedHead: ChangeId | null = null
+    let delivered = false
+    let [audioFetched, audioSent] = [0, 0]
+    const offered = new Set<ContentHash>()
+    const unconfirmed = new Set<ContentHash>()
+    /** What came damaged or not at all. It is not asked for again from this machine in this sync. */
+    const failed = new Set<ContentHash>()
+
+    function tell(what: string): void {
+        problem = problem ?? what
+        peer = {...peer, problem}
+    }
+
+    function end(what: string): void {
+        tell(what)
+        isOver = true
+    }
+
+    /** Does work with the machine, and ends all of it if that fails, unless `isMinor` says that the rest can go on. */
+    async function trying(work: () => Promise<void>, isMinor: (error: ManagerError) => boolean = () => false): Promise<void> {
+        if (isOver) {
+            return
+        }
+        try {
+            await work()
+        } catch (e) {
+            if (!(e instanceof ManagerError) || isOwn(peer, e)) {
+                throw e
+            }
+            tell(e.message)
+            isOver = !isMinor(e)
+        }
+    }
+
+    /** Trouble with audio keeps no history back, unless the machine is out of reach. */
+    const isAboutAudio = (error: ManagerError): boolean => error.code !== 'UNREACHABLE'
+
+    const requireHello = (): Hello => {
+        if (hello === null) {
+            throw new Error(`${peer.address} was not asked who it is`)
+        }
+        return hello
+    }
+
+    function identify({machine}: Hello, others: readonly Peer[]): void {
+        const same = others.find(other => other.machine.id === machine.id)
+        if (same) {
+            throw new ManagerError('PEER_FAILED', `At ${peer.address} the machine ${JSON.stringify(machine.name)} answers, which is known `
+                + `here at ${same.address} already. Forget one of the two with: sample-library disconnect <address>`)
+        }
+        if (machine.id === peer.machine.id) {
+            peer = {...peer, machine}
+            return
+        }
+        note = `Another machine answers at ${peer.address} than before: it is now ${JSON.stringify(machine.name)}, with a new ID. It was `
+            + `taken for ${JSON.stringify(peer.machine.name)} set up again, and takes its place`
+        peer = {...peer, machine, delivered: null, applied: false}
+    }
+
+    async function noteArchived(change: (held: Set<ContentHash>) => void): Promise<void> {
+        const {id} = peer.machine
+        const held = new Set(await loadArchived(layout, id))
+        change(held)
+        await saveArchived(layout, id, held)
+    }
+
+    async function sendLacking(contents: readonly Content[]): Promise<void> {
+        const lacking = await link.lacking(contents)
+        const lacks = new Set(lacking.map(({hash}) => hash))
+        const {archive} = peer.machine
+        if (archive) {
+            // It was asked about everything, so its answer is all that is known.
+            const held = contents.map(({hash}) => hash).filter(hash => !lacks.has(hash))
+            await saveArchived(layout, peer.machine.id, new Set(held))
+        }
+        // Once in a sync is enough: what is damaged here is so the second time too.
+        const ours = (await storedOf(store, lacking.filter(({hash}) => !unconfirmed.has(hash)))).held
+        if (ours.length === 0) {
+            return
+        }
+        // Until it has confirmed them.
+        ours.forEach(({hash}) => unconfirmed.add(hash))
+        const {confirmed, unconfirmed: left, ...trouble} = await sendAudio(link, ours, transfer)
+        confirmed.forEach(({hash}) => unconfirmed.delete(hash))
+        audioSent += confirmed.length
+        if (archive && confirmed.length > 0) {
+            await noteArchived(held => confirmed.forEach(({hash}) => held.add(hash)))
+        }
+        requireNotOwn(trouble, confirmed.length)
+        if (left.length > 0) {
+            tell(trouble.problem?.message ?? `${plural(left.length)} did not arrive whole on ${peer.address}. Most likely the stored `
+                + 'copy on this machine is damaged; this finds it: sample-library check')
+        }
+        isOver = trouble.problem?.code === 'UNREACHABLE' && left.length > 0
+    }
+
+    async function fetchOffered(contents: readonly Content[]): Promise<void> {
+        const lacks = new Set((await link.lacking(contents)).map(({hash}) => hash))
+        const wanted = contents.filter(({hash}) => !lacks.has(hash))
+        if (wanted.length === 0) {
+            return
+        }
+        wanted.forEach(({hash}) => {
+            offered.add(hash)
+            // Until it is here.
+            failed.add(hash)
+        })
+        const {fetched, lacking, ...trouble} = await fetchAudio(link, wanted, transfer)
+        fetched.forEach(({hash}) => failed.delete(hash))
+        audioFetched += fetched.length
+        requireNotOwn(trouble, fetched.length)
+        if (lacking.length > 0) {
+            tell(trouble.problem?.message ?? `${plural(lacking.length)} did not arrive whole from ${peer.address}. Most likely the `
+                + 'stored copy there is damaged; run this on that machine to find it: sample-library check')
+        }
+        isOver = trouble.problem?.code === 'UNREACHABLE' && lacking.length > 0
+    }
+
+    /** Whether a head of the other machine contains one of ours. */
+    async function hasAll(theirs: ChangeId, ours: ChangeId): Promise<boolean> {
+        try {
+            return await journal.contains(theirs, ours)
+        } catch (e) {
+            // Made there since its history was fetched.
+            if (e instanceof ManagerError && e.code === 'NOT_FOUND') {
+                return false
+            }
+            throw e
+        }
+    }
+
+    function refusedByThem(error: ManagerError): string {
+        const {address} = peer
+        return isOlder(error)
+            ? `${address} has had changes from this machine that this one lacks now: perhaps this library was restored from a backup. Run `
+                + `this on ${address}: sample-library sync. Then run it here again. (${error.message})`
+            : `${address} refuses the history of this machine: ${error.message}. If this machine cannot be put in order, have it join `
+                + 'the library again, into a new folder, and take over what was not sent yet with: sample-library import'
+    }
+
+    return {
+        isOpen: () => !isOver && hello !== null,
+        isArchive: () => peer.machine.archive,
+        peer: () => peer,
+        offered: hash => offered.has(hash),
+        refuse: end,
+        greet: () => trying(async () => {
+            let answer: Hello
+            try {
+                answer = await link.hello()
+            } catch (e) {
+                // With another version it has answered too, only not what was asked.
+                reached = e instanceof ManagerError
+                    && (isToldBy(peer, e) || e.details.includes('protocol') || e.details.includes('format'))
+                throw e
+            }
+            reached = true
+            await requireSameLibrary(journal, peer, answer)
+            hello = answer
+        }),
+        recognize: others => trying(async () => {
+            identify(requireHello(), others)
+            peer = {...peer, lastSync: deps.now().toISOString(), problem}
+            // What an earlier sync has fetched and not put in the store, before it was stopped.
+            await store.adopt(fetchedFrom(layout, peer.machine.id))
+        }),
+        async receive() {
+            await trying(async () => {
+                const {head, journal: folder} = requireHello()
+                const {id} = peer.machine
+                if ((await journal.received()).get(id) === head) {
+                    receivedHead = head
+                    return
+                }
+                try {
+                    receivedHead = await journal.receive({
+                        kind: 'ssh', address: peer.address, journal: folder, ssh: link.ssh,
+                        limits: historyFailure(peer, 'fetch', deps.gitMs),
+                    }, id)
+                } catch (e) {
+                    if (!(e instanceof ManagerError) || !isOlder(e)) {
+                        throw e
+                    }
+                    // It gets all that it has lost from here, and can be synced with again once it has merged that.
+                    tell(`${peer.address} lacks changes that it had before: perhaps it was restored from a backup. It gets them from this `
+                        + `machine now. To take them in, run this there: sample-library sync. Then sync here again`)
+                }
+            })
+            return receivedHead
+        },
+        fetch: contents => trying(async () => {
+            const wanted = contents.filter(({hash}) => !failed.has(hash))
+            if (wanted.length > 0) {
+                await fetchOffered(wanted)
+            }
+        }, isAboutAudio),
+        send: contents => trying(async () => {
+            if (contents.length > 0) {
+                await sendLacking(contents)
+            }
+        }, isAboutAudio),
+        deliver: head => trying(async () => {
+            // Asked again, since the place to deliver to is only for now.
+            const now = await link.hello()
+            if (now.machine.id !== peer.machine.id) {
+                throw new ManagerError('PEER_FAILED', `Another machine answers at ${peer.address} than at the beginning of this sync`)
+            }
+            // Also if its library has all of this already: only from what was delivered does it know that its changes are here.
+            if (now.received !== head) {
+                await journal.deliver(head, {
+                    address: peer.address, journal: now.journal, ssh: link.ssh, limits: historyFailure(peer, 'push', deps.gitMs),
+                }, now.inbox)
+                try {
+                    await link.accept(now.inbox)
+                } catch (e) {
+                    throw e instanceof ManagerError && e.code === 'JOURNAL_REFUSED'
+                        ? new ManagerError(e.code, refusedByThem(e), e.details) : e
+                }
+            }
+            delivered = true
+            peer = {...peer, delivered: head, applied: await hasAll(now.head, head)}
+        }),
+        async outcome(head) {
+            const {address, machine: {name}, applied} = peer
+            return {
+                name, address, reached, problem, note, audioFetched, audioSent, audioUnconfirmed: unconfirmed.size,
+                received: receivedHead !== null && await journal.contains(head, receivedHead),
+                delivered, applied: delivered && applied,
+            }
+        },
+    }
+}

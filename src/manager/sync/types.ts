@@ -33,6 +33,15 @@ export interface MachineOutcome {
     readonly received: boolean               // its changes are in our library
     readonly delivered: boolean              // it has accepted ours
     readonly applied: boolean                // its library contains ours
+    readonly note: string | null             // what the owner should know of it though nothing went wrong
+}
+export interface SyncOptions {
+    /** Names, addresses or IDs of the machines to sync with; all that are known if this is absent or empty. */
+    readonly machines?: readonly string[]
+    /** Also fetches the audio that only replaced versions and deleted samples need, as an archive always does. */
+    readonly allVersions?: boolean
+    /** Called after each batch of audio. */
+    readonly onProgress?: (step: SyncProgress) => void
 }
 export interface SyncReport {
     readonly head: ChangeId

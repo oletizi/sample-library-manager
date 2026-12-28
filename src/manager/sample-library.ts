@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from "node:util"
 import {CheckReport, checkLibrary} from "@/manager/check"
 import {resolveUnder} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
-import {FreeBytes, sweepStaging} from "@/manager/file-cloner"
+import {FreeBytes, freeBytesOf, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
 import {requireLibrary} from "@/manager/layout"
@@ -31,7 +31,10 @@ import {findUndo} from "@/manager/redo-target"
 import {
     Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen,
 } from "@/manager/types"
-import {MachineIdentity} from "@/manager/sync/types"
+import {GIT_MS, LOCK_MS, SyncLimits} from "@/manager/sync/limits"
+import {createPeerLink} from "@/manager/sync/peer-link"
+import {createSyncing, Syncing} from "@/manager/sync/sync"
+import {MachineIdentity, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
 
 export type {LogFilter} from "@/manager/history-log"
@@ -41,7 +44,8 @@ export type {ApplyResult, ApplyStep} from "@/manager/pending-changes"
 /**
  * A sample library on this machine. Every method first checks that the sample folder and its data are there
  * (FOLDER_UNAVAILABLE, NO_LIBRARY). Only `plan`, `apply`, `mergeFrom`, `mergeReceived` and `finishPending` take the
- * lock and change the library or its folder. `setArchive` takes the sync lock and changes only the machine file. `check`
+ * lock and change the library or its folder, and `sync` does so for parts of its work. `setArchive`, `connect` and
+ * `disconnect` take the sync lock and change only the machine file or the list of known machines. `check`
  * writes to the library's staging folder and removes that again, and `restore` writes to the folder it is given.
  */
 export interface SampleLibrary {
@@ -101,6 +105,17 @@ export interface SampleLibrary {
     machine(): Promise<MachineIdentity>
     /** Marks this machine as an archive, or takes the mark away. LOCKED, with nothing changed, while a sync runs. */
     setArchive(archive: boolean): Promise<void>
+    /**
+     * Exchanges history and audio with other machines, merges, and brings the folder up to date. Trouble with one machine is
+     * its `problem` in the report, and the others are synced all the same. It fails only if this machine itself is in trouble:
+     * its disk, its journal or a lock. LOCKED if another sync runs. The library's own lock is taken only while merging and
+     * writing to the folder, so other commands work meanwhile.
+     */
+    sync(options?: SyncOptions): Promise<SyncReport>
+    /** Asks a machine who it is and remembers it. JOURNAL_REFUSED if it has another library. LOCKED while a sync runs. */
+    connect(peer: PeerAddress): Promise<Peer>
+    /** Forgets a machine, by its name, address or ID. What came from it stays. LOCKED while a sync runs. */
+    disconnect(name: string): Promise<void>
 }
 
 export interface LibraryDeps {
@@ -114,6 +129,8 @@ export interface LibraryDeps {
     readonly freeBytes?: FreeBytes
     /** The command that connects to other machines, one word each: `['ssh']` unless a test says otherwise. */
     readonly ssh: readonly string[]
+    /** How long to wait for other machines, and how much to move at once; what is absent is as in `limits.ts`. */
+    readonly limits?: SyncLimits
 }
 
 export const DEFAULT_SETTLE_MS = 5000
@@ -130,13 +147,19 @@ function byPath(a: SampleRecord, b: SampleRecord): number {
     return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
 }
 
-function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
+function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary; syncing: Syncing} {
     const {layout, machine, journal, store, cloner, project} = parts
     const {folder} = layout
     const {runner, onStep} = deps
     const pending = createPendingChanges({layout, machine: machine.id, journal, store, project, runner, onStep})
     const {settle, finish, noteCurrent, followHead, peekState} = pending
     const {mergeLocked, mergeReceivedLocked} = createMerging({layout, machine: machine.id, journal, pending, runner, onStep})
+    const {limits = {}, freeBytes = freeBytesOf, now, ssh} = deps
+    const syncing = createSyncing({
+        layout, journal, pending, merging: {mergeReceivedLocked}, now, gitMs: limits.gitMs ?? GIT_MS, lockMs: limits.lockMs ?? LOCK_MS,
+        transfer: {runner, store, layout, sharesBlocks: machine.sharesBlocks, freeBytes, limits: limits.transfer},
+        linkTo: peer => createPeerLink(peer, machine.id, {runner, ssh, limits: limits.answers}),
+    })
     const log = createLog(journal)
 
     async function findChange(id: ChangeId): Promise<Change> {
@@ -289,7 +312,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         return readStatus(layout, journal, store, peekState)
     }
 
-    return {
+    const library: SampleLibrary = {
         folder, status,
         apply: plan => recording(onRecorded => locked(plan.meta.summary, () => applyLocked(plan, onRecorded))),
         mergeFrom: (from, sender) => recording(onRecorded => locked('merging', async () => {
@@ -320,6 +343,18 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
             const records = [...(await journal.records(change)).values()].filter(record => !record.deleted)
             return restoreRecords(records, to, {layout, store, cloner, runner, deviceOf})
         },
+        sync: async options => {
+            await requireLibrary(layout)
+            return syncing.sync(options)
+        },
+        connect: async peer => {
+            await requireLibrary(layout)
+            return syncing.connect(peer)
+        },
+        disconnect: async name => {
+            await requireLibrary(layout)
+            return syncing.disconnect(name)
+        },
         machine: async () => {
             await requireLibrary(layout)
             const {id, name, archive} = await loadMachine(layout.machine)
@@ -334,13 +369,19 @@ function createLibrary(parts: Parts, deps: LibraryDeps): SampleLibrary {
         check: async () => {
             await requireLibrary(layout)
             return checkLibrary({layout, journal, store, runner, sharesBlocks: machine.sharesBlocks,
-                freeBytes: deps.freeBytes, readState: peekState})
+                isArchive: (await loadMachine(layout.machine)).archive, freeBytes: deps.freeBytes, readState: peekState})
         },
     }
+    return {library, syncing}
 }
 
 /** Opens the library of a sample folder. Changes nothing, even if a change is pending. */
 export async function openLibrary(folder: string, deps: LibraryDeps): Promise<SampleLibrary> {
+    return (await openSyncing(folder, deps)).library
+}
+
+/** The same, with the steps of a sync for whoever holds `sync.lock` already. */
+export async function openSyncing(folder: string, deps: LibraryDeps): Promise<{library: SampleLibrary; syncing: Syncing}> {
     const {layout, machine, journal, store, cloner} = await openParts(folder, deps.runner, deps.now)
     const {aside, staging} = layout
     const {project} = createProjector({folder: layout.folder, aside, staging, store, cloner})

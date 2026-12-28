@@ -10,13 +10,21 @@ import {faultsInHistory} from "@/manager/journal/object-check"
 import {readSide} from "@/manager/journal/side-reader"
 import {Side} from "@/manager/merge/merge"
 import {ConflictEntry} from "@/manager/merge/types"
-import {Change, ChangeId, ContentHash, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
+import {Change, ChangeId, ContentHash, LibraryPath, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
 
 export const BRANCH = 'refs/heads/main'
 /** The heads received from other machines. Whatever they lead to has been checked. */
 export const RECEIVED = 'refs/machines'
 /** Whatever these lead to was made here, or was checked when it came. What is in the inbox was not. */
 export const CHECKED: readonly string[] = [BRANCH, `--glob=${RECEIVED}/*`]
+
+/** All that a sample has been. */
+export interface SampleVersions {
+    /** Where it is, or was last. */
+    readonly lastPath: LibraryPath
+    /** Every content that it has had, with its size. */
+    readonly contents: ReadonlyMap<ContentHash, number>
+}
 
 /** A commit as git tells of it. */
 interface LogEntry {
@@ -82,6 +90,12 @@ export class JournalReader {
         return readFolder(this.git, RECORDS, await this.commitAt(at))
     }
 
+    /** The records at any change that the journal has, also at one that was only received. */
+    async recordsOf(change: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>> {
+        await this.requireChanges(change)
+        return readFolder(this.git, RECORDS, change)
+    }
+
     async conflicts(at?: ChangeId): Promise<ReadonlyMap<SampleId, ConflictEntry>> {
         return readFolder(this.git, CONFLICTS, await this.commitAt(at))
     }
@@ -132,13 +146,44 @@ export class JournalReader {
         ]
     }
 
-    async contents(): Promise<ReadonlyMap<ContentHash, number>> {
-        const found = new Map<ContentHash, number>()
-        for (const [entry, bytes] of await readObjects(this.git, await this.versions(RECORDS.folder))) {
-            const {content} = readEntry(RECORDS, entry, bytes)
-            found.set(content.hash, content.size)
+    async samples(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleVersions>> {
+        const found = new Map<SampleId, {lastPath: LibraryPath; contents: Map<ContentHash, number>}>()
+        // Git lists what the newest changes lead to first.
+        for (const [entry, bytes] of await readObjects(this.git, await this.versions(RECORDS.folder, at))) {
+            const {id, path: name, content} = readEntry(RECORDS, entry, bytes)
+            const versions = found.get(id) ?? {lastPath: name, contents: new Map()}
+            versions.contents.set(content.hash, content.size)
+            found.set(id, versions)
         }
         return found
+    }
+
+    async contents(at?: ChangeId): Promise<ReadonlyMap<ContentHash, number>> {
+        return new Map([...(await this.samples(at)).values()].flatMap(({contents}) => [...contents]))
+    }
+
+    /** How many changes of our history none of these leads to, nor anything that was received. Those that we lack do not count. */
+    async countUnsent(accepted: readonly ChangeId[]): Promise<number> {
+        const ours = await historyOf(this.git, BRANCH)
+        const known = await historyOf(this.git, ...accepted.filter(change => ours.has(change)), `--glob=${RECEIVED}/*`)
+        return [...ours.keys()].filter(change => !known.has(change)).length
+    }
+
+    /** What a machine called itself in its last change that the journal has; null if it has none of it. */
+    async nameOf(machine: string): Promise<string | null> {
+        for (const {id, machineName, message} of await this.log(CHECKED)) {
+            try {
+                if (parseMeta(id, message).machine === machine) {
+                    return machineName
+                }
+            } catch (e) {
+                // This is asked about histories with which something is wrong.
+                if (!(e instanceof ManagerError) || e.code !== 'BAD_RECORD') {
+                    throw e
+                }
+            }
+        }
+        return null
     }
 
     async problems(): Promise<readonly string[]> {
@@ -237,9 +282,9 @@ export class JournalReader {
         return at === undefined ? this.head() : (await this.resolve(at)).id
     }
 
-    private async log(): Promise<LogEntry[]> {
+    private async log(heads?: readonly string[]): Promise<LogEntry[]> {
         const out = await this.git.text(['log', '-z', '--topo-order', '--no-show-signature', '--encoding=UTF-8',
-            '--format=%H%x00%P%x00%ct%x00%an%x00%B', await this.head()])
+            '--format=%H%x00%P%x00%ct%x00%an%x00%B', ...heads ?? [await this.head()]])
         const parts = out.split('\0')
         const found: LogEntry[] = []
         for (let i = 0; i + 4 < parts.length; i += 5) {
@@ -250,9 +295,12 @@ export class JournalReader {
     }
 
     /** Every distinct text that a folder has had in the history, each listed once. */
-    private async versions(folder: string): Promise<Entry[]> {
+    private async versions(folder: string, at?: ChangeId): Promise<Entry[]> {
+        if (at !== undefined) {
+            await this.requireChanges(at)
+        }
         // No path limit: it would let git leave out a side of a merge.
-        const out = await this.git.text(['rev-list', '--objects', await this.head()])
+        const out = await this.git.text(['rev-list', '--objects', at ?? await this.head()])
         const found: Entry[] = []
         for (const line of out.split('\n')) {
             const space = line.indexOf(' ')

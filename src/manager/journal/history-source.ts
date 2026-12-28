@@ -4,7 +4,7 @@ import path from "node:path"
 import {requireAddress, shellWord} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
-import {Git} from "@/manager/journal/git"
+import {Git, GitLimits} from "@/manager/journal/git"
 import {BRANCH, hasText} from "@/manager/journal/journal-reader"
 import {ChangeId} from "@/manager/types"
 
@@ -14,6 +14,8 @@ export interface SshJournal {
     /** The absolute path of the journal there. */
     readonly journal: string
     readonly ssh: readonly string[]
+    /** When the git that connects is stopped, and what its failures mean; without it, it may take for ever. */
+    readonly limits?: GitLimits
 }
 
 export type HistorySource = {readonly kind: 'folder'; readonly folder: string} | {readonly kind: 'ssh'} & SshJournal
@@ -26,7 +28,7 @@ export interface Origin {
 }
 
 /** What git says of a history that is damaged, malformed or not there, as opposed to trouble in fetching it. */
-const UNREADABLE = /^error: object [0-9a-f]+: |fsck error|corrupt|did not send all necessary objects|bad (?:tree )?object|unable to read|couldn't find remote ref/m
+export const UNREADABLE = /^error: object [0-9a-f]+: |fsck error|corrupt|did not send all necessary objects|bad (?:tree )?object|unable to read|couldn't find remote ref/m
 
 /** Git may use nothing but local files, whatever the settings of either journal say. */
 const LOCAL_ONLY = ['-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always']
@@ -110,21 +112,21 @@ function sshEnvironment({ssh}: SshJournal): Record<string, string> {
 /** Fetches the branch of a journal to a ref of ours. Git checks the objects that come, but nothing else is checked. */
 export async function fetchHistory(git: Git, source: HistorySource, ref: string): Promise<Origin> {
     const fetchFrom = async (from: string, options: readonly string[], more: readonly string[],
-                             env: Record<string, string>): Promise<Origin> => {
+                             env: Record<string, string>, limits?: GitLimits): Promise<Origin> => {
         const origin = {where: `at ${from}`, detail: from}
         await readingHistory(origin, () => git.run([...options, '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags',
             '--no-auto-gc', '--no-write-fetch-head', '--no-recurse-submodules', ...more, '--', from, `+${BRANCH}:${ref}`],
-        undefined, env))
+        undefined, env, limits))
         return origin
     }
     return source.kind === 'folder'
         ? fetchFrom(await journalFolder(source.folder), LOCAL_ONLY, [], LOCAL_ONLY_ENV)
-        : fetchFrom(sshLocation(source), [], [`--upload-pack=${GIT_THERE} upload-pack`], sshEnvironment(source))
+        : fetchFrom(sshLocation(source), [], [`--upload-pack=${GIT_THERE} upload-pack`], sshEnvironment(source), source.limits)
 }
 
 /** Pushes one change, with all that it leads to, to a new ref of another machine's journal. */
 export async function pushHistory(git: Git, head: ChangeId, to: SshJournal, ref: string): Promise<void> {
     await git.run(['push', '--quiet', '--no-follow-tags', '--no-recurse-submodules',
         `--receive-pack=${GIT_THERE} -c receive.fsckObjects=true -c receive.autogc=false receive-pack`,
-        '--', sshLocation(to), `${head}:${ref}`], undefined, sshEnvironment(to))
+        '--', sshLocation(to), `${head}:${ref}`], undefined, sshEnvironment(to), to.limits)
 }

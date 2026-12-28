@@ -100,16 +100,20 @@ export async function recording<T>(work: (onRecorded: (change: ChangeId) => void
     }
 }
 
-/** How many samples are shown differently, among them those that only one of the two has. */
-export function countAltered(before: Records, after: Records): number {
-    let count = [...before.keys()].filter(id => !after.has(id)).length
+/** The samples that are shown differently, among them those that only one of the two has. */
+export function alteredBetween(before: Records, after: Records): ReadonlySet<SampleId> {
+    const altered = new Set([...before.keys()].filter(id => !after.has(id)))
     for (const [id, record] of after) {
         const earlier = before.get(id)
         if (earlier === undefined || alteredFields(earlier, record).length > 0) {
-            count++
+            altered.add(id)
         }
     }
-    return count
+    return altered
+}
+
+export function countAltered(before: Records, after: Records): number {
+    return alteredBetween(before, after).size
 }
 
 /** The content that the folder has for a sample at its path, if any, going by the entries. For an edit, what it began from. */

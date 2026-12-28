@@ -10,6 +10,8 @@ import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {occupancyOf} from "@/manager/planner"
 import {progressOf} from "@/manager/projection-manifest"
+import {readSharing} from "@/manager/sync/sharing"
+import {Sharing} from "@/manager/sync/types"
 import {ChangeId, Conflict, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 /** A file that the library does not know, where it has samples of its own, or needs a folder for them or is one. */
@@ -49,6 +51,8 @@ export interface LibraryStatus {
     /** What machines changed without knowing of one another, by path, as the journal has it. */
     readonly conflicts: readonly Conflict[]
     readonly scan: FolderScan
+    /** What was true at the last sync with each machine. Nobody is asked for it now. */
+    readonly sharing: Sharing
 }
 
 const ATTEMPTS = 4
@@ -112,9 +116,10 @@ async function markOf(file: string): Promise<string> {
  * folder, the parts would be of different moments, so it looks again. If files are still being moved the last time, that
  * is `updating`; if change follows change, the library is LOCKED.
  */
-export async function readStatus({folder, state: file, aside}: Layout, journal: Journal, store: BlobStore,
+export async function readStatus(layout: Layout, journal: Journal, store: BlobStore,
     readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>):
     Promise<LibraryStatus> {
+    const {folder, state: file, aside} = layout
     let last: LibraryStatus | null = null
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         const mark = await markOf(file)
@@ -134,6 +139,7 @@ export async function readStatus({folder, state: file, aside}: Layout, journal: 
             const scan = {...found, missing}
             const changed = new Set([...found.missing, ...[...found.edited, ...found.unjudged].map(file => file.path)])
             const waiting = await findWaiting(folder, records, state, changed, store.holds)
+            const sharing = await readSharing({layout, journal, store}, {head, records, waiting: waiting.waiting})
             const updating = await progressOf(aside) !== progress
             const isStale = await hasChanged()
             if (updating || !isStale) {
@@ -141,6 +147,7 @@ export async function readStatus({folder, state: file, aside}: Layout, journal: 
                 const status = {
                     head, samples: live.length, bytes: live.reduce((sum, {content}) => sum + content.size, 0),
                     pending: state.applied !== head, updating, conflicts, scan, inTheWay: findInTheWay(live, scan.unknown), ...waiting,
+                    sharing,
                 }
                 if (!updating) {
                     return status

@@ -3,7 +3,7 @@ import {lstat, readFile} from "node:fs/promises"
 import {hostname} from "node:os"
 import path from "node:path"
 import {
-    Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
+    helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
     requireChangeForm, statsIfAllowed, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
 import {Surroundings} from "@/cli/conflict-choices"
@@ -11,9 +11,11 @@ import {conflictLines} from "@/cli/conflict-lines"
 import {
     changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
 } from "@/cli/output"
+import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
 import {plain} from "@/cli/plain"
 import {configPath, defaultDeps} from "@/cli/setup"
+import {connectMachine, disconnectMachine, syncMachines} from "@/cli/sync-commands"
 import {uncertainWarning} from "@/cli/uncertain-lines"
 import {ManagerError} from "@/manager/errors"
 import {findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
@@ -22,34 +24,7 @@ import {conflictCount} from "@/manager/planner"
 import {initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
 import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
 
-export interface CliIo {
-    readonly out: (line: string) => void
-    readonly err: (line: string) => void
-    /** Null when there is nobody to ask. */
-    readonly confirm: ((question: string) => Promise<boolean>) | null
-    readonly env: NodeJS.ProcessEnv
-    readonly cwd: string
-}
-
-/** What a command ends with: `lines` for people, `value` for --json. */
-interface Outcome {
-    readonly code: number
-    readonly value: unknown
-    readonly lines: readonly string[]
-}
-
-interface Context {
-    readonly args: Arguments
-    readonly io: CliIo
-    readonly deps: LibraryDeps
-    readonly json: boolean
-    /** Prints before the command has ended; nothing with --json. */
-    readonly say: (line: string) => void
-}
-
-function done(value: unknown, lines: readonly string[], code = 0): Outcome {
-    return {code, value, lines}
-}
+export type {CliIo} from "@/cli/context"
 
 const SLOW = 'Reading the whole library; this can take a long time for a large one.'
 
@@ -69,7 +44,7 @@ async function isSameFolder(one: string, other: string): Promise<boolean> {
 }
 
 /** Opens a library that is there already and, unless the config names it, writes that. Changes nothing else. */
-async function connect({io, deps}: Context, folder: string, isConfigured: boolean): Promise<Outcome> {
+async function useExisting({io, deps}: Context, folder: string, isConfigured: boolean): Promise<Outcome> {
     const file = configPath(io)
     const library = await openLibrary(folder, deps)
     // Read before the config is written, so that it never names a library that cannot be read.
@@ -89,14 +64,14 @@ async function init(context: Context): Promise<Outcome> {
     const current = await loadConfig(file)
     if (current && await statsIfAny(lstat, layoutFor(current.folder).data)) {
         if (await isSameFolder(current.folder, folder)) {
-            return connect(context, current.folder, true)
+            return useExisting(context, current.folder, true)
         }
         throw new ManagerError('ALREADY_EXISTS', `${current.folder} is the library already, as ${file} says. To make `
             + 'another one, set SAMPLE_LIBRARY_CONFIG to a different config file', [current.folder])
     }
     const layout = await findFolder(folder)
     if (await statsIfAny(lstat, layout.data)) {
-        return connect(context, layout.folder, false)
+        return useExisting(context, layout.folder, false)
     }
     const options = {machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace}
     io.err(SLOW)
@@ -317,6 +292,12 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
             return log(context, library)
         case 'machine':
             return machine(context, library)
+        case 'sync':
+            return syncMachines(context, library)
+        case 'connect':
+            return connectMachine(context, library)
+        case 'disconnect':
+            return disconnectMachine(context, library)
         case 'show': {
             const shown = await library.show(await fullId(library, first))
             return done(shown, showLines(shown.change, shown.deltas))
@@ -348,6 +329,8 @@ async function version(): Promise<string> {
     throw new Error(`There is no version in ${file}`)
 }
 
+const NOT_PREVIEWED: readonly string[] = ['init', 'restore', 'sync', 'connect', 'disconnect']
+
 async function dispatch(context: Context): Promise<Outcome> {
     const {args} = context
     const {command} = args
@@ -362,7 +345,7 @@ async function dispatch(context: Context): Promise<Outcome> {
     if (!command) {
         throw new UsageError('Name a command')
     }
-    if (args.dryRun && (command.name === 'init' || command.name === 'restore')) {
+    if (args.dryRun && NOT_PREVIEWED.includes(command.name)) {
         throw new UsageError(`${command.name} cannot be previewed, so --dry-run is not possible`)
     }
     if (args.dryRun && args.archive !== undefined) {

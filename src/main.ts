@@ -23,6 +23,9 @@ export type {ErrorCode} from "@/manager/errors"
 export type {FolderScan} from "@/manager/folder-scanner"
 export type {FolderEntry} from "@/manager/folder-state"
 export type {InitOptions} from "@/manager/library-init"
+export type {
+  MachineIdentity, MachineOutcome, Peer, PeerAddress, Sharing, SyncOptions, SyncProgress, SyncReport
+} from "@/manager/sync/types"
 export type {FileInTheWay, LibraryStatus} from "@/manager/library-status"
 export type {CommandRunner, RunOptions} from "@/manager/process"
 export type {

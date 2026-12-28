@@ -1,0 +1,84 @@
+/** What is said about other machines. */
+import {group, localTime} from "@/cli/output"
+import {sizeText} from "@/manager/sizes"
+import {MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
+
+const nameOf = (name: string, address: string): string => address === '' || address === name ? name : `${name} (${address})`
+
+const some = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`
+
+export function progressLine({machine, direction, files, ofFiles, bytes, ofBytes}: SyncProgress): string {
+    return `${direction === 'sending' ? 'Sending to' : 'Fetching from'} ${machine}: ${files} of ${ofFiles} files, `
+        + `${sizeText(bytes)} of ${sizeText(ofBytes)}`
+}
+
+export function connectedLines({address, machine: {name, archive}}: Peer): string[] {
+    return [
+        `Connected to ${nameOf(name, address)}${archive ? ', which keeps every version of all audio' : ''}.`,
+        'Nothing was exchanged yet. To do that, run: sample-library sync',
+    ]
+}
+
+function audioText({audioFetched, audioSent, audioUnconfirmed}: MachineOutcome): string {
+    const parts = [
+        ...audioFetched === 0 ? [] : [`${some(audioFetched, 'file')} of audio fetched`],
+        ...audioSent === 0 ? [] : [audioFetched === 0 ? `${some(audioSent, 'file')} of audio sent` : `${audioSent} sent`],
+        ...audioUnconfirmed === 0 ? [] : [`${some(audioUnconfirmed, 'file')} of audio that it needs did not get there`],
+    ]
+    return parts.join(', ')
+}
+
+function historyText({received, delivered, applied}: MachineOutcome): string {
+    return `its changes are ${received ? 'here' : 'not here'}, and it has `
+        + (!delivered ? 'not received yours' : applied ? 'yours' : 'received yours, and shows them once sync is run there')
+}
+
+function machineLines(outcome: MachineOutcome): string[] {
+    const {name, address, reached, problem, note} = outcome
+    const whole = nameOf(name, address)
+    if (!reached) {
+        return [`${whole}: not reached. ${problem ?? ''}`.trim(), ...note === null ? [] : [`  ${note}`]]
+    }
+    const audio = audioText(outcome)
+    return [
+        `${whole}: ${historyText(outcome)}.${audio === '' ? '' : ` ${audio}.`}`,
+        ...problem === null ? [] : [`  Not everything was done: ${problem}`],
+        ...note === null ? [] : [`  ${note}`],
+    ]
+}
+
+const NOWHERE = 'No machine that was reached has the audio of these, so the folder does not have them as they should be. Sync again when '
+    + 'the machine that they were made on is on and has them'
+const OLD_NOWHERE = 'No machine that was reached has the audio of these older versions or deleted samples'
+const KEPT = 'Left as they were in the folder: another file or an edit is there, or the file cannot be replaced (see status)'
+
+export function syncLines({affected, machines, missing, missingOldVersions, kept}: SyncReport): string[] {
+    return [
+        ...machines.length > 0 ? machines.flatMap(machineLines)
+            : ['No other machine is connected. To add one, run: sample-library connect <address>'],
+        affected === 0 ? 'Nothing changed here.' : `${some(affected, 'sample')} changed here.`,
+        ...group(NOWHERE, missing),
+        ...group(OLD_NOWHERE, missingOldVersions, true),
+        ...group(KEPT, kept),
+    ]
+}
+
+function knownLine({address, machine: {name, archive}, lastSync, delivered, applied, problem}: Peer): string {
+    const role = archive ? 'archive, ' : ''
+    const when = lastSync === null ? 'no sync yet' : `last sync ${localTime(new Date(lastSync))}`
+    const state = delivered === null || applied ? '' : '; it had received your changes then, but not taken them in'
+    return `  ${nameOf(name, address)}, ${role}${when}${state}${problem === null ? '' : `; the last attempt failed: ${problem}`}`
+}
+
+/** Nothing if no other machine has to do with the library. */
+export function sharingLines({unsent, notArchived, missing, unmerged, machines}: Sharing): string[] {
+    const isShared = machines.length > 0
+    return [
+        ...isShared ? ['Other machines:', ...machines.map(knownLine)] : [],
+        ...isShared && unsent > 0 ? [`${some(unsent, 'change')} that no other machine has yet; run: sample-library sync`] : [],
+        ...group('These machines have sent changes that are not in the library yet; run: sample-library sync', unmerged),
+        ...isShared ? group('The audio of these is not on this machine yet; run: sample-library sync', missing, true) : [],
+        ...isShared ? group('No archive is known to have every version of these; to send them there, run: sample-library sync',
+            notArchived ?? [], true) : [],
+    ]
+}

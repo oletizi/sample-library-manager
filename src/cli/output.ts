@@ -5,6 +5,7 @@ import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
 import {inTheWayGroup} from "@/cli/in-the-way-lines"
 import {plain} from "@/cli/plain"
+import {sharingLines} from "@/cli/sync-lines"
 import {uncertainGroup} from "@/cli/uncertain-lines"
 import {CheckReport} from "@/manager/check"
 import {lastSeen} from "@/manager/deltas"
@@ -28,7 +29,7 @@ export function short(id: ChangeId): string {
     return id.slice(0, 10)
 }
 
-function localTime(date: Date): string {
+export function localTime(date: Date): string {
     const two = (n: number): string => String(n).padStart(2, '0')
     return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} `
         + `${two(date.getHours())}:${two(date.getMinutes())}`
@@ -45,7 +46,7 @@ function shortened(lines: readonly string[], where = ''): string[] {
 }
 
 /** A titled list, or nothing at all when it is empty. */
-function group(title: string, items: readonly string[], isShortened = false): string[] {
+export function group(title: string, items: readonly string[], isShortened = false): string[] {
     return items.length === 0 ? []
         : [`${title} (${items.length}):`, ...(isShortened ? shortened(items) : items).map(item => `  ${item}`)]
 }
@@ -183,17 +184,19 @@ const UPDATING = 'Another command is changing the folder right now, so the lists
 /** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
 export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
-    const {samples, bytes, pending, updating, waiting, tooLong, inTheWay, lastCopies, conflicts, scan} = status
+    const {samples, bytes, pending, updating, waiting, tooLong, inTheWay, lastCopies, conflicts, scan, sharing} = status
     const {edited, unknown, missing, unsupported, unreadable} = scan
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
     const theirPlaces = new Set(inTheWay.flatMap(({samples: names}) => names))
     const gone = missing.filter(name => !theirPlaces.has(name) && !unsupported.some(other => isUnder(name, other)))
     const isInTheWay = new Set(inTheWay.map(file => file.path))
+    // Told of below, with what gets their audio.
+    const isLate = new Set(sharing.machines.length === 0 ? [] : sharing.missing)
     const explained = [...changed, ...unknown, ...gone, ...unsupported]
     const isHidden = hiddenBy(unreadable)
     const isTooLong = new Set(tooLong)
-    const behind = waiting.filter(name => !isTooLong.has(name) && !theirPlaces.has(name) && !isHidden(name)
+    const behind = waiting.filter(name => !isTooLong.has(name) && !isLate.has(name) && !theirPlaces.has(name) && !isHidden(name)
         && !explained.some(other => isUnder(name, other)))
     const found = [
         ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
@@ -215,6 +218,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         ...updating ? [UPDATING] : pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
         ...conflictGroups(conflicts, {...around, scan}, typed),
+        ...sharingLines(sharing),
     ]
 }
 
@@ -224,9 +228,14 @@ export function leftOutLines(names: readonly string[]): string[] {
         + 'sample-library record', names)
 }
 
+const OLD_AWAY = 'Only for your information: audio of older versions or deleted samples that is not on this machine, as only an '
+    + 'archive keeps it all; to fetch it, run: sample-library sync --all-versions'
+const OLD_LOST = 'Audio of older versions or deleted samples that is not on this machine; a machine that has it can give it: '
+    + 'sample-library sync --all-versions'
+
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, missing, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
+        ok, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
     const isTooLong = new Set(tooLong)
@@ -243,6 +252,7 @@ export function checkLines(report: CheckReport): string[] {
     return [
         headline,
         ...group('Stored audio that is missing', missing),
+        ...group(ok ? OLD_AWAY : OLD_LOST, oldVersions, ok),
         ...group('Stored audio that is damaged or unreadable', damaged),
         ...group('Samples affected by that', affected),
         ...group('Problems in the history', journal),

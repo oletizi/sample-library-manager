@@ -10,6 +10,7 @@ import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {findWaiting, Unfollowed} from "@/manager/library-status"
 import {findMisshown} from "@/manager/merge/show"
+import {liveOf} from "@/manager/sync/contents"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {hashIfReadable, hiddenBy} from "@/manager/unreadable"
@@ -17,11 +18,14 @@ import {hashIfReadable, hiddenBy} from "@/manager/unreadable"
 export interface CheckReport {
     /**
      * Nothing is missing, damaged or unreadable, the journal has no problems, and copies still share their blocks if they
-     * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count.
+     * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count. `oldVersions`
+     * count only on an archive, which is there to have them all.
      */
     readonly ok: boolean
-    /** Contents of any version in the history that the store lacks. */
+    /** Contents of live samples that the store lacks. */
     readonly missing: readonly ContentHash[]
+    /** Contents that the store lacks and that only older versions or deleted samples need. */
+    readonly oldVersions: readonly ContentHash[]
     /** Contents whose stored copy does not match its name or cannot be read. */
     readonly damaged: readonly ContentHash[]
     /** Live samples whose current content is missing or damaged. */
@@ -51,6 +55,8 @@ export interface CheckDeps {
     readonly runner: CommandRunner
     /** Whether copies shared their blocks when the library was made. */
     readonly sharesBlocks: boolean
+    /** Whether this machine is to have every version. */
+    readonly isArchive: boolean
     readonly freeBytes?: FreeBytes
     /** What the tool last wrote to the folder, worked out without writing anything. */
     readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>
@@ -153,7 +159,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const head = await journal.head()
     const contents = await unlessReported(async () => [...(await journal.contents()).keys()], [])
     const live = await unlessReported(
-        async () => [...(await journal.records(head)).values()].filter(record => !record.deleted), [])
+        async () => liveOf(await journal.records(head)), [])
 
     const {mismatched, journal: contradictions} = await unlessReported(
         () => compareWithWrites(journal, head), {mismatched: [], journal: []})
@@ -169,13 +175,16 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
 
     const found = (condition: ContentCondition): ContentHash[] =>
         suspects.filter((_, index) => second[index] === condition).sort()
-    const missing = found('missing')
+    const lacking = found('missing')
     const damaged = found('damaged')
-    const bad = new Set([...missing, ...damaged])
+    const bad = new Set([...lacking, ...damaged])
+    const isLive = new Set(live.map(record => record.content.hash))
+    const missing = lacking.filter(hash => isLive.has(hash))
+    const oldVersions = lacking.filter(hash => !isLive.has(hash))
     return {
-        ok: bad.size === 0 && unreadable.length === 0 && problems.length + contradictions.length + mismatched.length === 0
+        ok: missing.length + damaged.length + (deps.isArchive ? oldVersions.length : 0) === 0 && unreadable.length === 0 && problems.length + contradictions.length + mismatched.length === 0
             && (sharesBlocks || !deps.sharesBlocks),
-        missing, damaged, journal: [...problems, ...contradictions], mismatched,
+        missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
         edited, absent, unreadable, sharesBlocks,
         ...await waitingWithout(bad),
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),

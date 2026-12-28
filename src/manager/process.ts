@@ -27,8 +27,10 @@ export interface RunOptions {
     readonly maxMs?: number
     /** The program is stopped, and has failed, once its standard error has this: for one that gives up but does not end. */
     readonly stopAt?: RegExp
-    /** Gives the error for a program that ran but failed, in the place of COMMAND_FAILED. */
-    readonly failure?: (failed: FailedRun) => Error
+    /** If the program is stopped, so are those that it has started. Git leaves its ssh behind, which could wait for ever. */
+    readonly endsAll?: boolean
+    /** Gives the error for a program that ran but failed, in the place of COMMAND_FAILED; null if it is to be that. */
+    readonly failure?: (failed: FailedRun) => Error | null
 }
 
 export interface CommandRunner {
@@ -132,6 +134,56 @@ export function startProgram(
     })
 }
 
+/** One program that runs. When it was started tells it from a later one with the same number. */
+interface Running {
+    readonly id: number
+    readonly parent: number
+    readonly since: string
+}
+
+/** Empty if the system does not tell. */
+async function runningNow(): Promise<readonly Running[]> {
+    const listed = (await run('ps', ['-A', '-o', 'pid=,ppid=,lstart=']).catch(() => '')).toString()
+    return listed.split('\n').map(line => {
+        const [id, parent, ...since] = line.trim().split(/\s+/)
+        return {id: Number(id), parent: Number(parent), since: since.join(' ')}
+    })
+}
+
+/** What a program has started, what that has started, and so on. */
+function startedBy(program: number, running: readonly Running[]): readonly Running[] {
+    const found = running.filter(({parent}) => parent === program)
+    for (const {id} of found) {
+        found.push(...running.filter(({parent}) => parent === id))
+    }
+    return found
+}
+
+function signal(programs: readonly Running[], name: NodeJS.Signals): void {
+    for (const {id} of programs) {
+        try {
+            process.kill(id, name)
+        } catch (e) {
+            // It has ended by itself, or is not ours to end.
+            if (errorCode(e) !== 'ESRCH' && errorCode(e) !== 'EPERM') {
+                throw e
+            }
+        }
+    }
+}
+
+/** Asks what a program has started to end, and makes it end if it does not. */
+async function endStartedBy(program: number): Promise<void> {
+    const started = startedBy(program, await runningNow())
+    signal(started, 'SIGTERM')
+    if (started.length > 0) {
+        setTimeout(async () => {
+            const still = await runningNow()
+            signal(started.filter(({id, since}) => still.some(other => other.id === id && other.since === since)), 'SIGKILL')
+        }, GRACE_MS)
+    }
+}
+
 async function run(command: string, args: readonly string[], options: RunOptions = {}): Promise<Buffer> {
     const child = await startProgram(command, args, {cwd: options.cwd, env: environment(command, options.env)})
     const {maxOutput = Infinity, maxMs, stopAt} = options
@@ -140,9 +192,18 @@ async function run(command: string, args: readonly string[], options: RunOptions
     let isTooMuch = false
     let isTooLate = false
     let hasGivenUp = false
+    let isStopping = false
     let killing: NodeJS.Timeout | undefined
-    const stop = (): void => {
-        if (killing === undefined) {
+    const stop = async (): Promise<void> => {
+        if (killing === undefined && !isStopping) {
+            isStopping = true
+            if (options.endsAll === true && child.pid !== undefined) {
+                // While they can still be found by the program that started them.
+                await endStartedBy(child.pid)
+                if (child.exitCode !== null || child.signalCode !== null) {
+                    return
+                }
+            }
             // Asked first, so that ssh can also end what it has started itself.
             child.kill('SIGTERM')
             killing = setTimeout(() => child.kill('SIGKILL'), GRACE_MS)
@@ -161,7 +222,7 @@ async function run(command: string, args: readonly string[], options: RunOptions
             size += chunk.length
             if (size > maxOutput) {
                 isTooMuch = true
-                stop()
+                void stop()
             }
             // What still comes until it is gone is dropped.
             if (!isTooMuch) {
@@ -178,7 +239,7 @@ async function run(command: string, args: readonly string[], options: RunOptions
             lastSaid = lastSaid.slice(-LONGEST_SIGN) + String(chunk)
             if (stopAt.test(lastSaid)) {
                 hasGivenUp = true
-                stop()
+                void stop()
             }
         })
     }
@@ -186,7 +247,7 @@ async function run(command: string, args: readonly string[], options: RunOptions
     const closed = new Promise<number | null>(resolve => child.on('close', code => resolve(code)))
     const ending = maxMs === undefined ? undefined : setTimeout(() => {
         isTooLate = true
-        stop()
+        void stop()
     }, maxMs)
     void closed.then(() => {
         clearTimeout(ending)
@@ -207,8 +268,9 @@ async function run(command: string, args: readonly string[], options: RunOptions
     if (status === 0 && fedAll && !brokenPipe && !isTooMuch && !isTooLate && !hasGivenUp) {
         return Buffer.concat(out)
     }
-    if (options.failure) {
-        throw options.failure({status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), isTooMuch, isTooLate})
+    const told = options.failure?.({status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), isTooMuch, isTooLate})
+    if (told) {
+        throw told
     }
     const stderr = Buffer.concat(err).toString()
     const stdout = Buffer.concat(out).subarray(-FAILED_OUTPUT_LIMIT).toString()

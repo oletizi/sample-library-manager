@@ -284,7 +284,7 @@ describe('check', () => {
         lose('sub')
 
         expect(await library.check()).toMatchObject({
-            ok: false, damaged: [hashOf('kick')], missing: [hashOf('sub')], affected: ['Drums/kick.wav'],
+            ok: false, damaged: [hashOf('kick')], missing: [], oldVersions: [hashOf('sub')], affected: ['Drums/kick.wav'],
             journal: [], edited: [],
         })
     })
@@ -365,7 +365,7 @@ describe('check', () => {
         await carryOut(library, {kind: 'delete', path: 'b.wav'})
         expect(lab.read('b.wav')).toBe('two')
         expect(await library.status()).toMatchObject({waiting: ['e.wav'], lastCopies: ['b.wav']})
-        expect(await library.check()).toMatchObject({ok: false, waiting: ['e.wav'], lastCopies: ['b.wav']})
+        expect(await library.check()).toMatchObject({ok: true, waiting: ['e.wav'], lastCopies: ['b.wav']})
 
         lab.write('store again.wav', 'two')
         await carryOut(library, {kind: 'record', paths: ['store again.wav']})
@@ -425,7 +425,7 @@ async function checking(overrides: {store?: (real: BlobStore) => BlobStore; earl
     const store = createBlobStore({dir: layout.store, staging: layout.staging, cloner: createCloner(runner, false)})
     const states = overrides.earlier ? [overrides.earlier] : []
     return checkLibrary({
-        layout, runner, sharesBlocks: false,
+        layout, runner, sharesBlocks: false, isArchive: false,
         journal: await openJournal(runner, layout.journal, machine, () => new Date()),
         store: overrides.store ? overrides.store(store) : store,
         readState: async () => {

@@ -16,6 +16,9 @@ export interface BlobStore {
     /** Whether the content is there and has the right size. Does not read it. */
     holds(content: Content): Promise<boolean>
 
+    /** The names of all that is there, without looking at any of it. */
+    list(): Promise<ReadonlySet<ContentHash>>
+
     /** `<store>/<first 2 digits>/<hash>` */
     pathOf(hash: ContentHash): string
 
@@ -105,6 +108,12 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
 
     async function holds({hash, size}: Content): Promise<boolean> {
         return await sizeOf(hash) === size
+    }
+
+    async function list(): Promise<ReadonlySet<ContentHash>> {
+        const folders = await statsIfAny(stat, dir) === null ? [] : await readdir(dir)
+        const names = await mapLimited(folders, FILES_AT_ONCE, folder => readdir(path.join(dir, folder)))
+        return new Set(names.flat().filter(name => CONTENT_HASH.test(name)))
     }
 
     async function condition(hash: ContentHash): Promise<ContentCondition> {
@@ -282,5 +291,5 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return confirmed
     }
 
-    return {has, holds, pathOf, ingest, adopt, confirm, verify, condition}
+    return {has, holds, list, pathOf, ingest, adopt, confirm, verify, condition}
 }
