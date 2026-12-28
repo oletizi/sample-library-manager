@@ -288,16 +288,66 @@ describe.each(cloners)('with %s', (_, sharesBlocks) => {
         write('incoming.adopting-x/copies/0', 'left')
         const failing = createBlobStore({dir, staging, cloner: {sharesBlocks, clone: () => Promise.reject(new Error('interrupted'))}})
         await expect(failing.adopt(incoming())).rejects.toThrow('interrupted')
-        expect([files(dir), fs.readdirSync(root)]).toEqual([[], ['incoming']])
+        expect(files(root).map(file => path.basename(file)).sort()).toEqual(['0', sha256('one')])
         expect((await store.adopt(incoming())).adopted).toEqual([{hash: sha256('one'), size: 3}])
+        expect(fs.readdirSync(root)).toEqual(['store'])
+    })
+
+    /** Copies, and then waits until it is told to go on. */
+    function pausing(): {cloner: FileCloner; copied: Promise<void>; goOn: () => void} {
+        let [tell, goOn] = [() => {}, () => {}]
+        const copied = new Promise<void>(resolve => tell = resolve)
+        const going = new Promise<void>(resolve => goOn = resolve)
+        const clone: FileCloner['clone'] = async (pairs, stagingDir) => {
+            await cloner.clone(pairs, stagingDir)
+            tell()
+            await going
+        }
+        return {cloner: {sharesBlocks, clone}, copied, goOn: () => goOn()}
+    }
+
+    test('an adoption that another one overtakes does not fail, and nothing is lost or left', async () => {
+        const names = ['one', 'two', 'three'].map(text => arrive(sha256(text), text)).map(file => path.basename(file))
+        const slow = pausing()
+        const first = createBlobStore({dir, staging, cloner: slow.cloner}).adopt(incoming())
+        await slow.copied
+        expect((await store.adopt(incoming())).adopted.map(({hash}) => hash).sort()).toEqual([...names].sort())
+        slow.goOn()
+        expect((await first).refused).toEqual([])
+        expect((await store.confirm(names)).length).toBe(3)
+        expect(fs.readdirSync(root)).toEqual(['store'])
+    })
+
+    test('several adoptions of one folder at once all end well', async () => {
+        const names = Array.from({length: 40}, (_, index) => path.basename(arrive(sha256(`${index}`), `${index}`)))
+        const all = await Promise.all([0, 5, 10, 20, 40, 80].map(async wait => {
+            await new Promise(resolve => setTimeout(resolve, wait))
+            return store.adopt(incoming())
+        }))
+        expect(all.flatMap(({refused}) => refused)).toEqual([])
+        expect(await store.confirm(names)).toEqual(names)
+        expect(fs.readdirSync(root)).toEqual(['store'])
+    })
+
+    test('what is delivered while an adoption is at work stays for the next one', async () => {
+        arrive(sha256('one'), 'one')
+        const slow = pausing()
+        const first = createBlobStore({dir, staging, cloner: slow.cloner}).adopt(incoming())
+        await slow.copied
+        const later = arrive(sha256('two'), 'two')
+        slow.goOn()
+        expect((await first).adopted).toEqual([{hash: sha256('one'), size: 3}])
+        expect(fs.existsSync(later)).toBe(true)
+        expect((await store.adopt(incoming())).adopted).toEqual([{hash: sha256('two'), size: 3}])
     })
 
     test('adopt reads its own copy: what is written to the arrived file later does not get in', async () => {
-        const file = arrive(sha256('one'), 'one')
+        arrive(sha256('one'), 'one')
         const slow: FileCloner = {
             sharesBlocks, clone: async (pairs, stagingDir) => {
                 await cloner.clone(pairs, stagingDir)
-                fs.writeFileSync(file, 'two')
+                // Whoever had it open goes on with the same file, whatever its folder is called by now.
+                fs.writeFileSync(pairs[0].from, 'two')
             },
         }
         expect((await createBlobStore({dir, staging, cloner: slow}).adopt(incoming())).adopted).toHaveLength(1)

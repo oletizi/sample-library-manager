@@ -3,6 +3,7 @@ import {FORMAT} from "@/manager/journal/format"
 import {CHANGE_ID, isMachineId} from "@/manager/journal/change-meta"
 import {isInboxRef} from "@/manager/journal/passing-refs"
 import {ManagerError} from "@/manager/errors"
+import {CONTENT_HASH} from "@/manager/record"
 import {Adoption} from "@/manager/sync/adoption"
 import {isIdentity} from "@/manager/sync/peers"
 import {Hello} from "@/manager/sync/types"
@@ -13,7 +14,6 @@ export const PROTOCOL = 1
 /** The format of our journals, as it is told to others. */
 export const OUR_FORMAT = FORMAT.trim()
 
-const HASH = /^[0-9a-f]{64}$/
 const CONTENT = /^([0-9a-f]{64}) (0|[1-9][0-9]{0,15})$/
 /** Longer than any line of a list of contents. */
 const LINE_LIMIT = 100
@@ -112,7 +112,7 @@ export function isLackingAnswer(value: unknown): value is LackingAnswer {
 }
 
 export function isAdoptAnswer(value: unknown): value is AdoptAnswer {
-    const areHashes = (list: unknown): boolean => Array.isArray(list) && list.every(each => isText(each, HASH))
+    const areHashes = (list: unknown): boolean => Array.isArray(list) && list.every(each => isText(each, CONTENT_HASH))
     return typeof value === 'object' && value !== null
         && Object.keys(value).length === 3
         && 'asked' in value && typeof value.asked === 'number'

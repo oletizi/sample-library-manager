@@ -24,8 +24,10 @@ const DIGIT = '[0-9a-f]'
  */
 const ONLY_AUDIO = [`--include=/${DIGIT}${DIGIT}/`, `--include=/${DIGIT}${DIGIT}/${DIGIT.repeat(64)}`, '--exclude=*']
 
-/** What both rsyncs give to the one on the other side when they are run as below. Letters after an "e" tell only what theirs can do. */
-const COMMON = /^(-[rtR]+(e[0-9.]*[A-Za-z]*)?|--relative|--dirs|--ignore-existing|--timeout=[0-9]{1,6})$/
+/**
+ * What both rsyncs give to the one on the other side when they are run as below. Letters after an "e" tell only what theirs can do. A
+ * time limit of 0 would be none at all, and rsync here could wait for ever. */
+const COMMON = /^(-[rtR]+(e[0-9.]*[A-Za-z]*)?|--relative|--dirs|--ignore-existing|--timeout=[1-9][0-9]{0,5})$/
 const FOR_SENDER = /^(--files-from=-|--from0)$/
 
 const nameInStore = (hash: ContentHash): string => `${hash.slice(0, 2)}/${hash}`

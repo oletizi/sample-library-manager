@@ -113,7 +113,7 @@ test('rsync is started with the words of our own commands, and with no others', 
         OUT.slice(1), [], ['.', './'], ['--server', '--sender'], ['--daemon', '--config=/tmp/x', '.', './'],
         // Options that remove, follow links, write or run something.
         ...['--remove-source-files', '--delete', '-L', '-trLRe.iLsfxCIvu', '--copy-links', '-K', '--log-file=/tmp/x', '--files-from=/etc/passwd',
-            '--temp-dir=/tmp', '--backup-dir=/tmp', '--write-batch=/tmp/x', '--exclude-from=/etc/passwd', '--include=*', '--timeout=x', '-s', '-l',
+            '--temp-dir=/tmp', '--backup-dir=/tmp', '--write-batch=/tmp/x', '--exclude-from=/etc/passwd', '--include=*', '--timeout=x', '--timeout=0', '--timeout=00', '-s', '-l',
             '-e', 'e.x', '--rsh=x', '-tre.i\n', ''].map(word => changed(OUT, 3, word)),
     ]) {
         expect(() => serverArguments('rsync-out', words)).toThrow(expect.objectContaining({code: 'PEER_FAILED'}))

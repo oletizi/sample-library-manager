@@ -4,11 +4,13 @@
  */
 import {chmod, lstat, readdir, rm} from "node:fs/promises"
 import path from "node:path"
-import {mapLimited} from "@/manager/files"
+import {errorCode, mapLimited} from "@/manager/files"
 import {statsIfAny} from "@/manager/layout"
+import {CONTENT_HASH} from "@/manager/record"
 import {ContentHash} from "@/manager/types"
 
-const HASH = /^[0-9a-f]{64}$/
+/** The folders of a store. What lies beside them in a folder that arrived is not looked at. */
+const FIRST_DIGITS = /^[0-9a-f]{2}$/
 const FILES_AT_ONCE = 8
 /** How often removing starts again if something is still being written into the folder. */
 const REMOVE_RETRIES = 5
@@ -27,15 +29,16 @@ export async function listArrived(folder: string): Promise<Arrived> {
     if (!(await statsIfAny(lstat, folder))?.isDirectory()) {
         return {files, others}
     }
+    // The modes come from the other machine as well.
+    await chmod(folder, 0o700)
     for (const entry of await readdir(folder, {withFileTypes: true})) {
-        if (!entry.isDirectory()) {
+        if (!entry.isDirectory() || !FIRST_DIGITS.test(entry.name)) {
             continue
         }
         const within = path.join(folder, entry.name)
-        // The modes come from the other machine as well.
         await chmod(within, 0o700)
         for (const found of await readdir(within, {withFileTypes: true})) {
-            if (HASH.test(found.name) && found.name.slice(0, 2) === entry.name) {
+            if (CONTENT_HASH.test(found.name) && found.name.slice(0, 2) === entry.name) {
                 (found.isFile() ? files : others).push(found.name)
             }
         }
@@ -44,15 +47,21 @@ export async function listArrived(folder: string): Promise<Arrived> {
     return {files, others}
 }
 
-/** Lets its owner open and change a folder and all below it. Links are not followed, and what has gone meanwhile is passed over. */
+/** Lets its owner open and change a folder and all below it. Links are not followed. Another process may be removing it too. */
 async function unlock(folder: string): Promise<void> {
     if (!(await statsIfAny(lstat, folder))?.isDirectory()) {
         return
     }
-    await chmod(folder, 0o700)
-    for (const entry of await readdir(folder, {withFileTypes: true})) {
-        if (entry.isDirectory()) {
-            await unlock(path.join(folder, entry.name))
+    try {
+        await chmod(folder, 0o700)
+        for (const entry of await readdir(folder, {withFileTypes: true})) {
+            if (entry.isDirectory()) {
+                await unlock(path.join(folder, entry.name))
+            }
+        }
+    } catch (e) {
+        if (errorCode(e) !== 'ENOENT') {
+            throw e
         }
     }
 }

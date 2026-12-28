@@ -3,7 +3,7 @@ import {mkdir} from "node:fs/promises"
 import {BlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {FreeBytes} from "@/manager/file-cloner"
-import {mapLimited} from "@/manager/files"
+import {errorCode, mapLimited} from "@/manager/files"
 import {Layout} from "@/manager/layout"
 import {CommandRunner} from "@/manager/process"
 import {sizeText} from "@/manager/sizes"
@@ -89,16 +89,59 @@ interface Way {
     readonly adoptsHere: boolean
 }
 
+/** What went wrong first, if anything did. */
+export interface Trouble {
+    readonly problem: ManagerError | null
+    /** Only there if it was this machine itself that failed, such as its disk, and not the other one or the way between them. */
+    readonly isOwn?: true
+}
+
+const NO_TROUBLE: Trouble = {problem: null}
+
+/** An error that the system gave for a file of this machine. Anything else that is no ManagerError is a fault of the program. */
+function diskFailure(error: unknown): ManagerError | null {
+    const code = errorCode(error)
+    if (error instanceof ManagerError || code === undefined) {
+        return null
+    }
+    const isFull = code === 'ENOSPC' || code === 'EDQUOT'
+    const message = typeof error === 'object' && error !== null && 'message' in error ? String(error.message) : String(error)
+    return new ManagerError(isFull ? 'NO_SPACE' : 'COMMAND_FAILED',
+        `This machine could not ${isFull ? 'store the audio, as its disk is full' : 'read or store the audio'}: ${message}`)
+}
+
+/** Does work with files of this machine alone, whose failures are all its own. */
+async function onOwnDisk<T>(work: () => Promise<T>): Promise<T | (Trouble & {readonly problem: ManagerError})> {
+    try {
+        return await work()
+    } catch (e) {
+        const problem = e instanceof ManagerError ? e : diskFailure(e)
+        if (problem === null) {
+            throw e
+        }
+        return {problem, isOwn: true}
+    }
+}
+
 /** Moves the batches one after the other, adds to `held` what is confirmed, and returns the first thing that went wrong. */
 async function moveAll(batches: readonly (readonly Content[])[], way: Way, held: Set<string>,
-                       {onProgress}: TransferDeps): Promise<ManagerError | null> {
+                       {onProgress}: TransferDeps): Promise<Trouble> {
     const {direction, machine} = way
     const all = batches.flat()
     const [ofFiles, ofBytes] = [all.length, bytesOf(all)]
     let [files, bytes] = [0, 0]
     let problem: ManagerError | null = null
     for (const batch of batches) {
-        const failure = await way.move(batch)
+        let failure: Awaited<ReturnType<Way['move']>>
+        try {
+            failure = await way.move(batch)
+        } catch (e) {
+            const own = diskFailure(e)
+            if (own === null) {
+                throw e
+            }
+            return {problem: own, isOwn: true}
+        }
         problem = problem ?? failure?.error ?? null
         if (failure?.error.code === 'UNREACHABLE' && !way.adoptsHere) {
             break
@@ -107,9 +150,14 @@ async function moveAll(batches: readonly (readonly Content[])[], way: Way, held:
             // Whatever rsync said: some of it can have come.
             (await way.adopt(batch)).held.forEach(hash => held.add(hash))
         } catch (e) {
+            const own = way.adoptsHere && e instanceof ManagerError ? e : diskFailure(e)
+            if (own !== null) {
+                // Told before anything else, as it is in the way of whatever this machine does next.
+                return {problem: own, isOwn: true}
+            }
             if (e instanceof ManagerError) {
                 // If the connection is gone, that is also why rsync failed, whatever it said.
-                return e.code === 'UNREACHABLE' ? e : problem ?? e
+                return {problem: e.code === 'UNREACHABLE' ? e : problem ?? e}
             }
             throw e
         }
@@ -121,7 +169,7 @@ async function moveAll(batches: readonly (readonly Content[])[], way: Way, held:
             break
         }
     }
-    return problem
+    return {problem}
 }
 
 function unique(contents: readonly Content[]): readonly Content[] {
@@ -131,15 +179,15 @@ function unique(contents: readonly Content[]): readonly Content[] {
 /**
  * Sends contents that the other machine lacks. `confirmed` are those that its store holds, as it says after checking them,
  * and `unconfirmed` all the others: what our store lacks, what arrived damaged, and what it did not answer about, though it
- * may have that. `problem` is the first failure, if there was one; after it only what can still be done is done. Rejects
- * only if no audio was moved, with NO_SPACE if the disk there would keep less than 1 GiB.
+ * may have that. `problem` is the first failure, if there was one; after it only what can still be done is done, and what was
+ * moved before counts. Rejects only if no audio was moved, with NO_SPACE if the disk there would keep less than 1 GiB.
  */
 export async function sendAudio(link: PeerLink, contents: readonly Content[], deps: TransferDeps):
-    Promise<{confirmed: readonly Content[]; unconfirmed: readonly Content[]; problem: ManagerError | null}> {
+    Promise<{confirmed: readonly Content[]; unconfirmed: readonly Content[]} & Trouble> {
     const {store, layout, limits = DEFAULT_LIMITS} = deps
     const asked = unique(contents)
     const held = new Set<string>()
-    let problem: ManagerError | null = null
+    let trouble = NO_TROUBLE
     if (asked.length > 0) {
         // First what a transfer that broke off has left there. It is not sent again, and takes no space from this one.
         (await link.adopt(asked)).held.forEach(hash => held.add(hash))
@@ -150,7 +198,7 @@ export async function sendAudio(link: PeerLink, contents: readonly Content[], de
         if (batches.length > 0) {
             const {machine: {name}, freeBytes, sharesBlocks} = await link.hello()
             requireRoom({name, freeBytes, sharesBlocks}, batches)
-            problem = await moveAll(batches, {
+            trouble = await moveAll(batches, {
                 direction: 'sending', machine: name, adoptsHere: false,
                 move: batch => moveFiles({link, verb: 'rsync-in', folder: layout.store, contents: batch},
                     {runner: deps.runner, idleS: limits.idleS}),
@@ -159,32 +207,38 @@ export async function sendAudio(link: PeerLink, contents: readonly Content[], de
         }
     }
     return {
-        confirmed: contents.filter(({hash}) => held.has(hash)), unconfirmed: contents.filter(({hash}) => !held.has(hash)), problem,
+        confirmed: contents.filter(({hash}) => held.has(hash)), unconfirmed: contents.filter(({hash}) => !held.has(hash)), ...trouble,
     }
 }
 
 /**
  * Fetches contents that this machine lacks. `fetched` are those that our store holds now, after checking them, and
  * `lacking` all the others: what the other machine lacks too, what arrived damaged, and what did not arrive. `problem`, and
- * when it rejects, are as with `sendAudio`; here the disk of this machine counts. An error of our own disk is passed on.
+ * when it rejects, are as with `sendAudio`; here the disk of this machine counts. If that disk fails, nothing more is fetched.
  */
 export async function fetchAudio(link: PeerLink, contents: readonly Content[], deps: TransferDeps):
-    Promise<{fetched: readonly Content[]; lacking: readonly Content[]; problem: ManagerError | null}> {
+    Promise<{fetched: readonly Content[]; lacking: readonly Content[]} & Trouble> {
     const {store, layout, limits = DEFAULT_LIMITS} = deps
     const asked = unique(contents)
     const held = new Set<string>()
-    let problem: ManagerError | null = null
+    const result = (trouble: Trouble) =>
+        ({fetched: contents.filter(({hash}) => held.has(hash)), lacking: contents.filter(({hash}) => !held.has(hash)), ...trouble})
+    let trouble = NO_TROUBLE
     if (asked.length > 0) {
         const {machine: {id, name}} = await link.hello()
         const folder = fetchedFrom(layout, id)
         const adopt = (expected: readonly Content[]): Promise<Adoption> => takeIn(store, folder, expected)
-        ;(await adopt(asked)).held.forEach(hash => held.add(hash))
+        const left = await onOwnDisk(() => adopt(asked))
+        if ('problem' in left) {
+            return result(left)
+        }
+        left.held.forEach(hash => held.add(hash))
         const rest = asked.filter(({hash}) => !held.has(hash))
         const theyLack = new Set((await link.lacking(rest)).map(({hash}) => hash))
         const batches = toBatches(rest.filter(({hash}) => !theyLack.has(hash)), limits)
         if (batches.length > 0) {
             requireRoom({name: 'this machine', freeBytes: await deps.freeBytes(layout.data), sharesBlocks: deps.sharesBlocks}, batches)
-            problem = await moveAll(batches, {
+            trouble = await moveAll(batches, {
                 direction: 'fetching', machine: name, adoptsHere: true, adopt,
                 async move(batch) {
                     await mkdir(folder, {recursive: true})
@@ -193,5 +247,5 @@ export async function fetchAudio(link: PeerLink, contents: readonly Content[], d
             }, held, deps)
         }
     }
-    return {fetched: contents.filter(({hash}) => held.has(hash)), lacking: contents.filter(({hash}) => !held.has(hash)), problem}
+    return result(trouble)
 }

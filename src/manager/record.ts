@@ -3,6 +3,8 @@ import {toLibraryPath} from "@/manager/paths"
 import {SampleId, SampleRecord} from "@/manager/types"
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** The name of a content: its SHA-256. */
+export const CONTENT_HASH = /^[0-9a-f]{64}$/
 const RECORD = /^sample-record 1\n\n\n\npath ([^\n]+)\n\n\n\ncontent ([0-9a-f]{64}) (0|[1-9][0-9]*)\n\n\n\nstate (live|deleted)\n$/
 
 /**

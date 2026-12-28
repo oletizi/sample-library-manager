@@ -222,6 +222,27 @@ describe('moving audio', () => {
         expect(await fetchAudio(cutting, lacking, deps)).toEqual({fetched: lacking, lacking: [], ...NOTHING_WRONG})
     })
 
+    it('an error of our own disk after the first batch is told with what had arrived, and as our own', async () => {
+        const contents = put(studio, texts('disk trouble', 25))
+        const deps = await depsOf(laptop, {limits})
+        const failing = (after: number, code: string) => {
+            let left = after
+            const adopt: typeof deps.store.adopt = async folder => {
+                if (left-- === 0) {
+                    throw Object.assign(new Error(`${code}: no luck, open 'x'`), {code})
+                }
+                return deps.store.adopt(folder)
+            }
+            return {...deps, store: {...deps.store, adopt}}
+        }
+        // The first call takes in what was left before.
+        const {fetched, lacking, problem, isOwn} = await fetchAudio(link, contents, failing(3, 'EIO'))
+        expect([fetched.length, lacking.length, isOwn]).toEqual([20, 5, true])
+        expect(problem).toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('EIO: no luck')})
+        expect(await fetchAudio(link, lacking, failing(0, 'ENOSPC'))).toMatchObject({fetched: [], problem: {code: 'NO_SPACE'}, isOwn: true})
+        expect(await fetchAudio(link, lacking, deps)).toEqual({fetched: lacking, lacking: [], ...NOTHING_WRONG})
+    })
+
     it('two machines deliver to one at the same time, and all of it arrives', async () => {
         const attic = lab.twin(studio, 'attic')
         const both = texts('from both', 20)
