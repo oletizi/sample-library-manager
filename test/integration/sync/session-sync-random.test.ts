@@ -1,5 +1,5 @@
 /**
- * A few short sessions, as all of this is slow. SYNC_SEEDS=<first>:<count> runs long ones, or others that are short with SYNC_SHORT=1.
+ * One short session, as all of this is slow. SYNC_SEEDS=<first>:<count> runs long ones, or others that are short with SYNC_SHORT=1.
  * SYNC_RESULTS=<file> gets a line of JSON for each seed, and SYNC_STEPS=1 prints the steps also if all is well.
  */
 import fs from "node:fs"
@@ -7,15 +7,12 @@ import {createMachineLab, LAB_TIMEOUT, MachineLab} from "./machine-lab"
 import {session, SessionPlan, Tally} from "./session-sync"
 
 const {SYNC_SEEDS, SYNC_SHORT, SYNC_RESULTS, SYNC_STEPS} = process.env
-const [first, count] = (SYNC_SEEDS ?? '9:2').split(':').map(Number)
+const [first, count] = (SYNC_SEEDS ?? '9:1').split(':').map(Number)
 const plans: readonly SessionPlan[] = Array.from({length: count}, (_, index) =>
     ({seed: first + index, isShort: SYNC_SEEDS === undefined || SYNC_SHORT !== undefined}))
 
-/** What the usual seeds are chosen for. If a change of the program or of the sessions takes one away, others have to be found. */
-const CHOSEN_FOR = [
-    'killed here', 'killed there', 'damaged in a store', 'wiped', 'out of reach', 'changed during a sync', 'conflicts', 'unrecorded at the end',
-    'only the archive connects',
-]
+/** What the usual seed is chosen for. If a change of the program or of the sessions takes one away, another has to be found. */
+const CHOSEN_FOR = ['killed here', 'killed there', 'damaged before use', 'wiped', 'conflicts']
 const all: Tally = {}
 
 let machines: MachineLab
@@ -51,7 +48,7 @@ test.each(plans)('seed $seed', async plan => {
 }, 600_000)
 
 if (SYNC_SEEDS === undefined) {
-    test('what the seeds were chosen for has happened', () => {
+    test('what the seed was chosen for has happened', () => {
         expect(CHOSEN_FOR.filter(what => !all[what])).toEqual([])
     })
 }

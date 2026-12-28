@@ -63,16 +63,24 @@ export function damagingOnTheWay({stations}: Fleet, random: Random): Damaging {
     }
 }
 
+function damage({lab, known: {damaged}}: Station, hash: ContentHash, how: (content: string) => string): void {
+    const file = storedFile(lab, hash)
+    overwrite(file, how(fs.readFileSync(file, 'utf8')))
+    damaged.add(hash)
+}
+
+/** Damages this file in the store of a machine in a way that its size does not tell. */
+export const damageSecretly = (station: Station, hash: ContentHash): void => damage(station, hash, DAMAGES[0])
+
 /** Damages one sound file in the store of a machine, as a bad disk does. Gives its hash, or null if there is none. */
-export function damageStored({lab, known: {sound, damaged}}: Station, random: Random): ContentHash | null {
+export function damageStored(station: Station, random: Random): ContentHash | null {
+    const {sound, damaged} = station.known
     const whole = [...sound].filter(hash => !damaged.has(hash)).sort()
     if (whole.length === 0) {
         return null
     }
     const hash = random.pick(whole)
-    const file = storedFile(lab, hash)
-    overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8')))
-    damaged.add(hash)
+    damage(station, hash, random.pick(DAMAGES))
     return hash
 }
 

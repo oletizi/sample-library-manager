@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {SampleLibrary} from "@/manager/sample-library"
-import {FolderChoice, LibraryPath, Operation} from "@/manager/types"
+import {ContentHash, FolderChoice, LibraryPath, Operation} from "@/manager/types"
 import {bringIn, choose, comparisonOf, importOf, oldFolder} from "../manager/import-lab"
 import {Random} from "../manager/random"
 import {hashOf} from "../manager/sample-folder"
@@ -26,6 +26,8 @@ export interface Owners {
     /** Without any of this, for use while a sync runs: what the lock refuses is no failure then. */
     change(station: Station, isLockedFine?: boolean): Promise<string>
     add(station: Station, name: LibraryPath): Promise<string>
+    /** Adds the audio of a sample once more, if there is one with such audio. Gives which it was. */
+    addAgain(station: Station, isWanted: (hash: ContentHash) => boolean): Promise<ContentHash | null>
 }
 
 export function createOwners(fleet: Fleet, random: Random): Owners {
@@ -297,6 +299,15 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
 
     return {
         alone, together, add,
+        async addAgain(station, isWanted) {
+            const found = clean(station).filter(({hash}) => isWanted(hash))
+            if (found.length === 0) {
+                return null
+            }
+            const {path: name, hash} = random.pick(found)
+            const affected = await apply(station, addText(station, `Again ${++made}.wav`, station.lab.read(name)))
+            return affected === null ? null : hash
+        },
         async change(station, isLockedFine = false) {
             const name = `Meanwhile ${++made}.wav`
             return told(`add ${name}`, await apply(station, addText(station, name, text('meanwhile')), isLockedFine ? ['LOCKED', 'STALE_PLAN'] : []))

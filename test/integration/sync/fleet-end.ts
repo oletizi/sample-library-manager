@@ -50,8 +50,9 @@ export function checkFolder({name, lab, known: {own, removed, damaged}}: Station
     const found = new Map(Object.entries(hashes(lab.snapshot())))
     const shown = samples(lab)
     const edited = new Set([...own.values()].map(({sample}) => sample))
-    if (damaged.size > 0) {
-        shown.filter(({id}) => [...versionsOf(lab, id)].some(hash => damaged.has(hash))).forEach(({id}) => edited.add(id))
+    const lastCopies = new Set([...found.values()].filter(hash => damaged.has(hash)))
+    if (lastCopies.size > 0) {
+        shown.filter(({id}) => [...versionsOf(lab, id)].some(hash => lastCopies.has(hash))).forEach(({id}) => edited.add(id))
     }
     own.forEach(({content}, at) => {
         expect({name, at, hash: found.get(at)}).toEqual({name, at, hash: hashOf(content)})
@@ -67,6 +68,11 @@ export function checkFolder({name, lab, known: {own, removed, damaged}}: Station
     })
     /** What the samples that wait have or had, as the file of an earlier version stays. */
     const excused = new Set(shown.filter(({hash}) => lost.has(hash)).flatMap(({id}) => [...versionsOf(lab, id)]))
+    for (const [at] of [...found].filter(([, hash]) => damaged.has(hash))) {
+        // Also that of a sample which is deleted by now.
+        found.delete(at)
+        inTheWay.push(at)
+    }
     for (let more = true; more;) {
         const still = absent.filter(sample => !edited.has(sample.id) && !inTheWay.some(at => touches(at, sample.path)))
         absent.filter(sample => !still.includes(sample)).forEach(({id}) => versionsOf(lab, id).forEach(hash => excused.add(hash)))

@@ -13,7 +13,7 @@ import {
     checkAlways, checkAudioCameFirst, checkReport, checkStatus, deliveries, headsOf, storeIn, Stores, storesOf, watchingOrder,
 } from "./fleet-checks"
 import {checkAgreement, checkCheck, checkFolder, checkNothingLeft, lostAudio, pictureOf} from "./fleet-end"
-import {damageStored, damagingOnTheWay, mendStored, without} from "./fleet-faults"
+import {damageSecretly, damageStored, damagingOnTheWay, mendStored, without} from "./fleet-faults"
 import {samples, versions} from "./fleet-reading"
 import {MachineLab} from "./machine-lab"
 import {CutMode, cutting} from "./sync-sweep"
@@ -30,14 +30,14 @@ export type Tally = Record<string, number>
 
 export interface SessionPlan {
     readonly seed: number
-    /** Three machines and few steps, instead of up to five and many. */
+    /** Three machines and ten steps, instead of up to five and eighteen. */
     readonly isShort: boolean
 }
 
 export async function session(machines: MachineLab, {seed, isShort}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
     const random = createRandom(seed)
     const shape = SHAPES[seed % SHAPES.length]
-    const [count, steps] = isShort ? [3, 7] : [3 + random.below(3), 18]
+    const [count, steps] = isShort ? [3, 10] : [3 + random.below(3), 18]
     const fleet = await createFleet(machines, random, `s${seed}-${process.pid}`, count, shape, FILES)
     const {stations} = fleet
     const [archive] = stations
@@ -189,8 +189,24 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             const hash = damageStored(station, random)
             const from = random.pick(connecting().filter(each => each === station || each.knows.has(station)).concat(connecting()))
             tell('damaged in a store')
+            note(`${JSON.stringify(fleet.texts.get(hash ?? ''))} is damaged in the store of ${names([station])}`)
             await sync(from, some(from))
-            return `${JSON.stringify(fleet.texts.get(hash ?? ''))} is damaged in the store of ${names([station])}, and ${names([from])} syncs`
+            return `${names([from])} syncs after that`
+        },
+        async damagedBeforeUse() {
+            // What another machine has added needs just the audio that is damaged here.
+            const from = random.pick(connecting())
+            const to = known(from)
+            const {sound, damaged} = from.known
+            const hash = await owners.addAgain(to, wanted => sound.has(wanted) && !damaged.has(wanted))
+            if (hash === null) {
+                return null
+            }
+            damageSecretly(from, hash)
+            tell('damaged before use')
+            note(`${names([to])} adds ${JSON.stringify(fleet.texts.get(hash))} again, which is damaged in the store of ${names([from])}`)
+            await sync(from, [to])
+            return `${names([from])} syncs after that`
         },
         async bothAtOnce() {
             const [one, other] = [random.pick(connecting()), random.pick(connecting())]
@@ -241,7 +257,9 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         },
     }
 
-    const OFTEN = {syncAll: 5, syncOne: 2, syncAlone: 2, killedHere: 2, killedThere: 2, damagedOnTheWay: 2, resolve: 3, editBoth: 3}
+    const OFTEN = {
+        syncAll: 5, syncOne: 2, syncAlone: 2, killedHere: 2, killedThere: 2, damagedOnTheWay: 2, damagedBeforeUse: 2, resolve: 3, editBoth: 3,
+    }
     const timesOf: ReadonlyMap<string, number> = new Map(Object.entries(OFTEN))
     const all = [...Object.keys(owners.alone), ...Object.keys(owners.together), ...Object.keys(syncs)]
     const left = all.flatMap(kind => Array.from({length: timesOf.get(kind) ?? 1}, () => kind))

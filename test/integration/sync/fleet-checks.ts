@@ -222,7 +222,8 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, bef
     if (report.kept.length > 0) {
         // A file also stays if it is the last sound copy, as the one in the store is damaged.
         const {own, damaged} = from.known
-        expect({name: from.name, kept: report.kept, hasReason: own.size + damaged.size > 0}).toEqual({name: from.name, kept: report.kept, hasReason: true})
+        const hasReason = own.size > 0 || Object.values(from.lab.snapshot()).some(content => damaged.has(hashOf(content)))
+        expect({name: from.name, kept: report.kept, hasReason}).toEqual({name: from.name, kept: report.kept, hasReason: true})
     }
 }
 
