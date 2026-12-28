@@ -18,6 +18,8 @@ function fileOf({archived}: Place, id: string): string {
 /** Empty if that machine has not been asked yet. */
 export async function loadArchived(layout: Place, id: string): Promise<ReadonlySet<ContentHash>> {
     const file = fileOf(layout, id)
+    const bad = (): ManagerError => new ManagerError('BAD_RECORD', `Bad list of what an archive holds: ${file}. Delete it; the next `
+        + 'sync with that machine makes a new one', [file])
     let text: string
     try {
         text = await readFile(file, 'utf8')
@@ -25,12 +27,14 @@ export async function loadArchived(layout: Place, id: string): Promise<ReadonlyS
         if (errorCode(e) === 'ENOENT') {
             return new Set()
         }
+        if (errorCode(e) === 'EISDIR') {
+            throw bad()
+        }
         throw e
     }
     const hashes = text.split('\n').slice(0, -1)
     if ((text !== '' && !text.endsWith('\n')) || !hashes.every(hash => CONTENT_HASH.test(hash))) {
-        throw new ManagerError('BAD_RECORD', `Bad list of what an archive holds: ${file}. Delete it; the next sync with that machine `
-            + 'makes a new one', [file])
+        throw bad()
     }
     return new Set(hashes)
 }

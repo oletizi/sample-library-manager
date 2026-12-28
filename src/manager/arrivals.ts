@@ -10,7 +10,7 @@ import {CONTENT_HASH} from "@/manager/record"
 import {ContentHash} from "@/manager/types"
 
 /** The folders of a store. What lies beside them in a folder that arrived is not looked at. */
-const FIRST_DIGITS = /^[0-9a-f]{2}$/
+export const FIRST_DIGITS = /^[0-9a-f]{2}$/
 const FILES_AT_ONCE = 8
 /** How often removing starts again if something is still being written into the folder. */
 const REMOVE_RETRIES = 5

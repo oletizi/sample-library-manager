@@ -2,7 +2,7 @@ import {createHash, randomUUID} from "node:crypto"
 import {createReadStream} from "node:fs"
 import {chmod, link, lstat, mkdir, mkdtemp, readdir, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
-import {listArrived, removeArrived} from "@/manager/arrivals"
+import {FIRST_DIGITS, listArrived, removeArrived} from "@/manager/arrivals"
 import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
 import {errorCode, flushPath, mapLimited, moveWithoutReplacing} from "@/manager/files"
@@ -95,7 +95,8 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
             const found = await stat(pathOf(hash))
             return found.isFile() ? found.size : null
         } catch (e) {
-            if (errorCode(e) === 'ENOENT') {
+            // Also if something that is not ours is where the folder of the file would be.
+            if (errorCode(e) === 'ENOENT' || errorCode(e) === 'ENOTDIR') {
                 return null
             }
             throw e
@@ -112,8 +113,17 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
 
     async function list(): Promise<ReadonlySet<ContentHash>> {
         const folders = await statsIfAny(stat, dir) === null ? [] : await readdir(dir)
-        const names = await mapLimited(folders, FILES_AT_ONCE, folder => readdir(path.join(dir, folder)))
-        return new Set(names.flat().filter(name => CONTENT_HASH.test(name)))
+        // Other programs leave things of their own here, such as the .DS_Store of the Finder.
+        const names = await mapLimited(folders.filter(name => FIRST_DIGITS.test(name)), FILES_AT_ONCE, async folder => {
+            const within = path.join(dir, folder)
+            if (!(await statsIfAny(stat, within))?.isDirectory()) {
+                return []
+            }
+            return (await readdir(within, {withFileTypes: true}))
+                .filter(entry => CONTENT_HASH.test(entry.name) && entry.name.startsWith(folder) && entry.isFile())
+                .map(entry => entry.name)
+        })
+        return new Set(names.flat())
     }
 
     async function condition(hash: ContentHash): Promise<ContentCondition> {

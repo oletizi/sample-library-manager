@@ -199,7 +199,8 @@ export class JournalReader {
                 found.add([e.message, ...e.details.filter(detail => detail !== '')].join('\n'))
             }
         }
-        for (const hook of await entriesOf(path.join(this.dir, 'hooks'))) {
+        // The Finder leaves its file in every folder that it shows, and git runs nothing of that name.
+        for (const hook of (await entriesOf(path.join(this.dir, 'hooks'))).filter(name => name !== '.DS_Store')) {
             found.add(`hook file: hooks/${hook}`)
         }
         await attempt(async () => {
