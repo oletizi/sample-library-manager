@@ -365,15 +365,19 @@ describe('batches', () => {
     })
 })
 
-// Told in the output of the run if one of the two is not on this computer.
 const title = "works with Apple's rsync and rsync 3 on either side"
+const notTried = `${title}: NOT TRIED, as only one is here: ${JSON.stringify(rsyncs)}`
+if (pairings.length === 0) {
+    // A run of many files does not list the tests that it skipped.
+    console.warn(notTried)
+}
 const pairing = pairings.length > 0 ? it.each(pairings) : it.skip.each([['-', '-']])
 
 describe('each rsync', () => {
     const theirs = (file: string, name: string, line = 'exec $real "$@"') =>
         withProgram(lab, studio, name, `PATH='${path.dirname(file)}':"$PATH"; export PATH`, line)
 
-    pairing(pairings.length > 0 ? `${title}: %s here, %s there` : `${title}: NOT TRIED, as only one is here: ${JSON.stringify(rsyncs)}`, async (here, there) => {
+    pairing(pairings.length > 0 ? `${title}: %s here, %s there` : notTried, async (here, there) => {
         const name = `pair-${pairings.findIndex(pair => pair[0] === here && pair[1] === there)}`
         const paired = lab.link(laptop, theirs(there, name))
         const deps = await depsOf(laptop, {limits, runner: runningRsync(here)})
