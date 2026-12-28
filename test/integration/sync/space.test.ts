@@ -153,8 +153,11 @@ describe('what the merge will not bring into the folder is not counted, though t
 
 describe('what the merge will bring is counted, also beside work of our own', () => {
     it.each<[string, (studio: LabMachine, laptop: LabMachine) => Promise<unknown>, number, string]>([
-        // 12 bytes to fetch, and 12 to place.
-        ['an edit made there', studio => edit(studio, KICK, 'kick, louder'), 24, 'kick, louder'],
+        // 16 bytes to fetch in two batches, and 16 to place, which is more than either batch.
+        ['an edit made there', async studio => {
+            await edit(studio, KICK, 'kick, louder')
+            await add(studio, 'Hats/open.wav', 'open')
+        }, 32, 'kick, louder'],
         // 4 bytes to fetch, and 4 to place, and 4 of the version that is stored here since the join.
         ['an older version restored there', async (studio, laptop) => {
             const change = await edit(studio, KICK, 'kick, louder')
