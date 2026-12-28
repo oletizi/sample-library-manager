@@ -177,17 +177,27 @@ it('the real program sees that a file changes while it reads the others', async 
     inOld({'kick.wav': 'kick'})
     const kick = path.join(old, 'kick.wav')
 
-    const child = spawn(process.execPath, [main, 'import', old, '--dry-run', '--json'], {env: {...process.env, ...lab.env}, cwd: lab.root})
-    let out = ''
-    child.stdout.on('data', chunk => out += chunk)
-    // All the time, so that one comes after it was read. The content stays, so that only the change itself can tell.
-    let mode = 0o600
-    const changing = setInterval(() => fs.chmodSync(kick, mode ^= 0o040), 10)
-    try {
-        expect(await new Promise(resolve => child.on('close', resolve))).toBe(0)
-    } finally {
-        clearInterval(changing)
+    /** Compares while the file changes all the time. The content stays, so that only the change itself can tell. */
+    async function compareMeanwhile() {
+        const child = spawn(process.execPath, [main, 'import', old, '--dry-run', '--json'], {env: {...process.env, ...lab.env}, cwd: lab.root})
+        let out = ''
+        child.stdout.on('data', chunk => out += chunk)
+        let mode = 0o600
+        const changing = setInterval(() => fs.chmodSync(kick, mode ^= 0o040), 10)
+        try {
+            expect(await new Promise(resolve => child.on('close', resolve))).toBe(0)
+        } finally {
+            clearInterval(changing)
+        }
+        return JSON.parse(out).comparison
     }
-    expect(JSON.parse(out)).toMatchObject({comparison: {files: 2, same: 2, notHeld: [], unusable: [], changed: ['kick.wav'], allHeld: false}})
+
+    // A change can also come just while that file is read, which makes it unusable. That is right too, but not what this is about.
+    let found = await compareMeanwhile()
+    for (let more = 20; more > 0 && found.unusable.length > 0; more--) {
+        expect(found).toMatchObject({unusable: ['kick.wav'], changed: [], allHeld: false})
+        found = await compareMeanwhile()
+    }
+    expect(found).toMatchObject({files: 2, same: 2, notHeld: [], unusable: [], changed: ['kick.wav'], allHeld: false})
     expect(await preview()).toContain(ALL_HERE())
 }, 400_000)
