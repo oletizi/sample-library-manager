@@ -318,6 +318,17 @@ describe.each(cloners)('with %s', (_, sharesBlocks) => {
         expect(fs.readdirSync(root)).toEqual(['store'])
     })
 
+    test('an adoption that is overtaken before it copies does not fail either, though copying makes the folder anew', async () => {
+        const names = ['one', 'two', 'three'].map(text => arrive(sha256(text), text)).map(file => path.basename(file))
+        const clone: FileCloner['clone'] = async (pairs, stagingDir) => {
+            expect((await store.adopt(incoming())).adopted).toHaveLength(3)
+            await cloner.clone(pairs, stagingDir)
+        }
+        expect(await createBlobStore({dir, staging, cloner: {sharesBlocks, clone}}).adopt(incoming())).toEqual({adopted: [], refused: []})
+        expect((await store.confirm(names)).length).toBe(3)
+        expect(fs.readdirSync(root)).toEqual(['store'])
+    })
+
     test('several adoptions of one folder at once all end well', async () => {
         const names = Array.from({length: 40}, (_, index) => path.basename(arrive(sha256(`${index}`), `${index}`)))
         const all = await Promise.all([0, 5, 10, 20, 40, 80].map(async wait => {

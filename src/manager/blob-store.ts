@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from "node:crypto"
 import {createReadStream} from "node:fs"
-import {chmod, link, lstat, mkdir, mkdtemp, readdir, rename, rm, stat} from "node:fs/promises"
+import {chmod, link, lstat, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat} from "node:fs/promises"
 import path from "node:path"
 import {FIRST_DIGITS, listArrived, removeArrived} from "@/manager/arrivals"
 import {ManagerError} from "@/manager/errors"
@@ -255,17 +255,27 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
 
     /** Takes in one folder that no rsync is given any more, and calls it `finished` once all that is sound in it is stored. */
     async function adoptSetAside(folder: string, finished: string): Promise<Adopted> {
+        // It is there until everything is stored.
+        let witness = folder
         try {
             const {files, others} = await listArrived(folder)
+            const inFolder = files.map(hash => path.join(folder, hash.slice(0, 2), hash))
+            witness = inFolder[0] ?? folder
             const isRight = ({hash}: Content, index: number): boolean => hash === files[index]
             // Copied before they are read: whoever sent them could still be writing.
             const contents = files.length === 0 ? []
-                : await take(files.map(hash => path.join(folder, hash.slice(0, 2), hash)), path.join(folder, 'copies-'), isRight)
+                : await take(inFolder, path.join(folder, 'copies-'), isRight)
             await renamed(folder, finished)
             return {adopted: contents.filter(isRight), refused: [...others, ...files.filter((_, index) => !isRight(contents[index], index))]}
         } catch (e) {
             // Another adoption has worked on it too, and was first: it gets its last name only when everything is stored.
-            if (await statsIfAny(lstat, folder) === null) {
+            if (await statsIfAny(lstat, witness) === null) {
+                // Copying may have made the folder anew. If it is not empty, a third one is at work there and removes it.
+                await rmdir(folder).catch(error => {
+                    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(errorCode(error) ?? '')) {
+                        throw error
+                    }
+                })
                 return {adopted: [], refused: []}
             }
             throw e
