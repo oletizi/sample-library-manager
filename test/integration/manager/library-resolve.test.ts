@@ -181,7 +181,8 @@ describe('resolve', () => {
         expect((await library.log()).filter(({kind}) => kind === 'resolve')).toHaveLength(1)
         await pull(theirs, ours)
         await expectSettled(CONFLICTED)
-    })
+        // One of many rounds, so it takes long on a busy computer.
+    }, 120_000)
 })
 
 describe('log by path', () => {

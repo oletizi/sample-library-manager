@@ -4,7 +4,7 @@ import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
 import {loadArchived} from "@/manager/sync/archived"
-import {contentsOf, liveOf, storedOf} from "@/manager/sync/contents"
+import {liveOf, storedOf} from "@/manager/sync/contents"
 import {loadPeers} from "@/manager/sync/peers"
 import {Peer, Sharing} from "@/manager/sync/types"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -43,25 +43,30 @@ async function unmergedOf(journal: Journal, head: ChangeId, peers: readonly Peer
     return names.sort()
 }
 
-export async function readSharing(deps: SharingDeps, {head, records, waiting}: Shown): Promise<Sharing> {
-    const {layout, journal, store} = deps
-    const peers = await loadPeers(layout.peers)
+/** Samples with a version that no archive has, by where they are or were last; null if no archive is known. */
+async function notArchivedOf(deps: SharingDeps, {head, records}: Shown, peers: readonly Peer[]): Promise<readonly LibraryPath[] | null> {
     const held = await heldByArchives(deps, peers)
-
-    let notArchived: readonly LibraryPath[] | null = null
-    if (held !== null) {
-        const unheld = [...await journal.samples(head)]
-            .filter(([, {contents}]) => [...contents.keys()].some(hash => !held.has(hash)))
-        notArchived = [...new Set(unheld.map(([id, {lastPath}]) => records.get(id)?.path ?? lastPath))].sort()
+    if (held === null) {
+        return null
     }
+    const unheld = [...await deps.journal.samples(head)].filter(([, {contents}]) => [...contents.keys()].some(hash => !held.has(hash)))
+    return [...new Set(unheld.map(([id, {lastPath}]) => records.get(id)?.path ?? lastPath))].sort()
+}
 
+async function missingOf(store: BlobStore, {records, waiting}: Shown): Promise<readonly LibraryPath[]> {
     const isWaiting = new Set(waiting)
     const behind = liveOf(records).filter(({path}) => isWaiting.has(path))
-    const lacking = new Set((await storedOf(store, contentsOf(new Map(behind.map(({content: {hash, size}}) => [hash, size])))))
-        .lacking.map(({hash}) => hash))
-    return {
-        unsent: await journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchived,
-        missing: behind.filter(({content}) => lacking.has(content.hash)).map(({path}) => path).sort(),
-        unmerged: await unmergedOf(journal, head, peers), machines: peers,
-    }
+    const {lacking} = await storedOf(store, behind.map(({content: {hash, size}}) => ({hash, size})))
+    const isLacking = new Set(lacking.map(({hash}) => hash))
+    return behind.filter(({content}) => isLacking.has(content.hash)).map(({path}) => path).sort()
+}
+
+export async function readSharing(deps: SharingDeps, shown: Shown): Promise<Sharing> {
+    const {layout, journal, store} = deps
+    const peers = await loadPeers(layout.peers)
+    const [unsent, notArchived, missing, unmerged] = await Promise.all([
+        journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, peers),
+        missingOf(store, shown), unmergedOf(journal, shown.head, peers),
+    ])
+    return {unsent, notArchived, missing, unmerged, machines: peers}
 }

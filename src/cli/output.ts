@@ -252,9 +252,9 @@ export function checkLines(report: CheckReport): string[] {
     return [
         headline,
         ...group('Stored audio that is missing', missing),
-        ...group(ok ? OLD_AWAY : OLD_LOST, oldVersions, ok),
         ...group('Stored audio that is damaged or unreadable', damaged),
         ...group('Samples affected by that', affected),
+        ...group(ok ? OLD_AWAY : OLD_LOST, oldVersions, ok),
         ...group('Problems in the history', journal),
         ...group('Samples that are not shown as the history says they should be', mismatched),
         ...group('Could not be read in the folder, so nobody can tell whether they were edited (see status)', unreadable),
