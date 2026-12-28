@@ -77,7 +77,7 @@ describe('peers.json', () => {
     test('is refused when it is not JSON, or cannot be read as a file', async () => {
         fs.writeFileSync(file, '{')
         await expect(loadPeers(file)).rejects.toMatchObject({code: 'BAD_RECORD'})
-        await expect(loadPeers(root)).rejects.toMatchObject({code: 'EISDIR'})
+        await expect(loadPeers(root)).rejects.toMatchObject({code: 'BAD_RECORD'})
     })
 
     test('nothing is written that would not be read', async () => {

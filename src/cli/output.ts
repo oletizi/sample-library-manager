@@ -235,7 +235,7 @@ const OLD_LOST = 'Audio of older versions or deleted samples that is not on this
 
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
+        ok, needsEveryVersion, machines, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
     const isTooLong = new Set(tooLong)
@@ -254,8 +254,9 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Stored audio that is missing', missing),
         ...group('Stored audio that is damaged or unreadable', damaged),
         ...group('Samples affected by that', affected),
-        ...group(ok ? OLD_AWAY : OLD_LOST, oldVersions, ok),
+        ...group(needsEveryVersion ? OLD_LOST : OLD_AWAY, oldVersions, !needsEveryVersion),
         ...group('Problems in the history', journal),
+        ...group('Problems with the list of other machines', machines),
         ...group('Samples that are not shown as the history says they should be', mismatched),
         ...group('Could not be read in the folder, so nobody can tell whether they were edited (see status)', unreadable),
         ...group(ABSENT, gone.filter(name => !isLost.has(name)), true),

@@ -1,4 +1,7 @@
 /** Syncing on the command line: what it prints, what it exits with, and what it does not understand. */
+import fs from "node:fs"
+import path from "node:path"
+import {put} from "../sync/audio-lab"
 import {LAB_TIMEOUT, LabMachine, createMachineLab, MachineLab} from "../sync/machine-lab"
 import {edit} from "../manager/twin-lab"
 import {add, changePeer, createSyncLab, KICK, lose, peersOf, SyncLab} from "../sync/sync-lab"
@@ -125,6 +128,48 @@ test('check only lists old versions that are not here if other machines are know
     await lab.cli(studio, 'disconnect', laptop.name)
     const alone = await lab.cli(studio, 'check')
     expect([alone.code, alone.out]).toEqual([1, expect.stringMatching(/older versions/i)])
+})
+
+test('check goes by whether old versions count when it tells of them, also if there are other problems', async () => {
+    const {studio, laptop} = await lab.pair()
+    await edit(laptop, KICK, 'kick, louder')
+    await edit(laptop, KICK, 'kick, just right')
+    await lab.cli(laptop, 'sync')
+    await lab.cli(studio, 'sync')
+    lose(studio, 'snare')
+    const {code, out} = await lab.cli(studio, 'check')
+    expect([code, out]).toEqual([1, expect.stringMatching(/Only for your information: audio of older versions/)])
+    expect(out).not.toContain('undo and restore cannot')
+    await (await studio.open()).setArchive(true)
+    expect((await lab.cli(studio, 'check')).out).toContain('undo and restore cannot')
+})
+
+test.each([
+    ['damaged', (file: string) => fs.writeFileSync(file, '{"version":1')],
+    ['not a list', (file: string) => fs.writeFileSync(file, '[]')],
+    ['a folder', (file: string) => {
+        fs.rmSync(file)
+        fs.mkdirSync(file)
+    }],
+])('check tells of a list of machines that is %s, and checks all else', async (_, spoil) => {
+    const {studio, laptop} = await lab.pair()
+    await edit(laptop, KICK, 'kick, louder')
+    await edit(laptop, KICK, 'kick, just right')
+    await lab.cli(laptop, 'sync')
+    await lab.cli(studio, 'sync')
+    lose(studio, 'snare')
+    const file = path.join(studio.data, 'peers.json')
+    spoil(file)
+    const {code, out} = await lab.cli(studio, 'check')
+    expect(code).toBe(1)
+    expect(out).toContain(file)
+    expect(out).toMatch(/sample-library connect <address>/)
+    expect(out).toMatch(/Stored audio that is missing \(1\)/)
+    // Nobody knows whether another machine has them.
+    expect(out).toContain('undo and restore cannot')
+    lose(studio, 'kick, louder')
+    put(studio, ['snare', 'kick, louder'])
+    expect((await lab.cli(studio, 'check')).code).toBe(1)
 })
 
 test('what cannot be previewed or understood is bad usage', async () => {

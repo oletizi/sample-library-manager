@@ -33,7 +33,6 @@ import {
 } from "@/manager/types"
 import {GIT_MS, LOCK_MS, SyncLimits} from "@/manager/sync/limits"
 import {createPeerLink} from "@/manager/sync/peer-link"
-import {loadPeers} from "@/manager/sync/peers"
 import {createSyncing, Syncing} from "@/manager/sync/sync"
 import {MachineIdentity, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
@@ -79,7 +78,8 @@ export interface SampleLibrary {
     /**
      * Brings the folder up to date with a recorded change that was interrupted, and puts audio in place that has come
      * into the store since its change was recorded. As with any change, files that the owner removed from the folder come
-     * back then. Records nothing itself. Null if there was nothing to do.
+     * back then. Records nothing itself. Files that still have to be left as they are, are `kept` each time. Null if there
+     * are none and nothing was done.
      */
     finishPending(): Promise<ApplyResult | null>
     /** LOCKED if another process keeps changing the library meanwhile. */
@@ -370,7 +370,6 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         check: async () => {
             await requireLibrary(layout)
             return checkLibrary({layout, journal, store, runner, sharesBlocks: machine.sharesBlocks,
-                needsEveryVersion: (await loadMachine(layout.machine)).archive || (await loadPeers(layout.peers)).length === 0,
                 freeBytes: deps.freeBytes, readState: peekState})
         },
     }

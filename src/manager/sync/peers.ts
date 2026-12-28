@@ -8,6 +8,12 @@ import {isMachineName} from "@/manager/machine-file"
 import {UUID} from "@/manager/record"
 import {MachineIdentity, Peer} from "@/manager/sync/types"
 
+/** What syncs have told is learned again; only the addresses have to be given anew. */
+function badList(file: string, reason: string): ManagerError {
+    return new ManagerError('BAD_RECORD', `Bad list of known machines ${file}: ${reason}. Move it away, and then connect each machine `
+        + 'again with: sample-library connect <address>', [file])
+}
+
 function requireUsable(peers: readonly Peer[]): void {
     for (const {address, program} of peers) {
         requireAddress(address)
@@ -56,14 +62,12 @@ function isPeersFile(value: unknown): value is PeersFile {
 
 /** The list that the value holds, if it has the form of one. Addresses and programs are not looked at here. */
 function peersOf(file: string, value: unknown): readonly Peer[] {
-    const bad = (reason: string): ManagerError =>
-        new ManagerError('BAD_RECORD', `Bad list of known machines ${file}: ${reason}`, [file])
     if (!isPeersFile(value)) {
-        throw bad('expected version 1 with a list of machines, each with just the keys and types of that version')
+        throw badList(file, 'expected version 1 with a list of machines, each with just the keys and types of that version')
     }
     const {peers} = value
     if (new Set(peers.map(peer => peer.machine.id)).size !== peers.length) {
-        throw bad('a machine is listed twice')
+        throw badList(file, 'a machine is listed twice')
     }
     return peers
 }
@@ -77,21 +81,23 @@ export async function loadPeers(file: string): Promise<readonly Peer[]> {
         if (errorCode(e) === 'ENOENT') {
             return []
         }
+        if (errorCode(e) === 'EISDIR') {
+            throw badList(file, 'it is a folder')
+        }
         throw e
     }
     let value: unknown
     try {
         value = JSON.parse(text)
     } catch (e) {
-        throw new ManagerError('BAD_RECORD', `Cannot read the list of known machines ${file}: ${String(e)}`, [file])
+        throw badList(file, String(e))
     }
     const peers = peersOf(file, value)
     try {
         requireUsable(peers)
     } catch (e) {
         // In a file, a bad address is one more way for the list to be bad.
-        throw e instanceof ManagerError
-            ? new ManagerError('BAD_RECORD', `Bad list of known machines ${file}: ${e.message}`, [file]) : e
+        throw e instanceof ManagerError ? badList(file, e.message) : e
     }
     return peers
 }

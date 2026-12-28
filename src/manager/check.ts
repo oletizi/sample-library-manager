@@ -10,7 +10,9 @@ import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {findWaiting, Unfollowed} from "@/manager/library-status"
 import {findMisshown} from "@/manager/merge/show"
+import {loadMachine} from "@/manager/machine-file"
 import {liveOf} from "@/manager/sync/contents"
+import {loadPeers} from "@/manager/sync/peers"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {hashIfReadable, hiddenBy} from "@/manager/unreadable"
@@ -19,9 +21,13 @@ export interface CheckReport {
     /**
      * Nothing is missing, damaged or unreadable, the journal has no problems, and copies still share their blocks if they
      * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count. `oldVersions`
-     * count only on an archive, which is there to have them all, and if no other machine is known that could have them.
+     * count only if `needsEveryVersion`.
      */
     readonly ok: boolean
+    /** Whether this machine is to have every version: it is an archive, or no other machine is known that could have them. */
+    readonly needsEveryVersion: boolean
+    /** What is wrong with the list of known machines, and what to do about it. */
+    readonly machines: readonly string[]
     /** Contents of live samples that the store lacks. */
     readonly missing: readonly ContentHash[]
     /** Contents that the store lacks and that only older versions or deleted samples need. */
@@ -55,8 +61,6 @@ export interface CheckDeps {
     readonly runner: CommandRunner
     /** Whether copies shared their blocks when the library was made. */
     readonly sharesBlocks: boolean
-    /** Whether this machine is to have every version: it is an archive, or no other machine is known. */
-    readonly needsEveryVersion: boolean
     readonly freeBytes?: FreeBytes
     /** What the tool last wrote to the folder, worked out without writing anything. */
     readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>
@@ -115,6 +119,23 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps): Promi
         edited: edited.filter((_, index) => differs[index]).map(edit => edit.path).sort(), absent,
         unreadable: [...new Set(closed.map(each => each.path))].sort(),
         waitingWithout: bad => findWaiting(folder, now.records, now.state, changed, async ({hash}) => !bad.has(hash)),
+    }
+}
+
+/** With a list of machines that cannot be used, nobody knows whether another one has the old versions. */
+async function readRole({machine, peers}: Layout): Promise<Pick<CheckReport, 'needsEveryVersion' | 'machines'>> {
+    const {archive} = await loadMachine(machine)
+    try {
+        const known = await loadPeers(peers)
+        return {needsEveryVersion: archive || known.length === 0, machines: []}
+    } catch (e) {
+        if (e instanceof ManagerError && e.code === 'BAD_RECORD') {
+            return {needsEveryVersion: true, machines: [e.message]}
+        }
+        if (e instanceof Error && errorCode(e) !== undefined) {
+            return {needsEveryVersion: true, machines: [`Make the list of known machines ${peers} readable: ${e.message}`]}
+        }
+        throw e
     }
 }
 
@@ -181,10 +202,11 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const isLive = new Set(live.map(record => record.content.hash))
     const missing = lacking.filter(hash => isLive.has(hash))
     const oldVersions = lacking.filter(hash => !isLive.has(hash))
-    const wrong = [missing, deps.needsEveryVersion ? oldVersions : [], damaged, unreadable, problems, contradictions, mismatched]
+    const {needsEveryVersion, machines} = await readRole(layout)
+    const wrong = [missing, machines, needsEveryVersion ? oldVersions : [], damaged, unreadable, problems, contradictions, mismatched]
     return {
         ok: wrong.every(found => found.length === 0) && (sharesBlocks || !deps.sharesBlocks),
-        missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
+        needsEveryVersion, machines, missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
         edited, absent, unreadable, sharesBlocks,
         ...await waitingWithout(bad),
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
