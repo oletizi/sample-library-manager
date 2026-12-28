@@ -11,7 +11,7 @@ import {createMachineLab, LabMachine, MachineLab} from "./machine-lab"
 import {add, createSyncLab, doOn, expectDone, expectSame, KICK, SyncLab} from "./sync-lab"
 
 /** Long after the steps of any sync here: a sweep that comes to this does not end by itself. */
-const MOST_STEPS = 2000
+export const MOST_STEPS = 2000
 
 const [FIRST, SECOND] = inHashOrder('kick of the studio', 'kick of the laptop')
 /** What both show in the end: the work of both, with one sample that both have edited. */
@@ -79,7 +79,7 @@ async function expectAudioFirst(laptop: LabMachine, studio: LabMachine): Promise
 }
 
 /** Names the step in a failure, as one test goes through many. */
-async function atStep(step: number, work: () => Promise<void>): Promise<void> {
+export async function atStep(step: number, work: () => Promise<void>): Promise<void> {
     try {
         await work()
     } catch (e) {
@@ -90,7 +90,7 @@ async function atStep(step: number, work: () => Promise<void>): Promise<void> {
 /** What git is run for only to read. A kill before one of these finds everything as it was after the step before. */
 const READING = ['cat-file', 'diff-tree', 'for-each-ref', 'ls-tree', 'merge-base', 'rev-list', 'rev-parse', 'show', 'log', 'fsck']
 
-const isReading = (command: string, args: readonly string[]): boolean =>
+export const isReading = (command: string, args: readonly string[]): boolean =>
     command === 'git' && args.some(word => READING.includes(word))
 
 /**

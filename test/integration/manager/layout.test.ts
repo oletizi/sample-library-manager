@@ -30,6 +30,7 @@ test('keeps the data beside the folder', () => {
         archived: `${data}/archived`,
         incoming: `${data}/incoming`,
         syncLock: `${data}/sync.lock`,
+        joining: `${data}/joining.json`,
     })
 })
 

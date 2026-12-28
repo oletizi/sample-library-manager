@@ -24,6 +24,8 @@ export interface Layout {
     readonly incoming: string
     /** Lasts for a whole sync, unlike `lock`. */
     readonly syncLock: string
+    /** Only there while this machine has not finished joining the library. */
+    readonly joining: string
 }
 
 /** Where everything is within a data folder, also one that is still being made. */
@@ -42,6 +44,7 @@ export function dataLayout(data: string): Omit<Layout, 'folder'> {
         archived: path.join(data, 'archived'),
         incoming: path.join(data, 'incoming'),
         syncLock: path.join(data, 'sync.lock'),
+        joining: path.join(data, 'joining.json'),
     }
 }
 

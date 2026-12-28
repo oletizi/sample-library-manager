@@ -222,7 +222,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             ? `${address} has had changes from this machine that this one lacks now: perhaps this library was restored from a backup. Run `
                 + `this on ${address}: sample-library sync. Then run it here again. (${error.message})`
             : `${address} refuses the history of this machine: ${error.message}. If this machine cannot be put in order, have it join `
-                + 'the library again, into a new folder, and take over what was not sent yet with: sample-library import'
+                + 'the library again, into a new folder, through a machine whose history is in order: sample-library join <address> --to '
+                + '<new folder>. Then take over what was not sent yet from the old folder with: sample-library import'
     }
 
     return {

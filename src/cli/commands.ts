@@ -14,8 +14,8 @@ import {
 import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
 import {plain} from "@/cli/plain"
-import {configPath, defaultDeps} from "@/cli/setup"
-import {connectMachine, disconnectMachine, syncMachines} from "@/cli/sync-commands"
+import {askingForSpace, configPath, defaultDeps, isSameFolder} from "@/cli/setup"
+import {connectMachine, disconnectMachine, joinMachine, syncMachines} from "@/cli/sync-commands"
 import {uncertainWarning} from "@/cli/uncertain-lines"
 import {ManagerError} from "@/manager/errors"
 import {findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
@@ -33,14 +33,10 @@ async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
     const config = await loadConfig(file)
     if (!config) {
         throw new ManagerError('NO_LIBRARY',
-            `No library is set up (there is no ${file}). Start one with: sample-library init <folder>`)
+            `No library is set up (there is no ${file}). Start one with: sample-library init <folder>, or become a `
+            + 'member of one that another machine has with: sample-library join <address> --to <new folder>')
     }
     return openLibrary(config.folder, deps)
-}
-
-async function isSameFolder(one: string, other: string): Promise<boolean> {
-    const [a, b] = [await statsIfAllowed(one), await statsIfAllowed(other)]
-    return one === other || (a !== null && b !== null && a.dev === b.dev && a.ino === b.ino)
 }
 
 /** Opens a library that is there already and, unless the config names it, writes that. Changes nothing else. */
@@ -75,16 +71,7 @@ async function init(context: Context): Promise<Outcome> {
     }
     const options = {machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace}
     io.err(SLOW)
-    let library: SampleLibrary
-    try {
-        library = await initLibrary(folder, options, deps)
-    } catch (e) {
-        if (e instanceof ManagerError && e.code === 'NO_BLOCK_SHARING') {
-            throw new ManagerError(e.code, `${e.message}: every sample would be stored twice, once in ${folder} and `
-                + 'once in the library data beside it. To go on anyway, add --accept-double-space', e.details)
-        }
-        throw e
-    }
+    const library = await askingForSpace(folder, () => initLibrary(folder, options, deps))
     // Last, so that the config never names a library that was not made.
     await saveConfig(file, {version: 1, folder: library.folder})
     const {samples, scan: {unsupported: leftOut}} = await library.status()
@@ -329,7 +316,7 @@ async function version(): Promise<string> {
     throw new Error(`There is no version in ${file}`)
 }
 
-const NOT_PREVIEWED: readonly string[] = ['init', 'restore', 'sync', 'connect', 'disconnect']
+const NOT_PREVIEWED: readonly string[] = ['init', 'join', 'restore', 'sync', 'connect', 'disconnect']
 
 async function dispatch(context: Context): Promise<Outcome> {
     const {args} = context
@@ -353,6 +340,9 @@ async function dispatch(context: Context): Promise<Outcome> {
     }
     if (command.name === 'init') {
         return init(context)
+    }
+    if (command.name === 'join') {
+        return joinMachine(context)
     }
     const library = await openConfigured(context)
     const operation = await operationFor(context, library, command.name)

@@ -8,6 +8,7 @@ import {flushPath, mapLimited} from "@/manager/files"
 import {DiskFile, listFolder} from "@/manager/folder-scanner"
 import {FolderEntry, saveState} from "@/manager/folder-state"
 import {createJournal} from "@/manager/journal/git-journal"
+import {partialOf} from "@/manager/joining-file"
 import {dataLayout, findFolder, Layout, onOtherDisk, statsIfAny} from "@/manager/layout"
 import {withLock} from "@/manager/lock"
 import {requireMachineName, saveMachine} from "@/manager/machine-file"
@@ -25,11 +26,11 @@ export interface InitOptions {
 
 const FILES_AT_ONCE = 8
 
-async function exists({data}: Layout): Promise<boolean> {
+export async function exists({data}: Layout): Promise<boolean> {
     return await statsIfAny(lstat, data) !== null
 }
 
-function alreadyExists({data, folder}: Layout): ManagerError {
+export function alreadyExists({data, folder}: Layout): ManagerError {
     return new ManagerError('ALREADY_EXISTS', `${folder} is a library already: ${data} exists`, [data])
 }
 
@@ -58,7 +59,7 @@ async function filesToImport(folder: string): Promise<readonly DiskFile[]> {
 }
 
 /** Everything git wrote: it does not flush its own settings. */
-async function flushTree(folder: string): Promise<void> {
+export async function flushTree(folder: string): Promise<void> {
     const entries = await readdir(folder, {withFileTypes: true})
     await mapLimited(entries, FILES_AT_ONCE, entry => {
         const name = path.join(folder, entry.name)
@@ -67,15 +68,36 @@ async function flushTree(folder: string): Promise<void> {
     await flushPath(folder)
 }
 
+/** Whether copies share their blocks on the disk of the folder that the data is made in. NO_BLOCK_SHARING if not, unless that is accepted. */
+export async function probeDisk(folder: string, partial: string, acceptDoubleSpace: boolean,
+    runner: CommandRunner, freeBytes?: FreeBytes): Promise<boolean> {
+    const sharesBlocks = await probeBlockSharing(runner, partial, freeBytes)
+    requireAccepted(folder, sharesBlocks, acceptDoubleSpace)
+    return sharesBlocks
+}
+
+export function requireAccepted(folder: string, sharesBlocks: boolean, acceptDoubleSpace: boolean): void {
+    if (!sharesBlocks && !acceptDoubleSpace) {
+        throw new ManagerError('NO_BLOCK_SHARING', `The disk of ${folder} cannot share space between copies, so the `
+            + 'library would take twice the space of its files. This has to be accepted explicitly', [folder])
+    }
+}
+
+/** The lock for making a library, which cannot be in its data yet. */
+export const makingLock = ({data}: Pick<Layout, 'data'>): string => `${data}.lock`
+
+/** Refuses a sample folder whose data would be on another disk. */
+export async function requireOneDisk({folder, data}: Layout): Promise<void> {
+    if ((await stat(folder)).dev !== (await stat(path.dirname(data))).dev) {
+        throw onOtherDisk(folder, data)
+    }
+}
+
 /** Makes the whole data folder under another name. */
 async function build(folder: string, partial: string, files: readonly DiskFile[], options: InitOptions,
     runner: CommandRunner, now: () => Date, freeBytes?: FreeBytes): Promise<void> {
     const at = dataLayout(partial)
-    const sharesBlocks = await probeBlockSharing(runner, partial, freeBytes)
-    if (!sharesBlocks && !options.acceptDoubleSpace) {
-        throw new ManagerError('NO_BLOCK_SHARING', `The disk of ${folder} cannot share space between copies, so the `
-            + 'library would take twice the space of its files. This has to be accepted explicitly', [folder])
-    }
+    const sharesBlocks = await probeDisk(folder, partial, options.acceptDoubleSpace, runner, freeBytes)
     const machine = {
         version: 2, id: randomUUID(), name: options.machineName, sharesBlocks, archive: false,
     } as const
@@ -113,16 +135,14 @@ export async function makeLibrary(
     requireMachineName(options.machineName)
     const layout = await findFolder(folder)
     const parent = path.dirname(layout.data)
-    if ((await stat(layout.folder)).dev !== (await stat(parent)).dev) {
-        throw onOtherDisk(layout.folder, layout.data)
-    }
+    await requireOneDisk(layout)
     if (await exists(layout)) {
         throw alreadyExists(layout)
     }
     const files = await filesToImport(layout.folder)
 
-    const lock = `${layout.data}.lock`
-    const partial = `${layout.data}.partial`
+    const lock = makingLock(layout)
+    const partial = partialOf(layout)
     await withLock(lock, 'init', async () => {
         // The lock file may go only once the library exists. Otherwise someone could be waiting with the removed
         // file while another locks a new one, and both would build; here both find the library and stop.

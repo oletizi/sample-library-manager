@@ -41,9 +41,9 @@ const KEPT_FREE = GIB
 const FILES_AT_ONCE = 8
 
 /** Batches in the given order, each within the limits unless it is one file that is larger. */
-export function toBatches(
-    contents: readonly Content[], {files, bytes}: Pick<TransferLimits, 'files' | 'bytes'>): readonly (readonly Content[])[] {
-    const batches: Content[][] = []
+export function toBatches<T extends Content>(
+    contents: readonly T[], {files, bytes}: Pick<TransferLimits, 'files' | 'bytes'>): readonly (readonly T[])[] {
+    const batches: T[][] = []
     let size = 0
     for (const content of contents) {
         const last = batches[batches.length - 1]
@@ -68,7 +68,7 @@ interface Receiver {
 }
 
 /** Refuses what would fill the disk. While a batch is taken in, there are two copies of it, which can share their blocks. */
-function requireRoom({name, freeBytes, sharesBlocks}: Receiver, batches: readonly (readonly Content[])[]): void {
+export function requireRoom({name, freeBytes, sharesBlocks}: Receiver, batches: readonly (readonly Content[])[]): void {
     const sizes = batches.map(bytesOf)
     const needed = sizes.reduce((sum, size) => sum + size, 0) + (sharesBlocks ? 0 : Math.max(0, ...sizes))
     if (freeBytes - needed < KEPT_FREE) {

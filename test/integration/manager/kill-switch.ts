@@ -4,7 +4,7 @@ import path from "node:path"
 import {FileCloner} from "@/manager/file-cloner"
 
 /** 'command' is for a runner of programs that a test puts behind the gate itself. */
-export type OperationKind = 'rename' | 'link' | 'unlink' | 'command' | 'other'
+export type OperationKind = 'rename' | 'link' | 'unlink' | 'mkdir' | 'rm' | 'command' | 'other'
 
 interface KillPlan {
     /** The operation it happens at, counted from 1. */
@@ -80,7 +80,7 @@ export function killableFilePromises(): object {
         (...args: A): Promise<R> => gate(() => work(...args), kind)
     return {
         ...actual,
-        chmod: gated(actual.chmod), mkdir: gated(actual.mkdir), rm: gated(actual.rm), rmdir: gated(actual.rmdir),
+        chmod: gated(actual.chmod), mkdir: gated(actual.mkdir, 'mkdir'), rm: gated(actual.rm, 'rm'), rmdir: gated(actual.rmdir),
         link: gated(actual.link, 'link'), rename: gated(actual.rename, 'rename'), unlink: gated(actual.unlink, 'unlink'),
         // Flushing takes most of the time and shows nothing here, since no power is cut.
         open: async (file: string, flags?: string) => {

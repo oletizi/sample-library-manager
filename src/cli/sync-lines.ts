@@ -1,6 +1,7 @@
 /** What is said about other machines. */
 import {group, localTime} from "@/cli/output"
 import {sizeText} from "@/manager/sizes"
+import {TakenAudio} from "@/manager/join"
 import {MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
 
 const nameOf = (name: string, address: string): string => address === '' || address === name ? name : `${name} (${address})`
@@ -51,6 +52,25 @@ const NOWHERE = 'No machine that was reached has the audio of these, so the fold
     + 'the machine that they were made on is on and has them'
 const OLD_NOWHERE = 'No machine that was reached has the audio of these older versions or deleted samples'
 const KEPT = 'Left as they were in the folder: another file or an edit is there, or the file cannot be replaced (see status)'
+
+const UNREAD = 'Cannot be read in the older copy, so nobody can tell what they hold; what the library needs was fetched if it could be'
+
+/** `isWhole` says whether everything was done, which the exit code tells too. */
+export function joinedLines({folder, samples, report: {machines, missing, kept}, taken}: {
+    readonly folder: string; readonly samples: number; readonly report: SyncReport; readonly taken: TakenAudio | null
+}, isWhole: boolean): string[] {
+    return [
+        `This machine is a member of the library now: ${folder}`,
+        `Samples: ${samples}`,
+        ...taken === null ? [] : [`${some(taken.files, 'file')} of audio (${sizeText(taken.bytes)}) taken from the older copy, which is as it was.`],
+        ...machines.flatMap(machineLines),
+        ...group(UNREAD, taken?.unreadable ?? []),
+        ...group(NOWHERE, missing),
+        ...group(KEPT, kept),
+        isWhole ? 'From now on, this exchanges changes with the other machine: sample-library sync'
+            : 'Not everything is here yet. To go on, run: sample-library sync',
+    ]
+}
 
 export function syncLines({affected, machines, missing, missingOldVersions, kept}: SyncReport): string[] {
     return [

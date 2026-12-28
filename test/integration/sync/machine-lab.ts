@@ -35,6 +35,8 @@ export interface MachineLab {
     machine(name: string, files?: Contents, folder?: string): Promise<LabMachine>
     /** Another machine of the same library: it begins with a copy of the first one's folder and data, under an ID of its own. */
     twin(of: LabMachine, name: string): LabMachine
+    /** A machine that has nothing yet: no library, no sample folder and no config file. Its ID is there once it has joined one. */
+    newcomer(name: string, folder?: string): LabMachine
     /** What one machine asks the other with. */
     link(from: LabMachine, to: {readonly peer: PeerAddress}): PeerLink
     /** Writes a shell script and gives the path of it, to use as a `program`. */
@@ -62,13 +64,18 @@ export async function createMachineLab(): Promise<MachineLab> {
         return lab
     }
 
-    function madeOf(lab: LibraryLab, name: string): LabMachine {
+    function placesOf(lab: LibraryLab, name: string): Pick<LabMachine, 'config' | 'peer'> {
         const config = path.join(lab.root, 'config.json')
-        fs.writeFileSync(config, `${JSON.stringify({version: 1, folder: lab.folder})}\n`)
         const program = script(name, `SAMPLE_LIBRARY_CONFIG='${config}' exec '${process.execPath}' '${main}' "$@"`)
+        return {config, peer: {address: name, program}}
+    }
+
+    function madeOf(lab: LibraryLab, name: string): LabMachine {
+        const places = placesOf(lab, name)
+        fs.writeFileSync(places.config, `${JSON.stringify({version: 1, folder: lab.folder})}\n`)
         const id = machineOf(lab)
         return {
-            ...lab, name, id, config, peer: {address: name, program},
+            ...lab, name, id, ...places,
             journal: () => openJournal(runner, journalOf(lab), {id, name}, () => new Date()),
         }
     }
@@ -83,6 +90,17 @@ export async function createMachineLab(): Promise<MachineLab> {
             return madeOf(lab, name)
         },
         twin: (of, name) => madeOf(registered(createTwin(of, name)), name),
+        newcomer(name, folder = ODD_FOLDER) {
+            const lab = registered(createLibraryLab(folder))
+            fs.rmdirSync(lab.folder)
+            return {
+                ...lab, name, ...placesOf(lab, name),
+                get id() {
+                    return machineOf(lab)
+                },
+                journal: () => openJournal(runner, journalOf(lab), {id: machineOf(lab), name}, () => new Date()),
+            }
+        },
         link: (from, to) => createPeerLink(to.peer, from.id, {runner, ssh: sshLab.ssh}),
         async cleanUp() {
             try {

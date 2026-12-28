@@ -17,11 +17,13 @@ export {
 }
 
 export {ManagerError} from "@/manager/errors"
+export {joinLibrary} from "@/manager/join"
 export {createCommandRunner} from "@/manager/process"
 export {DEFAULT_SETTLE_MS, initLibrary, openLibrary} from "@/manager/sample-library"
 export type {ErrorCode} from "@/manager/errors"
 export type {FolderScan} from "@/manager/folder-scanner"
 export type {FolderEntry} from "@/manager/folder-state"
+export type {Joined, JoinOptions, TakenAudio} from "@/manager/join"
 export type {InitOptions} from "@/manager/library-init"
 export type {
   MachineIdentity, MachineOutcome, Peer, PeerAddress, Sharing, SyncOptions, SyncProgress, SyncReport

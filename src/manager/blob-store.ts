@@ -30,6 +30,12 @@ export interface BlobStore {
     ingest(sources: readonly string[]): Promise<readonly Content[]>
 
     /**
+     * Stores the content of each file whose copy has the hash that is given for it, and returns those hashes. The others are not
+     * stored. All else is as with `ingest`.
+     */
+    ingestIfRight(files: readonly {readonly source: string; readonly hash: ContentHash}[]): Promise<readonly ContentHash[]>
+
+    /**
      * Takes in what another machine has put into the folder as `<first 2 digits>/<hash>`: every file whose content matches
      * its name, durably. `refused` has the names of the others. Then removes the folder with all that is in it. It is not
      * trusted: a link is not followed, and other names are not looked at.
@@ -220,12 +226,21 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         }
     }
 
-    async function ingest(sources: readonly string[]): Promise<readonly Content[]> {
+    async function ingestWanted(sources: readonly string[],
+                                isWanted: (content: Content, index: number) => boolean): Promise<readonly Content[]> {
         if (sources.length === 0) {
             return []
         }
         await mkdir(staging, {recursive: true})
-        return take(sources, path.join(path.resolve(staging), 'ingest-'), () => true)
+        return take(sources, path.join(path.resolve(staging), 'ingest-'), isWanted)
+    }
+
+    const ingest = (sources: readonly string[]): Promise<readonly Content[]> => ingestWanted(sources, () => true)
+
+    async function ingestIfRight(files: readonly {source: string; hash: ContentHash}[]): Promise<readonly ContentHash[]> {
+        const isRight = ({hash}: Content, index: number): boolean => hash === files[index].hash
+        const contents = await ingestWanted(files.map(({source}) => source), isRight)
+        return contents.filter(isRight).map(({hash}) => hash)
     }
 
     /** What lies beside the folder under its name with this added. */
@@ -328,5 +343,5 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return confirmed
     }
 
-    return {has, holds, list, pathOf, ingest, adopt, confirm, verify, condition}
+    return {has, holds, list, pathOf, ingest, ingestIfRight, adopt, confirm, verify, condition}
 }

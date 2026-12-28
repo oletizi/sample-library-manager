@@ -27,6 +27,7 @@ const OPTIONS = {
     'machine': {type: 'string', requiresArg: true, describe: 'only changes made on this machine, by its name or ID'},
     'at': {type: 'string', requiresArg: true, describe: 'the change to rebuild the library as of'},
     'to': {type: 'string', requiresArg: true, describe: 'new or empty folder to write to'},
+    'audio-from': {type: 'string', requiresArg: true, describe: 'older copy of the samples to take audio from; it is only read'},
     'archive': {type: 'boolean', describe: 'mark this machine to keep every version of all audio'},
     'no-archive': {type: 'boolean', describe: 'take that mark away'},
     'all-versions': {type: 'boolean', describe: 'also fetch the audio of replaced versions and deleted samples'},
@@ -53,6 +54,8 @@ function command(usage: string, describe: string, min: number, max: number, ...o
 
 export const COMMANDS: readonly Command[] = [
     command('init <folder>', 'Make a library from an existing folder', 1, 1, 'name', 'accept-double-space'),
+    command('join <address> --to <folder>', 'Become a member of the library that another machine has, in a new folder', 1, 1, 'to', 'audio-from',
+        'program', 'name', 'accept-double-space'),
     command('add <files..>', 'Copy files or folders into the library', 1, Infinity, 'into'),
     command('mv <from> <to>', 'Move or rename; <to> is the whole new path', 2, 2),
     command('rm <path>', 'Delete a sample or a folder', 1, 1),
@@ -91,6 +94,7 @@ export interface Arguments {
     readonly machine?: string
     readonly at?: string
     readonly to?: string
+    readonly audioFrom?: string
     /** The role to set; absent when none was asked for. */
     readonly archive?: boolean
     readonly allVersions: boolean
@@ -202,6 +206,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
         machine: text('machine'), program: text('program'), allVersions: flag('all-versions'), at: text('at'), to: text('to'),
+        audioFrom: text('audio-from'),
         archive: flag('archive') ? true : flag('no-archive') ? false : undefined,
     }
 }

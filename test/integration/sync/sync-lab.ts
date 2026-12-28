@@ -24,6 +24,7 @@ export interface SyncLab {
     /** A machine with a new library, which nothing else in the lab has. The names of machines get a number, as each is an address. */
     machine(name: string, files?: Contents): Promise<LabMachine>
     twin(of: LabMachine, name: string): LabMachine
+    newcomer(name: string): LabMachine
     /** Two machines with one library that know each other. */
     pair(files?: Contents): Promise<{studio: LabMachine; laptop: LabMachine}>
     open(machine: LabMachine, deps?: Partial<LibraryDeps>): Promise<SampleLibrary>
@@ -49,6 +50,7 @@ export function createSyncLab(lab: MachineLab): SyncLab {
         open, connect,
         machine: (name, files = FILES) => lab.machine(named(name), files),
         twin: (of, name) => lab.twin(of, named(name)),
+        newcomer: name => lab.newcomer(named(name)),
         async pair(files = FILES) {
             const studio = await lab.machine(named('studio'), files)
             const laptop = lab.twin(studio, named('laptop'))
