@@ -29,6 +29,7 @@ test('keeps the data beside the folder', () => {
         peers: `${data}/peers.json`,
         archived: `${data}/archived`,
         incoming: `${data}/incoming`,
+        damaged: `${data}/damaged-audio`,
         syncLock: `${data}/sync.lock`,
         joining: `${data}/joining.json`,
     })

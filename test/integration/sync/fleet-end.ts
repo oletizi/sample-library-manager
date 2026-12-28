@@ -98,7 +98,8 @@ export function checkNothingLeft({stations, gone}: Fleet, isLater: boolean): voi
 /** Changes whenever a sync has done anything on any machine. */
 export function pictureOf({stations}: Fleet, stores: Stores): string {
     return stations.map(station => [
-        headOf(station.lab), ...[...refs(station.lab)].map(each => each.join(' ')), ...[...storeIn(stores, station)].map(([hash, {isSound}]) => `${hash} ${isSound}`).sort(),
+        headOf(station.lab), ...[...refs(station.lab)].map(each => each.join(' ')),
+        ...[...storeIn(stores, station)].map(([hash, {isSound}]) => `${hash} ${isSound}`).sort(),
         ...Object.entries(hashes(station.lab.snapshot())).map(each => each.join(' ')),
     ].join('\n')).join('\n\n')
 }
