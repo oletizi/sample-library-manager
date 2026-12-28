@@ -15,6 +15,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node-version: [22.x]
+        # Together, the parts are the whole suite. There are five because GitHub runs no more macOS jobs than that at a time.
+        shard: [1, 2, 3, 4, 5]
         # See supported Node.js release schedule at https://nodejs.org/en/about/releases/
 
     steps:
@@ -31,7 +33,31 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build --if-present
-      - run: npm test
-      - name: Generating coverage badges
+      - run: npm test -- --shard=${{ matrix.shard }}/5
+      - name: Hand over the coverage
         if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage/coverage-final.json
+
+  badges:
+
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-node@v3
+        with:
+          node-version: 22.x
+          cache: 'npm'
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          # Outside the project, as the last step commits on the main branch.
+          path: ${{ runner.temp }}/parts
+          pattern: coverage-*
+      - run: node test/merge-coverage.js "$RUNNER_TEMP/parts"
+      - name: Generating coverage badges
         uses: jpb06/jest-badges-action@latest
