@@ -35,8 +35,9 @@ async function connectThrough(from: LabMachine, to: LabMachine, ...lines: readon
 /** A sync that has begun to send audio, and goes on when it is told to. */
 async function syncingHalfway(from: LabMachine, to: LabMachine): Promise<{going: Promise<SyncReport>; goOn: () => void}> {
     const [begun, go] = ['begun', 'go'].map(name => path.join(machines.sshLab.home, `${from.name}-${name}`))
-    await connectThrough(from, to, `if [ "$2" = rsync-in ]; then touch '${begun}'; until [ -e '${go}' ]; do sleep 0.1; done; fi`,
-        'exec $real "$@"')
+    // If the test fails before it says so, this ends when the lab is removed, and does not wait for ever.
+    await connectThrough(from, to, `if [ "$2" = rsync-in ]; then touch '${begun}'`,
+        `    until [ -e '${go}' ]; do [ -d '${machines.sshLab.home}' ] || exit 1; sleep 0.1; done; fi`, 'exec $real "$@"')
     const going = lab.sync(from)
     // If it ends before that, its own error says more than the time that was waited.
     await Promise.race([going, until(() => fs.existsSync(begun), 'the transfer')])
