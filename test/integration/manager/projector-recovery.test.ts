@@ -317,6 +317,21 @@ test.each([['cut short', 'on'], ['changed', 'ONE']])('a stored copy that is %s d
     expect(result.removed).toBe(0)
 })
 
+test('a stored copy that was changed is not put in the folder, and the rest is', async () => {
+    const lab = newLab()
+    const state = await lab.given([record(1, 'a.wav', 'old')], {'a.wav': 'old'})
+    await lab.ingest('new', 'one', 'two')
+    for (const [content, damaged] of [['new', 'NEW'], ['one', 'ONE']]) {
+        const stored = lab.store.pathOf(hashOf(content))
+        fs.chmodSync(stored, 0o644)
+        fs.writeFileSync(stored, damaged)
+    }
+    const records = [record(1, 'a.wav', 'new'), record(2, 'b.wav', 'one'), record(3, 'c.wav', 'two')]
+    const result = await lab.project(HEAD_2, records, state)
+    expect(lab.contents()).toEqual({'a.wav': 'old', 'c.wav': 'two'})
+    expect([...result.missing].sort()).toEqual(['a.wav', 'b.wav'])
+})
+
 test('a damaged stored copy does not count while recovering either', async () => {
     const lab = newLab()
     const state = await lab.given([record(1, 'a.wav', 'one')], {'a.wav': 'one'})

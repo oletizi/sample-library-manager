@@ -265,7 +265,9 @@ export function createProjector(deps: {
         const before = unfinished ? await describeFolder(unfinished, state.entries) : {entries: state.entries, beside: []}
         // The notes of a projection to this head have it in their entries, and files may have moved since.
         const news = unfinished?.manifest.head === head ? NOTHING_RECORDED : recorded
-        const plan = await makePlan(folder, records, before.entries, news, store.holds)
+        // What is to be placed is read before: a damaged copy in the folder would later pass for an edit of the owner's.
+        const plan = await makePlan(folder, records, before.entries, news,
+            async content => await store.holds(content) && isStored(content.hash))
         const {moves, removals, adds, kept, missing} = plan
         const others = changesBetween(state.entries, plan.entries)
         const emptied = new Set([
