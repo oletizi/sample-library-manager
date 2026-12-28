@@ -74,8 +74,12 @@ export interface PendingChanges {
     finish(): Promise<Followed | null>
     /** Notes which files hold what their samples have now, given the state that `settle` returned and its records. */
     noteCurrent(state: FolderState, records: Records): Promise<FolderState>
-    /** Brings the folder up to date with the head, which has just moved there from what the state applies. */
-    followHead(head: ChangeId, records: Records, state: FolderState, recorded: RecordedFiles): Promise<Projection>
+    /**
+     * Brings the folder up to date with the head, which has just moved there from what the state applies. `sound` is as for
+     * the projector.
+     */
+    followHead(head: ChangeId, records: Records, state: FolderState, recorded: RecordedFiles,
+        sound?: ReadonlySet<ContentHash>): Promise<Projection>
     /** What the tool last wrote to the folder, for reading only: a lost note is rebuilt but not saved. */
     peekState(head: ChangeId, records: Records): Promise<FolderState>
 }
@@ -196,8 +200,8 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
     }
 
     async function followHead(head: ChangeId, records: Records, state: FolderState,
-        recorded: RecordedFiles): Promise<Projection> {
-        const projection = await project(head, records.values(), state, recorded)
+        recorded: RecordedFiles, sound?: ReadonlySet<ContentHash>): Promise<Projection> {
+        const projection = await project(head, records.values(), state, recorded, sound)
         onStep('projected')
         await saveState(layout.state, projection.state)
         onStep('state-saved')

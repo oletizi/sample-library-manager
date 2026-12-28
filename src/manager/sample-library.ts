@@ -30,7 +30,7 @@ import {NOTHING_RECORDED, RecordedFiles, recordedFrom, writeNote} from "@/manage
 import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
 import {
-    Change, ChangeId, LibraryPath, OnImportProgress, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen,
+    Change, ChangeId, ContentHash, LibraryPath, OnImportProgress, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen,
 } from "@/manager/types"
 import {GIT_MS, LOCK_MS, SyncLimits} from "@/manager/sync/limits"
 import {createPeerLink} from "@/manager/sync/peer-link"
@@ -233,8 +233,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         }
     }
 
-    /** Refuses a record without sound audio, which is read for that. */
-    async function requireContent(records: ReadonlyMap<SampleId, SampleRecord>, deltas: readonly SampleDelta[]): Promise<void> {
+    /** Refuses a record without sound audio, which is read for that. Gives what was read. */
+    async function requireContent(records: ReadonlyMap<SampleId, SampleRecord>,
+                                  deltas: readonly SampleDelta[]): Promise<readonly ContentHash[]> {
         const needed = deltas.map(({after}) => after).filter(({id, content, deleted}) => {
             const current = records.get(id)
             return !current || current.content.hash !== content.hash || (current.deleted && !deleted)
@@ -247,6 +248,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             throw new ManagerError('MISSING_CONTENT', `The store lacks the audio of ${lacking.length} samples, such as `
                 + JSON.stringify(lacking[0]), lacking)
         }
+        return needed.map(({content}) => content.hash)
     }
 
     /** Stores what the plan brings in. Returns the records for it, and which files of the folder it was. */
@@ -289,7 +291,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         }
         const records = await journal.records(head)
         requireNoClashes(records, plan)
-        await requireContent(records, deltas)
+        const read = await requireContent(records, deltas)
         const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan, onProgress) : null
         /** For an import only, and once all is done. */
         const compareAgain = async (at: Pick<Settled, 'head' | 'state'>): Promise<Closing> => operation.kind === 'import' && imported
@@ -316,7 +318,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
 
         const result = new Map(records)
         settled.records.forEach(record => result.set(record.id, record))
-        const {kept, missing, state: next} = await followHead(change, result, current, recorded)
+        const {kept, missing, state: next} = await followHead(change, result, current, recorded,
+            new Set([...read, ...added.map(({content}) => content.hash)]))
         return {
             change, affected: changed.length, skipped,
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),

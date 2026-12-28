@@ -44,10 +44,11 @@ export interface Projector {
      * Makes the sample folder hold the live records. A file whose content is neither what the state says nor
      * what `recorded` says was just recorded from that very file is never replaced or removed. If this is
      * interrupted or throws, running it again with the same saved state finishes the work. The caller must
-     * hold the library's lock.
+     * hold the library's lock. `sound` is stored audio that was read or stored for this very change; any other is
+     * read before it is placed.
      */
     project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
-        recorded?: RecordedFiles): Promise<Projection>
+        recorded?: RecordedFiles, sound?: ReadonlySet<ContentHash>): Promise<Projection>
 }
 
 /** An added file, ready to be placed. */
@@ -249,7 +250,7 @@ export function createProjector(deps: {
     }
 
     async function project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
-        recorded: RecordedFiles = NOTHING_RECORDED): Promise<Projection> {
+        recorded: RecordedFiles = NOTHING_RECORDED, sound: ReadonlySet<ContentHash> = new Set()): Promise<Projection> {
         await requireFolder(folder)
         const writer = createFolderWriter(folder)
         const isStored = checkOnce(store)
@@ -265,9 +266,9 @@ export function createProjector(deps: {
         const before = unfinished ? await describeFolder(unfinished, state.entries) : {entries: state.entries, beside: []}
         // The notes of a projection to this head have it in their entries, and files may have moved since.
         const news = unfinished?.manifest.head === head ? NOTHING_RECORDED : recorded
-        // What is to be placed is read before: a damaged copy in the folder would later pass for an edit of the owner's.
+        // A damaged copy in the folder would later pass for an edit of the owner's.
         const plan = await makePlan(folder, records, before.entries, news,
-            async content => await store.holds(content) && isStored(content.hash))
+            async content => await store.holds(content) && (sound.has(content.hash) || isStored(content.hash)))
         const {moves, removals, adds, kept, missing} = plan
         const others = changesBetween(state.entries, plan.entries)
         const emptied = new Set([
