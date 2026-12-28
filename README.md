@@ -181,7 +181,7 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions, unless this machine is an archive) |
+| 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
 | 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync`: not everything was done with every machine, audio is missing, or a file was kept |

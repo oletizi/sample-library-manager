@@ -33,6 +33,7 @@ import {
 } from "@/manager/types"
 import {GIT_MS, LOCK_MS, SyncLimits} from "@/manager/sync/limits"
 import {createPeerLink} from "@/manager/sync/peer-link"
+import {loadPeers} from "@/manager/sync/peers"
 import {createSyncing, Syncing} from "@/manager/sync/sync"
 import {MachineIdentity, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
@@ -369,7 +370,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         check: async () => {
             await requireLibrary(layout)
             return checkLibrary({layout, journal, store, runner, sharesBlocks: machine.sharesBlocks,
-                isArchive: (await loadMachine(layout.machine)).archive, freeBytes: deps.freeBytes, readState: peekState})
+                needsEveryVersion: (await loadMachine(layout.machine)).archive || (await loadPeers(layout.peers)).length === 0,
+                freeBytes: deps.freeBytes, readState: peekState})
         },
     }
     return {library, syncing}

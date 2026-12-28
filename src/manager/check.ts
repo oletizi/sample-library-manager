@@ -19,7 +19,7 @@ export interface CheckReport {
     /**
      * Nothing is missing, damaged or unreadable, the journal has no problems, and copies still share their blocks if they
      * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count. `oldVersions`
-     * count only on an archive, which is there to have them all.
+     * count only on an archive, which is there to have them all, and if no other machine is known that could have them.
      */
     readonly ok: boolean
     /** Contents of live samples that the store lacks. */
@@ -55,8 +55,8 @@ export interface CheckDeps {
     readonly runner: CommandRunner
     /** Whether copies shared their blocks when the library was made. */
     readonly sharesBlocks: boolean
-    /** Whether this machine is to have every version. */
-    readonly isArchive: boolean
+    /** Whether this machine is to have every version: it is an archive, or no other machine is known. */
+    readonly needsEveryVersion: boolean
     readonly freeBytes?: FreeBytes
     /** What the tool last wrote to the folder, worked out without writing anything. */
     readonly readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>
@@ -181,9 +181,9 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const isLive = new Set(live.map(record => record.content.hash))
     const missing = lacking.filter(hash => isLive.has(hash))
     const oldVersions = lacking.filter(hash => !isLive.has(hash))
+    const wrong = [missing, deps.needsEveryVersion ? oldVersions : [], damaged, unreadable, problems, contradictions, mismatched]
     return {
-        ok: missing.length + damaged.length + (deps.isArchive ? oldVersions.length : 0) === 0 && unreadable.length === 0 && problems.length + contradictions.length + mismatched.length === 0
-            && (sharesBlocks || !deps.sharesBlocks),
+        ok: wrong.every(found => found.length === 0) && (sharesBlocks || !deps.sharesBlocks),
         missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
         edited, absent, unreadable, sharesBlocks,
         ...await waitingWithout(bad),

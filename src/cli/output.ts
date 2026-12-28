@@ -230,8 +230,8 @@ export function leftOutLines(names: readonly string[]): string[] {
 
 const OLD_AWAY = 'Only for your information: audio of older versions or deleted samples that is not on this machine, as only an '
     + 'archive keeps it all; to fetch it, run: sample-library sync --all-versions'
-const OLD_LOST = 'Audio of older versions or deleted samples that is not on this machine; a machine that has it can give it: '
-    + 'sample-library sync --all-versions'
+const OLD_LOST = 'Audio of older versions or deleted samples that is not on this machine, so undo and restore cannot bring it back. If '
+    + 'another machine has it, connect that and run: sample-library sync --all-versions'
 
 export function checkLines(report: CheckReport): string[] {
     const {

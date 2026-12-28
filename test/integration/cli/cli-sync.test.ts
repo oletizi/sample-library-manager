@@ -106,7 +106,7 @@ test('with no machine known it says how to connect one, and with a wrong name wh
     expect(err).toMatch(/nobody.*studio/)
 })
 
-test('check on an ordinary machine counts the old versions that are not here, and is content; on an archive it is not', async () => {
+test('check only lists old versions that are not here if other machines are known; on an archive and on a machine alone they are a problem', async () => {
     const {studio, laptop} = await lab.pair()
     await edit(laptop, KICK, 'kick, louder')
     await edit(laptop, KICK, 'kick, just right')
@@ -119,6 +119,12 @@ test('check on an ordinary machine counts the old versions that are not here, an
     const archive = await lab.cli(studio, 'check')
     expect(archive.code).toBe(1)
     expect(archive.out).toMatch(/older versions/i)
+    await (await studio.open()).setArchive(false)
+    expect((await lab.cli(studio, 'check')).code).toBe(0)
+    // Then nobody else can have them.
+    await lab.cli(studio, 'disconnect', laptop.name)
+    const alone = await lab.cli(studio, 'check')
+    expect([alone.code, alone.out]).toEqual([1, expect.stringMatching(/older versions/i)])
 })
 
 test('what cannot be previewed or understood is bad usage', async () => {
