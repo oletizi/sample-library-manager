@@ -7,12 +7,15 @@ import {createMachineLab, LAB_TIMEOUT, MachineLab} from "./machine-lab"
 import {session, SessionPlan, Tally} from "./session-sync"
 
 const {SYNC_SEEDS, SYNC_SHORT, SYNC_RESULTS, SYNC_STEPS} = process.env
-const [first, count] = (SYNC_SEEDS ?? '9:1').split(':').map(Number)
+const [first, count] = (SYNC_SEEDS ?? '35:1').split(':').map(Number)
 const plans: readonly SessionPlan[] = Array.from({length: count}, (_, index) =>
     ({seed: first + index, isShort: SYNC_SEEDS === undefined || SYNC_SHORT !== undefined}))
 
-/** What the usual seed is chosen for. If a change of the program or of the sessions takes one away, another has to be found. */
-const CHOSEN_FOR = ['killed here', 'killed there', 'damaged before use', 'wiped', 'conflicts']
+/**
+ * What the usual seed is chosen for. If a change of the program or of the sessions takes one away, another has to be found. It has to fail
+ * without the hash check on arrival, if an unrecorded edit is overwritten, if the history goes before the audio, and if a version gets lost.
+ */
+const CHOSEN_FOR = ['killed there', 'cut after', 'damaged on the way', 'out of reach', 'unrecorded at the end', 'conflicts']
 const all: Tally = {}
 
 let machines: MachineLab
