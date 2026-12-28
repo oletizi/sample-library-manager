@@ -127,6 +127,9 @@ describe('choices', () => {
                 .toEqual(['A/B/C moved: A/B/C/k.wav', 'A/B copies: A/B/k.wav', 'A leave: A/k.wav'])
         }
         expect(effect(plan(records, files, choose('moved', '')))).toHaveLength(3)
+        // Of two folders above, the nearer one.
+        expect(groupsOf(plan(records, [['A/B/C/k.wav', 3]], [...choose('leave', 'A'), ...choose('copies', 'A/B')])))
+            .toEqual(['A/B/C copies: A/B/C/k.wav'])
     })
 
     it('a choice for a folder that is not in the source, or that contradicts another, is refused and named', () => {
@@ -210,10 +213,12 @@ describe('moves', () => {
     it('a dropped move keeps its own place taken, which drops the next one, to the end of the chain', () => {
         // Each wants the place of the one before, and the first wants that of a sample that stays.
         const n = 6
-        const records = [sample(100, '0.wav', 100), ...Array.from({length: n}, (_, i) => sample(i + 1, `${i + 1}.wav`))]
-        const files: Files = Array.from({length: n}, (_, i) => [`${i}.wav`, i + 1])
-        for (const order of [files, [...files].reverse()]) {
-            const found = plan(records, order, choose('moved', ''))
+        const inOrder = Array.from({length: n + 1}, (_, i) => `${i}.wav`)
+        // Files are taken in order of path, so the chain has to be followed from its first end and from its last.
+        for (const names of [inOrder, [...inOrder].reverse()]) {
+            const records = [sample(100, names[0], 100), ...Array.from({length: n}, (_, i) => sample(i + 1, names[i + 1]))]
+            const files: Files = Array.from({length: n}, (_, i) => [names[i], i + 1])
+            const found = plan(records, files, choose('moved', ''))
             expect(effect(found)).toEqual([])
             expect(compared(found).elsewhere[0].files.map(file => file.noMove)).toEqual(Array(n).fill('place-taken'))
         }

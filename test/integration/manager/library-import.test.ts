@@ -8,7 +8,7 @@ import {pictureOf} from "../sync/join-lab"
 import {alterSecretly, bringIn, choose, compare, comparisonOf, damage, forget, importOf, oldFolder, storedFile} from "./import-lab"
 import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, refusal, runner} from "./library-lab"
 import {hashOf} from "./sample-folder"
-import {CLEAN, edit, journalOf} from "./twin-lab"
+import {CLEAN, createTwin, edit, journalOf, mergeOnly} from "./twin-lab"
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
 const notRoot = process.getuid?.() === 0 ? it.skip : it
@@ -344,12 +344,17 @@ describe('space', () => {
 
     it('an import that only stores counts the store only', async () => {
         const [one, two] = ['1'.repeat(100), '2'.repeat(100)]
-        await carryOut(library, {kind: 'add', sources: [lab.writeOutside('1.wav', one), lab.writeOutside('2.wav', two)], into: ''})
         const old = oldFolder(lab, {'1.wav': one, '2.wav': two})
-        forget(lab, one, two)
-        // Both, and the second copy of one while it is taken in. The folder would need 200 if it were written to.
-        lab.remove('1.wav')
-        lab.remove('2.wav')
+        // They come from another machine, and their audio does not, so the folder waits for them.
+        const other = createTwin(lab)
+        try {
+            await carryOut(await other.open(), {kind: 'add', sources: [path.join(old, '1.wav'), path.join(old, '2.wav')], into: ''})
+            await mergeOnly(lab, other)
+        } finally {
+            other.cleanUp()
+        }
+        expect(await library.status()).toMatchObject({waiting: ['1.wav', '2.wav'], sharing: {missing: ['1.wav', '2.wav']}})
+        // Both, and the second copy of one while it is taken in. The folder would need 200 more if it were written to.
         expect(await refusal(bringIn(await lab.open(having(299)), old))).toMatchObject({code: 'NO_SPACE', message: expect.stringContaining('needs 300 bytes')})
         expect(await bringIn(await lab.open(having(300)), old)).toMatchObject({affected: 0, comparison: {allHeld: true}})
         expect(fs.existsSync(storedFile(lab, one))).toBe(true)
