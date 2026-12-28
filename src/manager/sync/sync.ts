@@ -113,12 +113,24 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const isWhole = allVersions || (await loadMachine(layout.machine)).archive
         const sessionOf = new Map(chosen.map(peer => [peer, createSession(peer, linkTo(peer),
             {layout, journal, transfer: {...transfer, onProgress}, now: deps.now, gitMs: deps.gitMs})]))
-        await reach(sessionOf, peers)
         const save = async (): Promise<void> => {
             if (chosen.length > 0) {
                 await savePeers(layout.peers, peers.map(peer => sessionOf.get(peer)?.peer() ?? peer))
             }
         }
+        try {
+            return await syncWith(sessionOf, peers, isWhole, save)
+        } catch (e) {
+            // What was found wrong with other machines would be lost. If that fails too, the first error is the one to know.
+            await save().catch(() => undefined)
+            throw e
+        }
+    }
+
+    /** `save` writes down what is known of the machines so far. */
+    async function syncWith(sessionOf: ReadonlyMap<Peer, Session>, peers: readonly Peer[], isWhole: boolean,
+                            save: () => Promise<void>): Promise<SyncReport> {
+        await reach(sessionOf, peers)
         await save()
         const all = [...sessionOf.values()]
         const sessions = [...all.filter(each => each.isArchive()), ...all.filter(each => !each.isArchive())]
@@ -146,20 +158,22 @@ export function createSyncing(deps: SyncDeps): Syncing {
 
         const [live, every] = [liveContents(records), contentsOf(await journal.contents(head))]
         const needed = isWhole ? every : live
-        const late = await lackingHere(needed)
-        for (const session of late.length === 0 ? [] : sessions) {
+        for (const session of sessions) {
             await session.fetch(await lackingHere(needed))
         }
-        // Puts the audio in place that came after the merge.
-        const placed = late.length === 0 ? null : await withLibrary(() => pending.finish())
+        // Puts the audio in place that came after the folder had followed the merge, from here or delivered by another machine.
+        // What is lacking is asked first: so it is placed or reported, even if it comes at this very moment.
+        const {lacking, placed} = await withLibrary(async () => ({
+            lacking: new Set((await lackingHere(needed)).map(({hash}) => hash)), placed: await pending.finish(),
+        }))
 
         for (const session of sessions) {
             await session.send(session.isArchive() ? every : live)
             await session.deliver(head)
+            session.close()
             await save()
         }
 
-        const lacking = new Set((await lackingHere(needed)).map(({hash}) => hash))
         const isMissing = (hash: ContentHash): boolean => lacking.has(hash) && !sessions.some(session => session.offered(hash))
         const isLive = new Set(live.map(({hash}) => hash))
         const came = liveOf(records).filter(({path, content}) => silent.has(path) && !lacking.has(content.hash)).length
@@ -170,7 +184,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
             ],
             missing: liveOf(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
             missingOldVersions: isWhole ? [...lacking].filter(hash => isMissing(hash) && !isLive.has(hash)).sort() : [],
-            kept: placed?.kept ?? kept,
+            kept: union(kept, placed?.kept ?? []),
         }
     }
 

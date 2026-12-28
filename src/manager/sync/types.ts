@@ -18,7 +18,7 @@ export interface Hello {
 /** One known machine, as `peers.json` keeps it. */
 export interface Peer extends PeerAddress {
     readonly machine: MachineIdentity
-    readonly lastSync: string | null         // ISO date of the last sync that reached it
+    readonly lastSync: string | null         // ISO date of the last sync that reached it and came to its end
     readonly delivered: ChangeId | null      // the head of ours that it last accepted
     readonly applied: boolean                // whether its own head contained that when last asked
     readonly problem: string | null          // why the last attempt failed

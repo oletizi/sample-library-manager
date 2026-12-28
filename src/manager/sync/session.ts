@@ -46,8 +46,10 @@ export interface Session {
     send(contents: readonly Content[]): Promise<void>
     /** Has it take in our history up to this change. */
     deliver(head: ChangeId): Promise<void>
-    /** Ends the work with it, as something is wrong with what came from it. */
+    /** Ends the work with it, as something is wrong with what came from it. That is told beside what was wrong before. */
     refuse(problem: string): void
+    /** Notes that all was done with it that could be. Until then it does not count as synced. */
+    close(): void
     /** `head` is our own. */
     outcome(head: ChangeId): Promise<MachineOutcome>
 }
@@ -73,7 +75,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     const {store} = transfer
     let peer = known
     let hello: Hello | null = null
-    let [isOver, reached] = [false, false]
+    let [isOver, reached, isRecognized] = [false, false, false]
     let [problem, note]: (string | null)[] = [null, null]
     let receivedHead: ChangeId | null = null
     let delivered = false
@@ -88,8 +90,9 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         peer = {...peer, problem}
     }
 
-    function end(what: string): void {
-        tell(what)
+    function refuse(what: string): void {
+        problem = problem === null ? what : `${problem}. Beside that: ${what}`
+        peer = {...peer, problem}
         isOver = true
     }
 
@@ -119,18 +122,25 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         return hello
     }
 
-    function identify({machine}: Hello, others: readonly Peer[]): void {
+    async function identify({machine, received}: Hello, others: readonly Peer[]): Promise<void> {
         const same = others.find(other => other.machine.id === machine.id)
         if (same) {
             throw new ManagerError('PEER_FAILED', `At ${peer.address} the machine ${JSON.stringify(machine.name)} answers, which is known `
                 + `here at ${same.address} already. Forget one of the two with: sample-library disconnect <address>`)
         }
+        const lost = !peer.machine.archive || machine.archive ? '' : `There is no longer an archive at ${peer.address}, so nothing there `
+            + 'keeps the versions that are replaced or deleted. If that machine is to keep them all, run this on it: '
+            + 'sample-library machine --archive'
         if (machine.id === peer.machine.id) {
-            peer = {...peer, machine}
+            const {delivered: earlier} = peer
+            // It was restored from a backup, for example. What it has not got any more was not sent.
+            const isThere = earlier !== null && received !== null && await hasAll(received, earlier)
+            peer = {...peer, machine, ...isThere ? {} : {delivered: null, applied: false}}
+            note = lost || null
             return
         }
         note = `Another machine answers at ${peer.address} than before: it is now ${JSON.stringify(machine.name)}, with a new ID. It was `
-            + `taken for ${JSON.stringify(peer.machine.name)} set up again, and takes its place`
+            + `taken for ${JSON.stringify(peer.machine.name)} set up again, and takes its place${lost && `. ${lost}`}`
         peer = {...peer, machine, delivered: null, applied: false}
     }
 
@@ -220,7 +230,12 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         isArchive: () => peer.machine.archive,
         peer: () => peer,
         offered: hash => offered.has(hash),
-        refuse: end,
+        refuse,
+        close() {
+            if (isRecognized) {
+                peer = {...peer, lastSync: deps.now().toISOString(), problem}
+            }
+        },
         greet: () => trying(async () => {
             let answer: Hello
             try {
@@ -236,8 +251,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             hello = answer
         }),
         recognize: others => trying(async () => {
-            identify(requireHello(), others)
-            peer = {...peer, lastSync: deps.now().toISOString(), problem}
+            await identify(requireHello(), others)
+            isRecognized = true
             // What an earlier sync has fetched and not put in the store, before it was stopped.
             await store.adopt(fetchedFrom(layout, peer.machine.id))
         }),

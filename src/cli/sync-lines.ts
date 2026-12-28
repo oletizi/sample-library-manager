@@ -70,11 +70,15 @@ function knownLine({address, machine: {name, archive}, lastSync, delivered, appl
     return `  ${nameOf(name, address)}, ${role}${when}${state}${problem === null ? '' : `; the last attempt failed: ${problem}`}`
 }
 
+const NO_ARCHIVE = 'None of these machines is an archive, and neither is this one, so nobody is sure to keep the versions that you replace '
+    + 'or delete. On the machine that is to keep them all, run: sample-library machine --archive'
+
 /** Nothing if no other machine has to do with the library. */
 export function sharingLines({unsent, notArchived, missing, unmerged, machines}: Sharing): string[] {
     const isShared = machines.length > 0
     return [
         ...isShared ? ['Other machines:', ...machines.map(knownLine)] : [],
+        ...isShared && notArchived === null ? [NO_ARCHIVE] : [],
         ...isShared && unsent > 0 ? [`${some(unsent, 'change')} that no other machine has yet; run: sample-library sync`] : [],
         ...group('These machines have sent changes that are not in the library yet; run: sample-library sync', unmerged),
         ...isShared ? group('The audio of these is not on this machine yet; run: sample-library sync', missing, true) : [],
