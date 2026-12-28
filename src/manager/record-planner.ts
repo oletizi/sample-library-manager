@@ -1,7 +1,8 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
-import {cutToBytes, NAME_BYTES, nameBytes, pathKey, toLibraryPath} from "@/manager/paths"
+import {CopyNames} from "@/manager/copy-names"
+import {pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
 import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {cannotRead, hiddenBy} from "@/manager/unreadable"
@@ -127,67 +128,6 @@ function continuations(edited: readonly Edit[], input: PlanInput): ReadonlyMap<L
     return new Map([...chosen.values()].map(({file, record}) => [file, record]))
 }
 
-/** The words that a copy gets, with any number that there can be. */
-const COPY_BYTES = nameBytes(' (edited copy 1000000000)')
-/** Longer ones are not extensions but part of the name. */
-const EXTENSION_BYTES = 32
-const COPY = /^ \(edited copy(?: ([1-9][0-9]*))?\)$/
-
-/** The parts of a path around the words for a copy. The name is cut where there would be no room for those. */
-function aroundCopy(wanted: LibraryPath): readonly [stem: string, extension: string] {
-    const start = wanted.lastIndexOf('/') + 1
-    const dot = wanted.lastIndexOf('.')
-    const end = dot > start ? dot : wanted.length
-    if (nameBytes(wanted.slice(start)) + COPY_BYTES <= NAME_BYTES) {
-        return [wanted.slice(0, end), wanted.slice(end)]
-    }
-    const extension = nameBytes(wanted.slice(end)) > EXTENSION_BYTES ? '' : wanted.slice(end)
-    const name = wanted.slice(start, wanted.length - extension.length)
-    return [wanted.slice(0, start) + cutToBytes(name, NAME_BYTES - COPY_BYTES - nameBytes(extension)), extension]
-}
-
-/** Gives out names for copies of edited files, beside the given path. */
-class CopyNames {
-    /** Per wanted path, the number to try next: the ones before it are in use, and stay so. */
-    private readonly next = new Map<string, number>()
-
-    constructor(private readonly library: Occupancy, private readonly disk: UnrecordedFiles,
-        private readonly inUse: number) {
-    }
-
-    /** Null if no name in that folder can be had. `file` is the edited file, which is not in its own way. */
-    find(wanted: LibraryPath, file: LibraryPath): LibraryPath | null {
-        if (this.library.isBelowFile(wanted) || this.disk.isBelowFile(wanted, file)) {
-            return null
-        }
-        const [stem, extension] = aroundCopy(wanted)
-        const isFree = (name: LibraryPath) => this.library.isFree(name) && this.disk.isFree(name, file)
-
-        // The file may already be where a copy belongs, below the numbers still to be tried.
-        const key = pathKey(file)
-        const [head, tail] = [pathKey(stem), pathKey(extension)]
-        const isShaped = key.startsWith(head) && key.endsWith(tail) && key.length > head.length + tail.length
-        const own = isShaped ? COPY.exec(key.slice(head.length, key.length - tail.length)) : null
-        if (own) {
-            const name = `${stem}${own[0]}${extension}`
-            if (isFree(name)) {
-                return name
-            }
-        }
-        const wantedKey = pathKey(wanted)
-        // Each path in use takes at most one number, so one of these is free.
-        for (let n = this.next.get(wantedKey) ?? 1; n <= this.inUse + 1; n++) {
-            const suffix = n === 1 ? ' (edited copy)' : ` (edited copy ${n})`
-            const name = `${stem}${suffix}${extension}`
-            if (isFree(name)) {
-                this.next.set(wantedKey, n + 1)
-                return name
-            }
-        }
-        return null
-    }
-}
-
 /** The plan's new and changed samples, as they are found. */
 class Recording {
     readonly ingests: DraftIngest[] = []
@@ -205,7 +145,10 @@ class Recording {
         private readonly sourceOf: (path: LibraryPath) => string) {
         this.library = occupancyOf(input.records.values())
         this.disk = new UnrecordedFiles(input.scan)
-        this.copies = new CopyNames(this.library, this.disk, input.records.size + 2 * this.disk.count)
+        this.copies = new CopyNames('edited copy', {
+            isBelowFile: (path, file) => this.library.isBelowFile(path) || this.disk.isBelowFile(path, file),
+            isFree: (path, file) => this.library.isFree(path) && this.disk.isFree(path, file),
+        }, input.records.size + 2 * this.disk.count)
     }
 
     continue(edit: Edit, record: SampleRecord): void {
