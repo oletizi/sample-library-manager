@@ -6,8 +6,8 @@ command moves, deletes and records them, keeps every version of their audio, and
 ## Before you use it
 
 - **Do not use it on your real library yet. Try it on a copy first.**
-- **It works on one machine so far.** There is no syncing between machines from the command line. Programs
-  can bring in the changes of another machine (`mergeFrom`); see [Conflicts](#conflicts) for what comes of that.
+- **Working on several machines is new.** It has been tried only between libraries on one computer so far, over real SSH; see
+  [Several machines](#several-machines).
 - **Back up the library data folder along with the samples.** It is beside your sample folder, named after it:
   `Samples` has `Samples.library-data`. It holds the history and a copy of the audio of every version. Without
   it there is no history and nothing to undo.
@@ -49,13 +49,14 @@ else.
 Set `SAMPLE_LIBRARY_CONFIG` to the path of another file to keep more than one library.
 
 On a disk that can share space between copies (APFS on macOS, for example), the data folder takes little extra
-room. On other disks every sample takes twice its space, and `init` asks for `--accept-double-space`.
+room. On other disks every sample takes twice its space, and `init` and `join` ask for `--accept-double-space`.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `init <folder> [--name <name>] [--accept-double-space]` | Make a library from an existing folder |
+| `join <address> --to <folder> [--audio-from <folder>] [--program <command>] [--name <name>] [--accept-double-space]` | Become a member of the library that another machine has; see [Several machines](#several-machines) |
 | `add <files..> [--into <folder>]` | Copy files or folders into the library, at its top unless `--into` says where |
 | `mv <from> <to>` | Move or rename; `<to>` is the whole new path |
 | `rm <path>` | Delete a sample or a folder (it stays in the history) |
@@ -128,15 +129,31 @@ Names that differ only in letter case or Unicode form count as the same, as they
 ### Several machines
 
 Machines sync over SSH, directly with each other. Each needs `sample-library`, git and rsync, and `ssh <address>` has to work
-without a question, with a key. Ports, users and keys belong in your SSH config. Only machines whose libraries began as copies
-of one another can sync.
+without a question, with a key. Ports, users and keys belong in your SSH config. Make the library with `init` on one machine. Every
+other machine joins it:
 
 ```sh
-sample-library connect studio
+sample-library join studio --to ~/Audio/Samples
 sample-library sync
 ```
 
-If `sample-library` is not found there, give the command that starts it, with full paths:
+`join` makes this machine a member, with an ID of its own, the whole history, and the samples in the folder that you name, which
+must be new or empty. It changes nothing in the library or the samples of the other machine, and remembers that machine for
+`sync`. A sync goes both ways, whichever machine starts it. If the other machine is to start one too, tell it where this one is, with
+`sample-library connect <address>`.
+
+If this machine has an older copy of the samples, `--audio-from <folder>` takes the audio from there that is still the same, and only
+the rest is fetched. Names and dates do not matter for that. The older copy is only read, and what else is in it is not taken in. A
+file in it that cannot be read is listed, and links are not followed. It can also be the sample folder of another library.
+
+If `join` is interrupted, run the same command again: it goes on, and audio that has arrived is not fetched again. It says so if you
+name another machine or folder meanwhile, and what to move away to begin anew. If it ends with exit code 4, this machine is a member,
+but something is not here yet; from then on `sync` goes on.
+
+A machine that is set up for a library already does not join another one. To have the new one take its place, which is also the way
+for a machine whose history the others refuse, first give the config file another name. The old library stays as it is.
+
+If `sample-library` is not found there, give `join` or `connect` the command that starts it, with full paths:
 `--program "/opt/node/bin/node /srv/app/dist/cli/main.js"`.
 
 `sync` fetches what the other machines have changed, merges it, and brings your sample folder up to date. It also sends them your
@@ -184,11 +201,11 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive; a damaged list of other machines does) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync`: not everything was done with every machine, audio is missing, or a file was kept |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync` or `join`: not everything was done with every machine, audio is missing, or a file was kept |
 
 ## For programs
 
-The same operations are exported by the package (`initLibrary`, `openLibrary`); see `src/main.ts`. The package
+The same operations are exported by the package (`initLibrary`, `joinLibrary`, `openLibrary`); see `src/main.ts`. The package
 also still exports the earlier module for loading a folder of samples as a JavaScript tree and copying it
 (`FilesystemLibraryFactory`, `Library`).
 

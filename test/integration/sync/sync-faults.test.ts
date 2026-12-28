@@ -231,7 +231,7 @@ describe('trouble in a sync', () => {
             expect([name, code]).toEqual([name, 4])
             const {problem, delivered, audioUnconfirmed} = outcomeOf(report, odd)
             expect([problem !== null, delivered, audioUnconfirmed]).toEqual([true, name === 'unsure', name === 'unsure' ? 1 : 0])
-            expect(problem).toMatch({refuses: /odd.*join.*import/s, older: /Update sample-library on/, unsure: /check/}[name] ?? /never/)
+            expect(problem).toMatch({refuses: /odd.*sample-library join <address> --to <new folder>.*import/s, older: /Update sample-library on/, unsure: /check/}[name] ?? /never/)
             expect(outcomeOf(report, attic)).toMatchObject(ALL_DONE)
             expect(attic.isStored('closed')).toBe(true)
         }

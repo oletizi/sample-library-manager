@@ -101,8 +101,8 @@ export async function joinMachine({args, io, deps, json}: Context): Promise<Outc
             joinedLines({folder, samples, report, taken}, isDone(report)), isDone(report) ? 0 : 4)
     } catch (e) {
         if (!await unfinishedJoin(layout)) {
-            // Nothing was begun that has to be told of.
-            await rm(note, {force: true})
+            // Nothing was begun that has to be told of. The first error is the one to report.
+            await rm(note, {force: true}).catch(() => undefined)
         } else if (!json && !(e instanceof ManagerError && ['ALREADY_EXISTS', 'LOCKED'].includes(e.code))) {
             io.err('The join did not come to its end, for the reason below. What is done stays: run the same command again to go on.')
         }

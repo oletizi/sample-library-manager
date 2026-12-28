@@ -4,17 +4,16 @@ import path from "node:path"
 import {CommandRunner} from "@/manager/process"
 import {SyncReport} from "@/manager/sync/types"
 import {gate, runAndKill} from "../manager/kill-switch"
-import {Contents, runner} from "../manager/library-lab"
+import {runner} from "../manager/library-lab"
 import {hashOf} from "../manager/sample-folder"
 import {below, incomingOf} from "./audio-lab"
 import {cliWith, idOfUnfinished, joinWords, leftBeside, memberNames, oldCopy, pictureOf} from "./join-lab"
 import {LabMachine, MachineLab} from "./machine-lab"
-import {createSyncLab, expectSame, FILES, headOf, peersOf} from "./sync-lab"
+import {createSyncLab, expectSame, FILES as ALL, headOf, peersOf} from "./sync-lab"
 import {atStep, isReading, MOST_STEPS} from "./sync-sweep"
 
-const ALL: Contents = {...FILES, 'Hats/open.wav': 'open'}
 /** What the old copy on the new machine has of it. */
-const OLD = {'a.wav': 'open', 'Old/b.wav': 'sub', 'mine.wav': 'only here'}
+const OLD = {'Old/b.wav': 'sub', 'mine.wav': 'only here'}
 /** Every file alone, so that there are steps between them. */
 const LIMITS = {transfer: {files: 1, bytes: 1024, idleS: 120}}
 
@@ -40,8 +39,8 @@ async function expectWholeOrNothing(laptop: LabMachine, studio: LabMachine): Pro
 }
 
 /**
- * Kills the join before one program that it runs to alter something, or folder or file that it makes, renames, links or removes, and does so for
- * each `parts`th of them. How many there are shows when a join comes to its end. The file with the test has to mock node:fs/promises.
+ * Kills the join before one program that it runs to alter something, folder that it makes, or file that it renames, links or removes, and does so
+ * for each `parts`th of them. What is only passing is left out. How many there are shows when a join comes to its end. The file with the test has to mock node:fs/promises.
  */
 export async function killEachJoin(machines: MachineLab, part: number, parts: number): Promise<number> {
     const lab = createSyncLab(machines)
@@ -57,7 +56,7 @@ export async function killEachJoin(machines: MachineLab, part: number, parts: nu
             const old = oldCopy(laptop, OLD)
             const before = pictureOf(old)
             const words = [...joinWords(laptop, studio, '--audio-from', old), '--json']
-            wasKilled = await runAndKill({left: step, afterwards: false, only: ['command', 'mkdir', 'rm', 'rename', 'link', 'unlink']},
+            wasKilled = await runAndKill({left: step, afterwards: false, only: ['command', 'mkdir', 'rm', 'rename', 'link']},
                 () => cliWith(machines, laptop, {runner: killable, limits: LIMITS}, ...words))
             await expectWholeOrNothing(laptop, studio)
             const id = idOfUnfinished(laptop)

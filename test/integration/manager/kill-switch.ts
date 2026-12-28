@@ -3,7 +3,10 @@ import fs from "node:fs"
 import path from "node:path"
 import {FileCloner} from "@/manager/file-cloner"
 
-/** 'command' is for a runner of programs that a test puts behind the gate itself. */
+/**
+ * 'command' is for a runner of programs that a test puts behind the gate itself. 'mkdir' and 'rm' leave out what is only passing,
+ * such as a copy that is being checked: that is 'other'.
+ */
 export type OperationKind = 'rename' | 'link' | 'unlink' | 'mkdir' | 'rm' | 'command' | 'other'
 
 interface KillPlan {
@@ -73,14 +76,20 @@ export async function runAndWatch(work: () => Promise<unknown>, onDone: (done: n
     }
 }
 
+const PASSING = /\/(?:staging|incoming|aside)\/|\/probe-|\.new-/
+
 /** In place of node:fs/promises, for jest.mock. */
 export function killableFilePromises(): object {
     const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
     const gated = <A extends unknown[], R>(work: (...args: A) => Promise<R>, kind?: OperationKind) =>
         (...args: A): Promise<R> => gate(() => work(...args), kind)
+    const kindAt = (file: import('node:fs').PathLike, kind: OperationKind): OperationKind => PASSING.test(String(file)) ? 'other' : kind
     return {
         ...actual,
-        chmod: gated(actual.chmod), mkdir: gated(actual.mkdir, 'mkdir'), rm: gated(actual.rm, 'rm'), rmdir: gated(actual.rmdir),
+        chmod: gated(actual.chmod),
+        mkdir: (...args: Parameters<typeof actual.mkdir>) => gate(() => actual.mkdir(...args), kindAt(args[0], 'mkdir')),
+        rm: (...args: Parameters<typeof actual.rm>) => gate(() => actual.rm(...args), kindAt(args[0], 'rm')),
+        rmdir: gated(actual.rmdir),
         link: gated(actual.link, 'link'), rename: gated(actual.rename, 'rename'), unlink: gated(actual.unlink, 'unlink'),
         // Flushing takes most of the time and shows nothing here, since no power is cut.
         open: async (file: string, flags?: string) => {

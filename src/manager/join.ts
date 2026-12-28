@@ -183,9 +183,10 @@ async function complete(peer: PeerAddress, layout: Layout, old: string | null, {
         const report = await syncing.syncLocked({machines: [id], onProgress})
         const {samples, waiting} = await library.status()
         await remember?.(layout.folder)
-        await dropJoining(layout)
         // It may go now that the library exists: whoever locks it finds that and stops.
         await rm(makingLock(layout), {force: true})
+        // Last, so that after an interruption all of this is done again.
+        await dropJoining(layout)
         return {library, report: {...report, affected: samples - waiting.length}, taken}
     })
 }
