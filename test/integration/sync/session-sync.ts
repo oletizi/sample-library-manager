@@ -4,6 +4,7 @@
  * the end all can be reached, and each syncs until nothing is new.
  */
 import {LibraryDeps} from "@/manager/sample-library"
+import {ContentHash} from "@/manager/types"
 import {Contents, runner} from "../manager/library-lab"
 import {createRandom} from "../manager/random"
 import {removeEmptyFolders} from "../manager/session-merge"
@@ -330,10 +331,11 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         }
     }
 
-    /** The owner runs `check`, which finds just what is damaged of what the history names. */
-    async function findDamage(station: Station): Promise<void> {
-        const named = versions(station.lab)
-        expect((await (await fleet.open(station)).check()).damaged).toEqual([...station.known.damaged].filter(hash => named.has(hash)).sort())
+    /** The owner runs `check`, which finds just what is damaged of what the history names. Returns what it could not find. */
+    async function findDamage(station: Station): Promise<readonly ContentHash[]> {
+        const [named, damaged] = [versions(station.lab), [...station.known.damaged].sort()]
+        expect((await (await fleet.open(station)).check()).damaged).toEqual(damaged.filter(hash => named.has(hash)))
+        return damaged.filter(hash => !named.has(hash))
     }
 
     /** Each syncs until nothing is new. */
@@ -368,11 +370,22 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     note('all can be reached; check finds the stored audio that is damaged, and each syncs until nothing is new')
     const spoiled = stations.filter(({known: {damaged}}) => damaged.size > 0)
     const countDamaged = (): number => spoiled.reduce((sum, {known: {damaged}}) => sum + damaged.size, 0)
-    for (const station of spoiled) {
-        await findDamage(station)
-    }
     const before = countDamaged()
+    const unseen = new Map<Station, readonly ContentHash[]>()
+    for (const station of spoiled) {
+        unseen.set(station, await findDamage(station))
+    }
     let settled = await settle()
+    // Audio comes before the history that names it. If only a deleted sample had it, nothing but another check finds it damaged.
+    const late = spoiled.filter(station => unseen.get(station)?.some(hash => station.known.damaged.has(hash)))
+    if (late.length > 0) {
+        note(`check again, now that the history has come: ${names(late)}`)
+        tell('damage found by a second check')
+        for (const station of late) {
+            await findDamage(station)
+        }
+        settled = await settle()
+    }
     tell('mended by a sync at the end', before - countDamaged())
     if (countDamaged() > 0) {
         note(`what no sync can mend is put back from another disk: ${names(spoiled.filter(({known: {damaged}}) => damaged.size > 0))}`)
