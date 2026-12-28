@@ -1,5 +1,6 @@
 /** What this machine does when another one asks. */
 import {mkdir} from "node:fs/promises"
+import {knownDamage, withoutDamaged} from "@/manager/damaged-audio"
 import {ManagerError} from "@/manager/errors"
 import {freeBytesOf} from "@/manager/file-cloner"
 import {mapLimited} from "@/manager/files"
@@ -21,7 +22,7 @@ import {Content} from "@/manager/types"
 export interface PeerService {
     /** JOURNAL_REFUSED if git could not hand on the whole history of this journal. */
     hello(asker: string): Promise<Hello>
-    /** By name and size, without reading them: nothing gets into the store unchecked. */
+    /** By name and size: nothing gets into the store unchecked. Only what was found damaged before is read, and lacks if it still is. */
     lacking(contents: readonly Content[]): Promise<readonly Content[]>
     /** Checks what the asker has pushed to a ref of its inbox, and keeps it as received. It is not merged. */
     accept(asker: string, ref: string): Promise<void>
@@ -73,7 +74,8 @@ export async function openPeerService(
             }
         },
         async lacking(contents) {
-            const held = await mapLimited(contents, FILES_AT_ONCE, content => store.holds(content))
+            const sound = withoutDamaged(store, await knownDamage(layout, store))
+            const held = await mapLimited(contents, FILES_AT_ONCE, content => sound.holds(content))
             return contents.filter((_, index) => !held[index])
         },
         async accept(asker, ref) {

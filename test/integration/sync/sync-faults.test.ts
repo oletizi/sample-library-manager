@@ -294,7 +294,11 @@ describe('trouble of other kinds', () => {
         expect(outcome).toMatchObject({audioSent: 0, audioUnconfirmed: 1, delivered: true})
         expect(outcome.problem).toMatch(/this machine.*sample-library check/)
 
-        // And the other way round.
+        // It knows of that now, and does not offer the audio any more.
+        expect(await lab.sync(studio)).toMatchObject({missing: ['Hats/closed.wav'], machines: [{problem: null}]})
+
+        // And the other way round, when it has not noticed.
+        fs.rmSync(path.join(laptop.data, 'damaged-audio'))
         const report = await lab.sync(studio)
         expect(outcomeOf(report, laptop).problem).toMatch(/there.*sample-library check/)
         // It says that it has it, so it is not one that nobody has.

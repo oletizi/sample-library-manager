@@ -43,6 +43,10 @@ export interface Session {
     fetch(contents: readonly Content[]): Promise<void>
     /** Whether it said of a content that it has it, whatever came of that, or could not be asked, which is told as its problem. */
     mayHave(hash: ContentHash): boolean
+    /** Whether it said that it has a content, and what came of that was damaged. */
+    hasSpoiled(hash: ContentHash): boolean
+    /** What it refused though our store seems to hold it. Most likely our copy is damaged. */
+    readonly doubtful: ReadonlySet<ContentHash>
     /** Sends those of the contents that it lacks and we have. If it is an archive, what it holds of them is noted. */
     send(contents: readonly Content[]): Promise<void>
     /** Has it take in our history up to this change. */
@@ -89,6 +93,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     const unconfirmed = new Set<ContentHash>()
     /** What came damaged or not at all. It is not asked for again from this machine in this sync. */
     const failed = new Set<ContentHash>()
+    const [spoiled, doubtful] = [new Set<ContentHash>(), new Set<ContentHash>()]
 
     function tell(what: string): void {
         problem = problem ?? what
@@ -190,6 +195,9 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         }
         requireNotOwn(trouble, confirmed.length)
         if (left.length > 0) {
+            if (trouble.problem === null) {
+                left.forEach(({hash}) => doubtful.add(hash))
+            }
             tell(trouble.problem?.message ?? `${plural(left.length)} did not arrive whole on ${peer.address}. Most likely the stored `
                 + 'copy on this machine is damaged; this finds it: sample-library check')
         }
@@ -213,6 +221,9 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         audioFetched += fetched.length
         requireNotOwn(trouble, fetched.length)
         if (lacking.length > 0) {
+            if (trouble.problem === null) {
+                lacking.forEach(({hash}) => spoiled.add(hash))
+            }
             tell(trouble.problem?.message ?? `${plural(lacking.length)} did not arrive whole from ${peer.address}. Most likely the `
                 + 'stored copy there is damaged; run this on that machine to find it: sample-library check')
         }
@@ -247,7 +258,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         isArchive: () => peer.machine.archive,
         peer: () => peer,
         mayHave: hash => offered.has(hash) || (reached && problem !== null && !answered.has(hash)),
-        refuse,
+        hasSpoiled: hash => spoiled.has(hash),
+        doubtful, refuse,
         close() {
             if (isRecognized) {
                 peer = {...peer, lastSync: deps.now().toISOString(), problem}

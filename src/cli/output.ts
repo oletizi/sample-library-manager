@@ -233,6 +233,9 @@ const OLD_AWAY = 'Only for your information: audio of older versions or deleted 
 const OLD_LOST = 'Audio of older versions or deleted samples that is not on this machine, so undo and restore cannot bring it back. If '
     + 'another machine has it, connect that and run: sample-library sync --all-versions'
 
+const DAMAGED = 'Stored audio that is damaged or unreadable; to fetch it from a connected machine that has it, run: sample-library sync; to '
+    + 'take it from an older copy of the samples instead, run: sample-library import <old folder>'
+
 export function checkLines(report: CheckReport): string[] {
     const {
         ok, needsEveryVersion, machines, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
@@ -252,7 +255,7 @@ export function checkLines(report: CheckReport): string[] {
     return [
         headline,
         ...group('Stored audio that is missing', missing),
-        ...group('Stored audio that is damaged or unreadable', damaged),
+        ...group(DAMAGED, damaged),
         ...group('Samples affected by that', affected),
         ...group(needsEveryVersion ? OLD_LOST : OLD_AWAY, oldVersions, !needsEveryVersion),
         ...group('Problems in the history', journal),

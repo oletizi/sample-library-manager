@@ -4,6 +4,7 @@ import path from "node:path"
 import {historyIn} from "@/manager/ancestry"
 import {BlobStore} from "@/manager/blob-store"
 import {withCurrentFiles} from "@/manager/current-files"
+import {damagedOf} from "@/manager/damaged-audio"
 import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
 import {errorCode, mapLimited} from "@/manager/files"
@@ -72,6 +73,11 @@ export interface PendingChanges {
      * nothing. Files that still have to be left as they are, are `kept` each time. Null if there are none and nothing was done.
      */
     finish(): Promise<Followed | null>
+    /**
+     * What keeps the folder from being as the head has it, though the store seems to hold it: by path, the audio whose stored copy
+     * is damaged. It is what a sample is to have, or what is in a file that is to go and may be the last copy.
+     */
+    findDamaged(): Promise<ReadonlyMap<LibraryPath, readonly ContentHash[]>>
     /** Notes which files hold what their samples have now, given the state that `settle` returned and its records. */
     noteCurrent(state: FolderState, records: Records): Promise<FolderState>
     /**
@@ -260,7 +266,7 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
     }
 
     /**
-     * Whether something is left that could be put in order now, or has to be told again. Not if only audio is missing:
+     * Whether something is left that could be put in order now, or has to be told again. Not if only audio is missing or damaged:
      * looking at the folder brings files back that the owner has removed.
      */
     async function hasLeft(records: Records, state: FolderState): Promise<boolean> {
@@ -273,8 +279,36 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const behind = live.filter(record => shownAt(record, state) !== record.content.hash)
         return (await mapLimited(behind, FILES_AT_ONCE, async ({path: name, content}) => {
             const entry = state.entries.get(name)
-            return await store.holds(content) || (entry === undefined ? isTaken(name) : isEdited(entry))
+            if (entry === undefined ? await isTaken(name) : isEdited(entry)) {
+                return true
+            }
+            // A damaged copy cannot be put in place, so there is nothing to look at the folder for.
+            return await store.holds(content) && store.verify(content.hash)
         })).includes(true)
+    }
+
+    async function findDamaged(): Promise<ReadonlyMap<LibraryPath, readonly ContentHash[]>> {
+        const head = await journal.head()
+        const records = await journal.records(head)
+        const state = await peekWritten(head, records)
+        const suspects = new Map<LibraryPath, Set<ContentHash>>()
+        const suspect = (name: LibraryPath, hash: ContentHash): void => {
+            suspects.set(name, (suspects.get(name) ?? new Set()).add(hash))
+        }
+        for (const record of records.values()) {
+            if (!record.deleted && shownAt(record, state) !== record.content.hash) {
+                suspect(record.path, record.content.hash)
+            }
+        }
+        for (const [name, entry] of state.entries) {
+            const record = records.get(entry.id)
+            if (!isEdited(entry) && (record === undefined || record.deleted || record.content.hash !== entry.hash)) {
+                suspect(record === undefined || record.deleted ? name : record.path, entry.hash)
+            }
+        }
+        const damaged = await damagedOf(store, [...suspects.values()].flatMap(hashes => [...hashes]))
+        return new Map([...suspects].map(([name, hashes]): [LibraryPath, readonly ContentHash[]] =>
+            [name, [...hashes].filter(hash => damaged.has(hash))]).filter(([, hashes]) => hashes.length > 0))
     }
 
     /** Whether a file of the owner is at a path, or something else that may be in the way there. */
@@ -321,5 +355,5 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         return rebuildState(folder, journal, records, {known, ...hints})
     }
 
-    return {settle, finish, noteCurrent, followHead, peekState}
+    return {settle, finish, findDamaged, noteCurrent, followHead, peekState}
 }

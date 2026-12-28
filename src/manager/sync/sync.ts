@@ -1,4 +1,6 @@
 /** A whole sync: this machine with all the others that it can reach. */
+import {BlobStore} from "@/manager/blob-store"
+import {damagedOf, knownDamage, noteDamage, withoutDamaged} from "@/manager/damaged-audio"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {withLock, withLockInTime} from "@/manager/lock"
@@ -17,7 +19,7 @@ import {ChangeId, Content, ContentHash, LibraryPath, SampleId, SampleRecord} fro
 export interface SyncDeps extends KnownMachinesDeps {
     readonly layout: Layout
     readonly journal: Journal
-    readonly pending: Pick<PendingChanges, 'finish' | 'peekState'>
+    readonly pending: Pick<PendingChanges, 'finish' | 'findDamaged' | 'peekState'>
     readonly merging: Pick<Merging, 'mergeReceivedLocked'>
     readonly transfer: Omit<TransferDeps, 'onProgress' | 'stillToPlace'>
     readonly now: () => Date
@@ -48,6 +50,17 @@ interface Merged {
     readonly kept: readonly LibraryPath[]
     /** What was received and cannot be merged, by the ID of the machine that it came from. */
     readonly refused: ReadonlyMap<string, string>
+    /** Stored audio that was found damaged as the folder needs it, by the path that waits for it. */
+    readonly spoiled: ReadonlyMap<LibraryPath, readonly ContentHash[]>
+}
+
+/** What is known to be damaged in the store, during one sync. */
+interface Damage {
+    readonly hashes: ReadonlySet<ContentHash>
+    /** Reads what may be damaged. */
+    look(suspects: Iterable<ContentHash>): Promise<void>
+    /** Drops what is sound by now. */
+    refresh(): Promise<void>
 }
 
 export function createSyncing(deps: SyncDeps): Syncing {
@@ -55,10 +68,20 @@ export function createSyncing(deps: SyncDeps): Syncing {
     const {store} = transfer
     const stillToPlace = placingHere(journal, store, pending)
 
-    const lackingHere = async (contents: readonly Content[]): Promise<readonly Content[]> => (await storedOf(store, contents)).lacking
-
     const withLibrary = <T>(work: () => Promise<T>): Promise<T> =>
         withLockInTime(layout.lock, 'merging what other machines have changed', deps.lockMs, work)
+
+    async function loadDamage(): Promise<Damage> {
+        const hashes = new Set(await knownDamage(layout, store))
+        return {
+            hashes,
+            look: async suspects => (await damagedOf(store, suspects)).forEach(hash => hashes.add(hash)),
+            async refresh() {
+                const still = await damagedOf(store, hashes)
+                hashes.forEach(hash => still.has(hash) || hashes.delete(hash))
+            },
+        }
+    }
 
     /** Merges all that was received, now or earlier, and has the folder follow. */
     const merge = (): Promise<Merged> => withLibrary(async () => {
@@ -74,7 +97,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const judged = new Set([...altered].flatMap(id => before.get(id)?.path ?? []))
         const earlier = (finished ?? NOTHING_LEFT).kept.filter(name => !judged.has(name))
         return {
-            head, records, refused,
+            head, records, refused, spoiled: await pending.findDamaged(),
             affected: (finished?.affected ?? 0) + altered.size,
             silent: new Set(liveOf(records).filter(({id, path}) => altered.has(id) && missing.has(path)).map(({path}) => path)),
             kept: results.reduce<readonly LibraryPath[]>((all, {kept}) => union(all, kept), earlier),
@@ -118,15 +141,19 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const peers = await loadPeers(layout.peers)
         const chosen = chooseMachines(peers, machines)
         const isWhole = allVersions || (await loadMachine(layout.machine)).archive
-        const sessionOf = new Map(chosen.map(peer => [peer, createSession(peer, linkTo(peer),
-            {layout, journal, transfer: {...transfer, onProgress, stillToPlace}, now: deps.now, gitMs: deps.gitMs})]))
+        const damage = await loadDamage()
+        // What is damaged here counts as lacking: it is not sent, and is fetched.
+        const sound = withoutDamaged(store, damage.hashes)
+        const moving = {...transfer, store: sound, onProgress, stillToPlace: placingHere(journal, sound, pending)}
+        const sessionOf = new Map(chosen.map(peer =>
+            [peer, createSession(peer, linkTo(peer), {layout, journal, transfer: moving, now: deps.now, gitMs: deps.gitMs})]))
         const save = async (): Promise<void> => {
             if (chosen.length > 0) {
                 await savePeers(layout.peers, peers.map(peer => sessionOf.get(peer)?.peer() ?? peer))
             }
         }
         try {
-            return await syncWith(sessionOf, peers, isWhole, save)
+            return await syncWith(sessionOf, peers, {isWhole, sound, damage}, save)
         } catch (e) {
             // What was found wrong with other machines would be lost. If that fails too, the first error is the one to know.
             await save().catch(() => undefined)
@@ -135,8 +162,19 @@ export function createSyncing(deps: SyncDeps): Syncing {
     }
 
     /** `save` writes down what is known of the machines so far. */
-    async function syncWith(sessionOf: ReadonlyMap<Peer, Session>, peers: readonly Peer[], isWhole: boolean,
+    async function syncWith(sessionOf: ReadonlyMap<Peer, Session>, peers: readonly Peer[],
+                            {isWhole, sound, damage}: {readonly isWhole: boolean; readonly sound: BlobStore; readonly damage: Damage},
                             save: () => Promise<void>): Promise<SyncReport> {
+        const lackingHere = async (contents: readonly Content[]): Promise<readonly Content[]> => (await storedOf(sound, contents)).lacking
+        async function fetchFrom(session: Session, contents: readonly Content[]): Promise<void> {
+            await session.fetch(await lackingHere(contents))
+            await damage.refresh()
+        }
+        async function sendTo(session: Session, contents: readonly Content[]): Promise<void> {
+            await session.send(contents)
+            await damage.look(session.doubtful)
+        }
+
         await reach(sessionOf, peers)
         await save()
         const all = [...sessionOf.values()]
@@ -145,16 +183,17 @@ export function createSyncing(deps: SyncDeps): Syncing {
         // Before anything that can take long or fail: what an archive has can no longer be lost here.
         const ours = contentsOf(await journal.contents())
         for (const session of sessions.filter(each => each.isArchive())) {
-            await session.send(ours)
+            await sendTo(session, ours)
         }
         for (const session of sessions) {
             const theirs = await session.receive()
             if (theirs !== null) {
-                await session.fetch(await lackingHere(await neededOf(theirs, isWhole)))
+                await fetchFrom(session, await neededOf(theirs, isWhole))
             }
         }
 
-        const {head, records, affected, silent, kept, refused} = await merge()
+        const {head, records, affected, silent, kept, refused, spoiled} = await merge()
+        await damage.look([...spoiled.values()].flat())
         for (const session of sessions) {
             const why = refused.get(session.peer().machine.id)
             if (why !== undefined) {
@@ -164,9 +203,11 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const elsewhere = new Map([...refused].filter(([id]) => !sessions.some(each => each.peer().machine.id === id)))
 
         const [live, every] = [liveContents(records), contentsOf(await journal.contents(head))]
-        const needed = isWhole ? every : live
+        const isLive = new Set(live.map(({hash}) => hash))
+        // Older versions too if they are damaged: one can be all that keeps a file where it should not be any more.
+        const needed = isWhole ? every : [...live, ...every.filter(({hash}) => damage.hashes.has(hash) && !isLive.has(hash))]
         for (const session of sessions) {
-            await session.fetch(await lackingHere(needed))
+            await fetchFrom(session, needed)
         }
         // Puts the audio in place that came after the folder had followed the merge, from here or delivered by another machine.
         // What is lacking is asked first: so it is placed or reported, even if it comes at this very moment.
@@ -175,14 +216,19 @@ export function createSyncing(deps: SyncDeps): Syncing {
         }))
 
         for (const session of sessions) {
-            await session.send(session.isArchive() ? every : live)
+            await sendTo(session, session.isArchive() ? every : live)
             await session.deliver(head)
             session.close()
             await save()
         }
 
-        const isMissing = (hash: ContentHash): boolean => lacking.has(hash) && !sessions.some(session => session.mayHave(hash))
-        const isLive = new Set(live.map(({hash}) => hash))
+        await noteDamage(layout, store, damage.hashes)
+
+        // If our copy is damaged, one that came damaged from another machine is no better than none.
+        const isMissing = (hash: ContentHash): boolean => lacking.has(hash)
+            && !sessions.some(session => session.mayHave(hash) && !(damage.hashes.has(hash) && session.hasSpoiled(hash)))
+        // What was kept only for damaged audio is judged by the last look at the folder.
+        const stillKept = kept.filter(name => !(spoiled.get(name) ?? []).some(hash => !damage.hashes.has(hash)))
         const came = liveOf(records).filter(({path, content}) => silent.has(path) && !lacking.has(content.hash)).length
         return {
             head, affected: affected + Math.max(0, (placed?.affected ?? 0) - came),
@@ -190,8 +236,8 @@ export function createSyncing(deps: SyncDeps): Syncing {
                 ...await Promise.all(sessions.map(session => session.outcome(head))), ...await strangers(elsewhere, peers),
             ],
             missing: liveOf(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
-            missingOldVersions: isWhole ? [...lacking].filter(hash => isMissing(hash) && !isLive.has(hash)).sort() : [],
-            kept: union(kept, placed?.kept ?? []),
+            missingOldVersions: [...lacking].filter(hash => isMissing(hash) && !isLive.has(hash)).sort(),
+            kept: union(stillKept, placed?.kept ?? []),
         }
     }
 

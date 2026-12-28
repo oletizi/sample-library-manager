@@ -24,6 +24,8 @@ const SLOW = new Map([
     ['test/integration/manager/interruption.test.ts', 140],
     ['test/integration/sync/session-sync-random.test.ts', 70],
     ['test/integration/sync/sync-account.test.ts', 130],
+    ['test/integration/sync/sync-damaged-killed.test.ts', 100],
+    ['test/integration/sync/sync-damaged.test.ts', 90],
     ['test/integration/manager/library-resolve.test.ts', 120],
     ['test/integration/manager/library-settling.test.ts', 120],
     ['test/integration/sync/sync.test.ts', 110],

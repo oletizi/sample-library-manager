@@ -205,6 +205,10 @@ An ordinary machine gets the audio of the samples as they are now, and an archiv
 every version to this machine too. `status` shows when each machine was last reached, which changes no other machine has yet, and
 which samples no archive has whole. It asks nobody for that, so it is as of the last sync.
 
+If stored audio on this machine is damaged, `sync` fetches it anew from a connected machine that has it whole, once `check` has found the
+damage or a sample needed that audio and could not be put in the folder. The damaged file stays beside the new one until you delete it. If no
+connected machine has the audio whole, `sync` names the samples, ends with exit code 4, and tries again the next time.
+
 ### Conflicts
 
 When machines change the same thing without knowing of one another, there is a conflict. Every version is kept, every

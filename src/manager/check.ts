@@ -1,6 +1,7 @@
 import {mkdir} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, ContentCondition} from "@/manager/blob-store"
+import {noteDamage} from "@/manager/damaged-audio"
 import {ManagerError} from "@/manager/errors"
 import {FreeBytes, probeBlockSharing} from "@/manager/file-cloner"
 import {errorCode, mapLimited} from "@/manager/files"
@@ -154,7 +155,7 @@ async function compareWithWrites(journal: Journal, head: ChangeId): Promise<Pick
 
 /**
  * Verifies the journal, every content in the history and every file the tool wrote. Takes no lock, since it
- * can run for hours: it verifies what the history holds when it starts.
+ * can run for hours: it verifies what the history holds when it starts. Notes which stored audio is damaged.
  */
 export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const {layout, journal, store, runner} = deps
@@ -198,6 +199,8 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
         suspects.filter((_, index) => second[index] === condition).sort()
     const lacking = found('missing')
     const damaged = found('damaged')
+    // For the next sync, which goes by names and sizes otherwise.
+    await noteDamage(layout, store, damaged)
     const bad = new Set([...lacking, ...damaged])
     const isLive = new Set(live.map(record => record.content.hash))
     const missing = lacking.filter(hash => isLive.has(hash))

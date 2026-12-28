@@ -22,6 +22,8 @@ export interface Layout {
     readonly peers: string
     readonly archived: string
     readonly incoming: string
+    /** The list of stored audio that was found damaged. */
+    readonly damaged: string
     /** Lasts for a whole sync, unlike `lock`. */
     readonly syncLock: string
     /** Only there while this machine has not finished joining the library. */
@@ -43,6 +45,7 @@ export function dataLayout(data: string): Omit<Layout, 'folder'> {
         peers: path.join(data, 'peers.json'),
         archived: path.join(data, 'archived'),
         incoming: path.join(data, 'incoming'),
+        damaged: path.join(data, 'damaged-audio'),
         syncLock: path.join(data, 'sync.lock'),
         joining: path.join(data, 'joining.json'),
     }
