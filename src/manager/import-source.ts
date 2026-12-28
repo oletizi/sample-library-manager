@@ -76,7 +76,14 @@ interface Names extends Pick<SourceReading, 'folders' | 'gone' | 'listedUnusable
 async function listSource(folder: string, onProgress: OnImportProgress): Promise<Names> {
     const listing = await listFolder(folder, name => onProgress({kind: 'listed', folder: name})).catch(e => {
         // The scanner would speak of the sample folder.
-        throw e instanceof ManagerError && e.code === 'FOLDER_UNAVAILABLE' ? goneFrom(folder) : e
+        if (e instanceof ManagerError && e.code === 'FOLDER_UNAVAILABLE') {
+            throw goneFrom(folder)
+        }
+        if (errorCode(e) === 'ENOTDIR') {
+            throw new ManagerError('STALE_PLAN', `A folder in ${folder} became something else while that was listed. Leave it alone and run `
+                + 'the command again', [folder])
+        }
+        throw e
     })
     const closedTop = listing.unreadable.find(each => each.path === '.')
     if (closedTop) {
@@ -98,6 +105,10 @@ export async function readSource(folder: string, onProgress: OnImportProgress, e
         const source = path.join(folder, name)
         try {
             const before = await lstat(source)
+            if (!before.isFile()) {
+                // Such as a link that took its place, and that reading would follow.
+                return null
+            }
             const mark = markOf(before)
             const last = known.get(source)
             if (last && earlier?.marks.get(name) === mark) {

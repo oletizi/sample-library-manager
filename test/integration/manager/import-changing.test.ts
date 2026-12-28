@@ -81,6 +81,29 @@ describe('what changes makes allHeld false, and is told by name', () => {
     })
 })
 
+it('a file that a link takes the place of before it is read is not read through that', async () => {
+    // More than are read at once, so that the last one is still to be read.
+    const many = oldFolder(lab, Object.fromEntries(Array.from({length: 30}, (_, i) => [`${100 + i}.wav`, 'kick'])), 'many')
+    const last = path.join(many, '129.wav')
+    const {onProgress, hasActed} = acting(step => step.kind === 'read', () => {
+        fs.rmSync(last)
+        fs.symlinkSync(at('Drums/snare.wav'), last)
+    })
+    const {comparison, sources} = await library.plan(importOf(many), onProgress)
+    expect(hasActed()).toBe(true)
+    expect(comparison).toMatchObject({files: 29, unusable: ['129.wav'], allHeld: false})
+    expect(sources.map(file => file.path)).not.toContain('129.wav')
+})
+
+it('a folder that a file takes the place of while it is listed is told, and not as an unknown error', async () => {
+    const {onProgress, hasActed} = acting(listing(''), () => {
+        fs.rmSync(at('Drums'), {recursive: true})
+        fs.writeFileSync(at('Drums'), 'x')
+    })
+    expect(await refusal(library.plan(importOf(old), onProgress))).toMatchObject({code: 'STALE_PLAN', details: [old]})
+    expect(hasActed()).toBe(true)
+})
+
 describe('an older copy that goes away', () => {
     const goAway = (): void => fs.renameSync(old, `${old} away`)
 
