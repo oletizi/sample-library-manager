@@ -1,0 +1,89 @@
+/** What goes wrong between the machines of a random session, and in their stores. */
+import fs from "node:fs"
+import path from "node:path"
+import {CommandRunner} from "@/manager/process"
+import {ContentHash} from "@/manager/types"
+import {runner} from "../manager/library-lab"
+import {Random} from "../manager/random"
+import {overwrite} from "./audio-lab"
+import {Fleet, Station} from "./fleet"
+import {filesBelow, storedFile} from "./fleet-reading"
+
+/** The ways in which a file can be damaged. All give another content, with the same size or not. */
+const DAMAGES: readonly ((content: string) => string)[] = [
+    content => `${content[0] === '#' ? '?' : '#'}${content.slice(1)}`, content => content.slice(0, -1), () => '', content => `${content}#`,
+    content => content.split('').reverse().join('') + (content.length < 2 ? '#' : ''),
+]
+
+/** The command to give as `ssh` when these machines cannot be reached. */
+export function without({machines: {sshLab: {home}, ssh}}: Fleet, down: readonly Station[]): readonly string[] {
+    const file = path.join(home, `without-${down.map(({name}) => name).join('-')}`)
+    const [program, option, config] = ssh
+    if (option !== '-F' || ssh.length !== 3) {
+        throw new Error(`Not the ssh of the lab: ${ssh.join(' ')}`)
+    }
+    // The first value that ssh finds counts. Nothing listens on port 1.
+    fs.writeFileSync(file, [...down.flatMap(({name}) => [`Host ${name}`, '  Port 1']), 'Host *', `  Include ${config}`, ''].join('\n'), {mode: 0o600})
+    return [program, '-F', file]
+}
+
+export interface Damaging {
+    readonly runner: CommandRunner
+    /** How many files were damaged. */
+    count(): number
+}
+
+/** Damages audio that rsync has just brought, here or there, before the machine that received it looks at it. */
+export function damagingOnTheWay({stations}: Fleet, random: Random): Damaging {
+    let count = 0
+    function damageArrived(): void {
+        for (const {lab} of stations) {
+            for (const name of filesBelow(lab, 'incoming').filter(file => /\/[0-9a-f]{64}$/.test(file) && !file.includes('.adopt'))) {
+                if (random.chance(0.5)) {
+                    const file = path.join(lab.data, 'incoming', name)
+                    overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8')))
+                    count++
+                }
+            }
+        }
+    }
+    return {
+        count: () => count,
+        runner: {
+            async run(command, args, options) {
+                try {
+                    return await runner.run(command, args, options)
+                } finally {
+                    if (command === 'rsync') {
+                        damageArrived()
+                    }
+                }
+            },
+        },
+    }
+}
+
+/** Damages one sound file in the store of a machine, as a bad disk does. Gives its hash, or null if there is none. */
+export function damageStored({lab, known: {sound, damaged}}: Station, random: Random): ContentHash | null {
+    const whole = [...sound].filter(hash => !damaged.has(hash)).sort()
+    if (whole.length === 0) {
+        return null
+    }
+    const hash = random.pick(whole)
+    const file = storedFile(lab, hash)
+    overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8')))
+    damaged.add(hash)
+    return hash
+}
+
+/** The owner has found out with `check`, and puts the audio back from a copy of the disk. */
+export function mendStored({lab, known: {damaged}}: Station, {texts}: Fleet): void {
+    for (const hash of damaged) {
+        const text = texts.get(hash)
+        if (text === undefined) {
+            throw new Error(`The session has not noted the content ${hash}`)
+        }
+        overwrite(storedFile(lab, hash), text)
+    }
+    damaged.clear()
+}

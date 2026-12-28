@@ -66,7 +66,7 @@ async function randomOperation(random: Random, made: {count: number}, {lab, libr
 }
 
 /** The owner can leave an empty folder where a sample belongs, and the tool does not remove what it did not empty. */
-function removeEmptyFolders(folder: string): void {
+export function removeEmptyFolders(folder: string): void {
     for (const entry of fs.readdirSync(folder, {withFileTypes: true}).filter(entry => entry.isDirectory())) {
         const inner = path.join(folder, entry.name)
         removeEmptyFolders(inner)

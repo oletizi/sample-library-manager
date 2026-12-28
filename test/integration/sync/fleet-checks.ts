@@ -1,0 +1,257 @@
+/** What must be true of the machines of a random session after every step, whatever happened in it. All of it is read from outside. */
+import {CommandRunner} from "@/manager/process"
+import {SyncReport} from "@/manager/sync/types"
+import {ChangeId, ContentHash} from "@/manager/types"
+import {hashOf} from "../manager/sample-folder"
+import {Fleet, Station} from "./fleet"
+import {claimed, contains, headOf, MAIN, refs, samples, Stored, stored, versions} from "./fleet-reading"
+
+type Store = ReadonlyMap<ContentHash, Stored>
+export type Stores = ReadonlyMap<Station, Store>
+
+export const storesOf = ({stations}: Pick<Fleet, 'stations'>): Stores => new Map(stations.map(station => [station, stored(station.lab)]))
+
+export function storeIn(stores: Stores, station: Station): Store {
+    const store = stores.get(station)
+    if (store === undefined) {
+        throw new Error(`The store of ${station.name} was not read`)
+    }
+    return store
+}
+
+/** Whether the program takes a content for held: it goes by the size, as it says, and does not read it. */
+export const holds = (store: Store, hash: ContentHash, {texts}: Pick<Fleet, 'texts'>): boolean =>
+    store.get(hash)?.size === Buffer.byteLength(textOf(hash, texts))
+
+function textOf(hash: ContentHash, texts: Fleet['texts']): string {
+    const text = texts.get(hash)
+    if (text === undefined) {
+        throw new Error(`The session has not noted the content ${hash}`)
+    }
+    return text
+}
+
+const soundIn = (store: Store): ReadonlySet<ContentHash> => new Set([...store].filter(([, {isSound}]) => isSound).map(([hash]) => hash))
+
+/** What the others are to send a machine: every version to an archive, otherwise what live samples have. */
+export function neededBy({isArchive}: Pick<Station, 'isArchive'>, from: Station, at: ChangeId): ReadonlySet<ContentHash> {
+    return isArchive ? versions(from.lab, at) : new Set(samples(from.lab, at).map(({hash}) => hash))
+}
+
+/** Nothing damaged is ever in a store that the test has not damaged there, and nothing sound is ever lost from one. */
+function checkStore({name, known: {sound, damaged}}: Station, store: Store): void {
+    const isSound = soundIn(store)
+    damaged.forEach(hash => {
+        if (isSound.has(hash)) {
+            damaged.delete(hash)
+        }
+    })
+    expect({name, bad: [...store.keys()].filter(hash => !isSound.has(hash) && !damaged.has(hash))}).toEqual({name, bad: []})
+    expect({name, lost: [...sound].filter(hash => !isSound.has(hash) && !damaged.has(hash))}).toEqual({name, lost: []})
+    isSound.forEach(hash => sound.add(hash))
+}
+
+/** By the name as it is written: a disk that takes no notice of letter case gives a file by another name too. */
+const contentAt = ({lab}: Station, name: string): string | null => new Map(Object.entries(lab.snapshot())).get(name) ?? null
+
+/**
+ * What the owner has not recorded is still in its file, byte for byte. That is where it was, or an edit has gone where its sample went.
+ * Once it is in the history and sound in the store, it is not looked after any more.
+ */
+function checkOwn(station: Station, store: Store): void {
+    const {name, lab, known: {own}} = station
+    const recorded = versions(lab)
+    const pathOf = new Map(samples(lab).map(({id, path: at}) => [id, at]))
+    for (const [at, file] of [...own]) {
+        const hash = hashOf(file.content)
+        if (recorded.has(hash) && store.get(hash)?.isSound) {
+            own.delete(at)
+            continue
+        }
+        const now = file.sample === null ? undefined : pathOf.get(file.sample)
+        const found = [at, ...now === undefined ? [] : [now]].find(place => contentAt(station, place) === file.content)
+        if (found === undefined) {
+            const elsewhere = Object.entries(lab.snapshot()).filter(([, content]) => content === file.content).map(([place]) => place)
+            throw new Error(`${name} has lost what its owner did not record in ${at}: ${JSON.stringify(file.content)}. `
+                + `There is ${JSON.stringify(contentAt(station, at))} now. The sample is at ${now}. Found elsewhere: ${elsewhere.join(', ')}`)
+        }
+        if (found !== at) {
+            own.delete(at)
+            own.set(found, file)
+        }
+    }
+}
+
+/** Whatever a machine has newly written down as held by an archive, that archive has, whole, at this moment. */
+function checkClaims(station: Station, {stations}: Fleet, stores: Stores): void {
+    const {lab, known: {claims}} = station
+    for (const archive of stations.filter(each => each.isArchive)) {
+        const {id} = archive.lab
+        const earlier = claims.get(id) ?? new Set()
+        const now = claimed(lab, id)
+        const store = storeIn(stores, archive)
+        const untrue = [...now].filter(hash => !earlier.has(hash) && !store.get(hash)?.isSound && !archive.known.damaged.has(hash))
+        expect({who: station.name, archive: archive.name, untrue}).toEqual({who: station.name, archive: archive.name, untrue: []})
+        claims.set(id, now)
+    }
+}
+
+/** Nothing that was recorded on a machine ever leaves its history. */
+function checkHistory({name, lab, known}: Station): void {
+    const [head, earlier] = [headOf(lab), known.head]
+    expect({name, head, hasEarlier: earlier === null || contains(lab, head, earlier)}).toEqual({name, head, hasEarlier: true})
+    known.head = head
+}
+
+/** After every step. Gives the stores as they are now. */
+export function checkAlways(fleet: Fleet): Stores {
+    const stores = storesOf(fleet)
+    fleet.stations.forEach(station => checkStore(station, storeIn(stores, station)))
+    for (const station of fleet.stations) {
+        checkHistory(station)
+        checkOwn(station, storeIn(stores, station))
+        checkClaims(station, fleet, stores)
+    }
+    return stores
+}
+
+/**
+ * What a machine has delivered never names audio that it had and did not deliver. That is so after a sync that was killed at any moment too, if
+ * no audio went wrong on the way.
+ */
+export function checkAudioCameFirst(from: Station, {stations}: Fleet, stores: Stores, delivered: ReadonlyMap<Station, ChangeId | undefined>): void {
+    const ours = storeIn(stores, from)
+    for (const to of stations.filter(other => other !== from)) {
+        const change = deliveredTo(to, from)
+        if (change !== undefined && change !== delivered.get(to) && contains(from.lab, MAIN, change)) {
+            const store = storeIn(stores, to)
+            const without = [...neededBy(to, from, change)].filter(hash => ours.get(hash)?.isSound && !store.has(hash))
+            expect({from: from.name, to: to.name, without}).toEqual({from: from.name, to: to.name, without: []})
+        }
+    }
+}
+
+export interface Watching {
+    readonly runner: CommandRunner
+    /** Fails if history went to a machine before audio that it needs, unless that is told as audio that did not get there. */
+    check(report: SyncReport): void
+}
+
+/** Looks, at the moment when a sync begins to push history, whether the audio that it names is there already. */
+export function watchingOrder(from: Station, {stations}: Fleet, given: CommandRunner): Watching {
+    const early: {readonly to: string; readonly hash: ContentHash}[] = []
+    function look(args: readonly string[]): void {
+        const [, head] = args.map(arg => /^([0-9a-f]{40}):refs\/inbox\//.exec(arg)).find(found => found !== null) ?? []
+        const to = stations.find(({name}) => args.some(arg => arg.includes(name)))
+        if (head === undefined || to === undefined) {
+            throw new Error(`Not a push that the test understands: ${args.join(' ')}`)
+        }
+        const [ours, theirs] = [stored(from.lab), stored(to.lab)]
+        early.push(...[...neededBy(to, from, head)].filter(hash => ours.get(hash)?.isSound && !theirs.has(hash)).map(hash => ({to: to.name, hash})))
+    }
+    return {
+        runner: {
+            run(command, args, options) {
+                if (args.includes('push')) {
+                    look(args)
+                }
+                return given.run(command, args, options)
+            },
+        },
+        check({machines}) {
+            const isTold = new Set(machines.filter(({audioUnconfirmed}) => audioUnconfirmed > 0).map(({address}) => address))
+            expect({from: from.name, early: early.filter(({to}) => !isTold.has(to))}).toEqual({from: from.name, early: []})
+        },
+    }
+}
+
+export const deliveredTo = (to: Station, {lab: {id}}: Station): ChangeId | undefined => refs(to.lab).get(`refs/machines/${id}`)
+
+export const deliveries = (from: Station, {stations}: Fleet): ReadonlyMap<Station, ChangeId | undefined> =>
+    new Map(stations.filter(other => other !== from).map(to => [to, deliveredTo(to, from)]))
+
+function countNew(before: Store, now: Store): number {
+    return [...now].filter(([hash, {isSound}]) => isSound && !before.get(hash)?.isSound).length
+}
+
+/** What each machine has recorded. */
+export type Heads = ReadonlyMap<Station, ChangeId>
+
+export const headsOf = ({stations}: Fleet): Heads => new Map(stations.map(station => [station, headOf(station.lab)]))
+
+/** Everything that a sync says is compared with what the machines have at this moment. */
+export function checkReport(from: Station, report: SyncReport, fleet: Fleet, before: Stores, stores: Stores, heads: Heads): void {
+    const {stations} = fleet
+    const ours = storeIn(stores, from)
+    const reached: Station[] = []
+    for (const outcome of report.machines.filter(({address}) => address !== '')) {
+        const {address, problem, audioFetched, audioSent, audioUnconfirmed} = outcome
+        const to = stations.find(({name}) => name === address)
+        if (to === undefined) {
+            throw new Error(`The sync tells of ${address}, which is no machine here`)
+        }
+        const theirs = storeIn(stores, to)
+        if (outcome.reached) {
+            reached.push(to)
+        }
+        const said = {
+            address, problem, delivered: outcome.delivered && deliveredTo(to, from) === report.head,
+            applied: outcome.applied && contains(to.lab, headOf(to.lab), report.head),
+            sent: Math.min(audioSent, countNew(storeIn(before, to), theirs)), fetched: Math.min(audioFetched, countNew(storeIn(before, from), ours)),
+            isTold: problem !== null || (outcome.reached && outcome.delivered && outcome.received && audioUnconfirmed === 0),
+        }
+        expect(said).toEqual({
+            address, problem, delivered: outcome.delivered, applied: outcome.applied, sent: audioSent, fetched: audioFetched, isTold: true,
+        })
+        if (outcome.received) {
+            // What it had when the sync began. It can have delivered more since by itself.
+            const head = heads.get(to)
+            expect({address, isMerged: head !== undefined && contains(from.lab, report.head, head)}).toEqual({address, isMerged: true})
+        }
+        if (problem === null && to.isArchive) {
+            const list = claimed(from.lab, to.lab.id)
+            const wrong = [...versions(from.lab, report.head)].filter(hash => list.has(hash) !== holds(theirs, hash, fleet))
+            expect({from: from.name, archive: address, wrong}).toEqual({from: from.name, archive: address, wrong: []})
+        }
+        if (problem === null) {
+            const without = [...neededBy(to, from, report.head)].filter(hash => ours.get(hash)?.isSound && !holds(theirs, hash, fleet))
+            expect({from: from.name, to: address, without}).toEqual({from: from.name, to: address, without: []})
+        }
+    }
+    checkMissing(from, report, fleet, stores, reached)
+    if (report.kept.length > 0) {
+        expect({name: from.name, kept: report.kept, hasOwn: from.known.own.size > 0}).toEqual({name: from.name, kept: report.kept, hasOwn: true})
+    }
+}
+
+/** What is told as missing no machine had that was reached, and what lacks here is told as missing or as trouble with a machine. */
+function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: Stores, reached: readonly Station[]): void {
+    const ours = storeIn(stores, from)
+    const shown = samples(from.lab, report.head)
+    const told = new Set([...report.missingOldVersions, ...shown.filter(({path: at}) => report.missing.includes(at)).map(({hash}) => hash)])
+    const wrongly = [...told].filter(hash => reached.some(station => storeIn(stores, station).get(hash)?.isSound))
+    expect({name: from.name, wrongly}).toEqual({name: from.name, wrongly: []})
+    if (report.machines.every(({problem}) => problem === null)) {
+        const lacking = [...neededBy(from, from, report.head)].filter(hash => !holds(ours, hash, fleet)).sort()
+        expect({name: from.name, missing: [...told].sort()}).toEqual({name: from.name, missing: lacking})
+    }
+}
+
+/** What `status` says of the owner's files and of the archive, which it does from memory alone. */
+export async function checkStatus(station: Station, fleet: Fleet, stores: Stores): Promise<void> {
+    const {name, lab, isArchive, known: {own}} = station
+    const {pending, sharing: {notArchived, unsent}, scan: {edited, unknown}} = await (await fleet.open(station)).status()
+    const [store, recorded] = [storeIn(stores, station), versions(lab)]
+    // A file with audio that is recorded, and that nobody has to look after, may be told of or not.
+    const told = [...edited.map(({path: at}) => at), ...unknown].filter(at => {
+        const hash = hashOf(lab.read(at))
+        return !(recorded.has(hash) && store.get(hash)?.isSound)
+    })
+    expect({name, pending, unrecorded: told.sort(), unsent}).toEqual({name, pending: false, unrecorded: [...own.keys()].sort(), unsent})
+    const lists = fleet.stations.filter(each => each.isArchive && each !== station && station.knows.has(each)).map(each => claimed(lab, each.lab.id))
+    const held = new Set([...lists.flatMap(list => [...list]), ...isArchive ? store.keys() : []])
+    const areAllHeld = [...recorded].every(hash => held.has(hash))
+    if (notArchived !== null) {
+        expect({name, areAllHeld: notArchived.length === 0}).toEqual({name, areAllHeld})
+    }
+}

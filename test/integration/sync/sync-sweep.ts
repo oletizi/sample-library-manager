@@ -148,21 +148,36 @@ if (!isCut) {
 }
 `
 
-/** Cuts each connection of a sync in turn, and gives how many there are. */
-export async function cutEach(sweep: Sweep, mode: 'before' | 'after'): Promise<number> {
-    const {machines: {sshLab, ssh}, lab} = sweep
+export type CutMode = 'before' | 'after'
+
+export interface Cutting {
+    /** To give as `ssh` in the dependencies of the library that connects. */
+    readonly ssh: readonly string[]
+    /** How many connections were made. */
+    made(): number
+}
+
+/** Cuts the connection with this number, counted from 1. Each `name` counts anew. */
+export function cutting({sshLab, ssh}: MachineLab, name: string, step: number, mode: CutMode): Cutting {
     const cutter = path.join(sshLab.home, 'cutter.js')
     fs.writeFileSync(cutter, CUTTER)
+    const count = path.join(sshLab.home, `cut-${name}`)
+    fs.writeFileSync(count, '')
+    return {ssh: [process.execPath, cutter, count, `${step}`, mode, ...ssh], made: () => fs.readFileSync(count).length}
+}
+
+/** Cuts each connection of a sync in turn, and gives how many there are. */
+export async function cutEach(sweep: Sweep, mode: CutMode): Promise<number> {
+    const {machines, lab} = sweep
     for (let step = 1; step < MOST_STEPS; step++) {
-        const count = path.join(sshLab.home, `cut-${mode}-${step}`)
-        fs.writeFileSync(count, '')
+        const {ssh, made} = cutting(machines, `${mode}-${step}`, step, mode)
         await atStep(step, async () => {
             const {laptop, studio} = await sweep.prepare()
-            const report = await lab.sync(laptop, {}, {ssh: [process.execPath, cutter, count, `${step}`, mode, ...ssh]})
+            const report = await lab.sync(laptop, {}, {ssh})
             const [{problem, delivered, audioUnconfirmed}] = report.machines
             // If the machine was not told all, it is told of. After everything had arrived, a cut need not be noticed.
             expect(problem !== null || delivered).toBe(true)
-            if (mode === 'before' && fs.readFileSync(count).length >= step) {
+            if (mode === 'before' && made() >= step) {
                 expect(problem).not.toBeNull()
             }
             // With rsync 3, a transfer that is cut can look like one that failed. Then history goes on, and it is told what lacks.
@@ -171,7 +186,7 @@ export async function cutEach(sweep: Sweep, mode: 'before' | 'after'): Promise<n
             }
             await expectFinished(sweep, laptop, studio)
         })
-        if (fs.readFileSync(count).length < step) {
+        if (made() < step) {
             return step - 1
         }
     }
