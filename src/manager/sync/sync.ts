@@ -66,11 +66,14 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const records = await journal.records(head)
         const altered = alteredBetween(before, records)
         const missing = new Set(results.flatMap(result => result.missing))
+        // What was kept of these is judged anew, by the merge and by the last look at the folder.
+        const judged = new Set([...altered].flatMap(id => before.get(id)?.path ?? []))
+        const earlier = (finished ?? NOTHING_LEFT).kept.filter(name => !judged.has(name))
         return {
             head, records, refused,
             affected: (finished?.affected ?? 0) + altered.size,
             silent: new Set(liveOf(records).filter(({id, path}) => altered.has(id) && missing.has(path)).map(({path}) => path)),
-            kept: results.reduce<readonly LibraryPath[]>((all, {kept}) => union(all, kept), (finished ?? NOTHING_LEFT).kept),
+            kept: results.reduce<readonly LibraryPath[]>((all, {kept}) => union(all, kept), earlier),
         }
     })
 

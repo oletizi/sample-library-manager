@@ -115,8 +115,8 @@ describe('audio that arrives after its merge', () => {
         expect(ours.snapshot()).toEqual({...ARRIVED, 'Drums/snare.wav': 'mine!'})
         expect((await library.status()).scan)
             .toMatchObject({unknown: [], missing: [], edited: [{path: 'Drums/snare.wav', base: {hash: hashOf('snare')}}]})
-        // There is nothing that it could do about the edit.
-        expect(await library.finishPending()).toBeNull()
+        // There is nothing that it could do about the edit but tell of it again.
+        expect(await library.finishPending()).toMatchObject({affected: 0, kept: ['Drums/snare.wav']})
         await carryOut(library, RECORD)
         await pull(theirs, ours)
         await expectAlike({...ARRIVED, 'Drums/snare (edited copy).wav': 'mine!'})
@@ -140,7 +140,7 @@ describe('audio that arrives after its merge', () => {
         expect(await library.finishPending()).toMatchObject({affected: 1, kept: ['Drums/hat.wav']})
         expect(ours.snapshot()).toEqual({...FILES, 'Drums/hat.wav': 'mine'})
         expect(await library.status()).toMatchObject({pending: false})
-        expect(await library.finishPending()).toBeNull()
+        expect(await library.finishPending()).toMatchObject({affected: 0, kept: ['Drums/hat.wav']})
     })
 
     it.each([false, true])('is put in place after a kill at any file operation, and an edit stays (state lost: %s)', async isLost => {

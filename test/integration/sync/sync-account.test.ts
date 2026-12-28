@@ -271,6 +271,75 @@ describe('what is told of the folder', () => {
         }
     })
 
+    notRoot('late audio that cannot be placed is told by every sync, until it is placed', async () => {
+        const {studio, laptop} = await lab.pair()
+        await edit(studio, KICK, 'kick, louder')
+        lose(studio, 'kick, louder')
+        expect((await lab.cli(laptop, 'sync')).code).toBe(4)
+        put(studio, ['kick, louder'])
+        const closed = path.join(laptop.folder, 'Drums')
+        fs.chmodSync(closed, 0o555)
+        try {
+            for (const time of ['first', 'second', 'third']) {
+                const {code, out} = await lab.cli(laptop, 'sync')
+                expect([time, code, out]).toEqual([time, 4, expect.stringMatching(/Left as they were in the folder[^]*Drums\/kick\.wav/)])
+                expect(laptop.isStored('kick, louder')).toBe(true)
+            }
+        } finally {
+            fs.chmodSync(closed, 0o755)
+        }
+        expect((await lab.cli(laptop, 'sync')).code).toBe(0)
+        expect(laptop.read(KICK)).toBe('kick, louder')
+    })
+
+    it('an edit that the owner makes just before late audio is placed is told by every sync, until it is recorded', async () => {
+        const {studio, laptop} = await lab.pair()
+        await edit(studio, KICK, 'kick, louder')
+        lose(studio, 'kick, louder')
+        let isEdited = false
+        const report = await lab.sync(laptop, {}, {onStep: step => {
+            if (step === 'state-saved' && !isEdited) {
+                isEdited = true
+                laptop.write(KICK, 'my own kick')
+                put(laptop, ['kick, louder'])
+            }
+        }})
+        expect([isEdited, report.kept]).toEqual([true, [KICK]])
+        expect((await lab.sync(laptop)).kept).toEqual([KICK])
+        // Also if the audio that belongs there is lost again.
+        ;[studio, laptop].forEach(machine => lose(machine, 'kick, louder'))
+        expect((await lab.sync(laptop)).kept).toEqual([KICK])
+        expect(laptop.read(KICK)).toBe('my own kick')
+        put(laptop, ['kick, louder'])
+        await doOn(laptop, {kind: 'record'})
+        expect((await lab.sync(laptop)).kept).toEqual([])
+    })
+
+    notRoot('a file that was deleted elsewhere and cannot be removed is told by every sync, until it is gone', async () => {
+        const {studio, laptop} = await lab.pair()
+        await doOn(studio, {kind: 'delete', path: KICK})
+        const closed = path.join(laptop.folder, 'Drums')
+        fs.chmodSync(closed, 0o555)
+        try {
+            for (const time of ['first', 'second']) {
+                expect([time, (await lab.sync(laptop)).kept]).toEqual([time, [KICK]])
+            }
+        } finally {
+            fs.chmodSync(closed, 0o755)
+        }
+        expect((await lab.sync(laptop)).kept).toEqual([])
+        expect(laptop.has(KICK)).toBe(false)
+    })
+
+    it('what was kept before a merge that settles it is not told any more', async () => {
+        const {studio, laptop} = await lab.pair()
+        await edit(studio, KICK, 'kick, louder')
+        laptop.write(KICK, 'my own kick')
+        expect((await lab.sync(laptop)).kept).toEqual([KICK])
+        await edit(studio, KICK, 'my own kick')
+        expect((await lab.sync(laptop)).kept).toEqual([])
+    })
+
     it('what was received and cannot be merged is told of though its machine is out of reach', async () => {
         const {studio, laptop} = await lab.pair()
         const empty = git(laptop, 'hash-object', '-t', 'tree', '-w', '/dev/null')

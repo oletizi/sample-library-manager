@@ -1,14 +1,15 @@
 import {randomUUID} from "node:crypto"
-import {link} from "node:fs/promises"
+import {link, lstat} from "node:fs/promises"
+import path from "node:path"
 import {historyIn} from "@/manager/ancestry"
 import {BlobStore} from "@/manager/blob-store"
 import {withCurrentFiles} from "@/manager/current-files"
 import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
-import {mapLimited} from "@/manager/files"
-import {FolderState, loadState, saveState} from "@/manager/folder-state"
+import {errorCode, mapLimited} from "@/manager/files"
+import {FolderState, isEdited, loadState, saveState} from "@/manager/folder-state"
 import {Journal} from "@/manager/journal/git-journal"
-import {Layout} from "@/manager/layout"
+import {Layout, statsIfAny} from "@/manager/layout"
 import {alteredFields} from "@/manager/merge/writes"
 import {CommandRunner} from "@/manager/process"
 import {discardAside, isSaved, openAside, peekAside} from "@/manager/projection-manifest"
@@ -60,7 +61,7 @@ export interface PendingChanges {
     settle(): Promise<Settled>
     /**
      * Settles, and then puts audio in place that has come into the store since the folder followed the head. Records
-     * nothing. Null if there was nothing to do.
+     * nothing. Files that still have to be left as they are, are `kept` each time. Null if there are none and nothing was done.
      */
     finish(): Promise<ApplyResult | null>
     /** Notes which files hold what their samples have now, given the state that `settle` returned and its records. */
@@ -232,7 +233,8 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
             // One that the owner had removed is shown as before in the state, but is there again.
             return shown !== null && (shown !== shownAt(record, state) || written.has(record.path))
         }).length
-        const isDone = affected + removed > 0
+        // What was kept is told also if nothing else was done: the folder is not as it should be.
+        const isDone = affected + removed + kept.length > 0
         return {head, state: next, finished: isDone ? {change: head, affected, skipped: [], kept, missing} : null}
     }
 
@@ -242,10 +244,38 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
             // It has looked at what the store holds just now.
             return finished
         }
-        const behind = [...(await journal.records(head)).values()]
-            .filter(record => !record.deleted && shownAt(record, state) !== record.content.hash)
-        const held = await mapLimited(behind, FILES_AT_ONCE, ({content}) => store.holds(content))
-        return held.includes(true) ? (await projectAgain(head, state)).finished : null
+        return await hasLeft(await journal.records(head), state) ? (await projectAgain(head, state)).finished : null
+    }
+
+    /**
+     * Whether something is left that could be put in order now, or has to be told again. Not if only audio is missing:
+     * looking at the folder brings files back that the owner has removed.
+     */
+    async function hasLeft(records: Records, state: FolderState): Promise<boolean> {
+        const live = [...records.values()].filter(({deleted}) => !deleted)
+        const pathOf = new Map(live.map(({id, path: name}) => [id, name]))
+        if ([...state.entries].some(([name, {id}]) => pathOf.get(id) !== name)) {
+            // A file of a deleted sample, or one that is not where its sample belongs.
+            return true
+        }
+        const behind = live.filter(record => shownAt(record, state) !== record.content.hash)
+        return (await mapLimited(behind, FILES_AT_ONCE, async ({path: name, content}) => {
+            const entry = state.entries.get(name)
+            return await store.holds(content) || (entry === undefined ? isTaken(name) : isEdited(entry))
+        })).includes(true)
+    }
+
+    /** Whether a file of the owner is at a path, or something else that may be in the way there. */
+    async function isTaken(name: LibraryPath): Promise<boolean> {
+        try {
+            return await statsIfAny(lstat, path.join(folder, name)) !== null
+        } catch (e) {
+            if (errorCode(e) === undefined) {
+                throw e
+            }
+            // It cannot be looked at, or its name is too long. Projecting judges that.
+            return true
+        }
     }
 
     async function noteCurrent(state: FolderState, records: Records): Promise<FolderState> {
