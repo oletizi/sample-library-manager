@@ -39,7 +39,7 @@ describe('a join that did not come to its end', () => {
             const error = await refusal(join(machines, laptop, through))
             expect(error).toMatchObject({code: 'ALREADY_EXISTS', message: expect.stringContaining(what)})
             // What is there, how to go on with it, and what to remove to begin anew.
-            for (const said of ['studio', `sample-library join ${studio.name} --program`, `${laptop.data}${suffix}`]) {
+            for (const said of ['studio', `sample-library join ${studio.name} --program=`, `${laptop.data}${suffix}`]) {
                 expect(error.message).toContain(said)
             }
             expect(idOfUnfinished(laptop)).toBe(id)

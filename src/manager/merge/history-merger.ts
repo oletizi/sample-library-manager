@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from "node:util"
 import {Journal} from "@/manager/journal/git-journal"
 import {mergeSides} from "@/manager/merge/merge"
 import {ConflictEntry, Shown, ShownDelta} from "@/manager/merge/types"
-import {ChangeId, ChangeMeta, SampleId} from "@/manager/types"
+import {ChangeId, ChangeMeta, SampleId, SampleRecord} from "@/manager/types"
 
 export interface MergedHistory {
     readonly head: ChangeId
@@ -27,6 +27,20 @@ function deltaTo(ours: Shown, merged: Shown): ShownDelta {
         conflicts,
         dropped: [...ours.records.keys()].filter(id => !merged.records.has(id)),
     }
+}
+
+/**
+ * What the library will hold once two histories are merged, each of which is our own or was received. Alters nothing, and
+ * rejects as the merge would if one of them is bad.
+ */
+export async function foreseeMerge(journal: Journal, one: ChangeId, other: ChangeId): Promise<ReadonlyMap<SampleId, SampleRecord>> {
+    if (await journal.contains(one, other)) {
+        return journal.recordsOf(one)
+    }
+    if (await journal.contains(other, one)) {
+        return journal.recordsOf(other)
+    }
+    return mergeSides(await journal.side(one, other), await journal.side(other, one)).records
 }
 
 /**

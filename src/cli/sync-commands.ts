@@ -61,9 +61,21 @@ async function requireFree(file: string, {folder}: Layout): Promise<LibraryConfi
     return current
 }
 
+/** The folder of a join that has begun, as its note says. */
+async function loadJoinNote(file: string): Promise<LibraryConfig | null> {
+    const note = joinNote(file)
+    try {
+        return await loadConfig(note)
+    } catch (e) {
+        throw e instanceof ManagerError && e.code === 'BAD_RECORD'
+            ? new ManagerError(e.code, `The note of a join that was begun is damaged: ${note}. It only tells which folder that was for. Remove `
+                + 'that file, and then join again', [note]) : e
+    }
+}
+
 /** Refuses if this machine has begun to join a library into another folder. */
 async function requireNoOtherJoin(file: string, {folder}: Layout): Promise<void> {
-    const begun = await loadConfig(joinNote(file))
+    const begun = await loadJoinNote(file)
     if (begun && !await isSameFolder(begun.folder, folder)) {
         const layout = layoutFor(begun.folder)
         const left = await unfinishedJoin(layout)

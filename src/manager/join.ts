@@ -112,9 +112,10 @@ async function requireEmpty({folder}: Layout): Promise<void> {
 /** What to do about an unfinished join that is in the way of another one, and why it is. The command is last, to be copied. */
 export function aboutUnfinished({folder}: Layout, left: UnfinishedJoin, why: string): string {
     const {dir, isMember, machine, address, program, name, audioFrom, acceptDoubleSpace} = left
+    // In one piece with its option, a value can begin with a hyphen.
     const again = [
-        `sample-library join ${address} --program ${shellWord(program)} --to ${shellWord(folder)} --name ${shellWord(name)}`,
-        ...audioFrom === null ? [] : [`--audio-from ${shellWord(audioFrom)}`],
+        `sample-library join ${address} --program=${shellWord(program)} --to=${shellWord(folder)} --name=${shellWord(name)}`,
+        ...audioFrom === null ? [] : [`--audio-from=${shellWord(audioFrom)}`],
         ...acceptDoubleSpace ? ['--accept-double-space'] : [],
     ].join(' ')
     return `There is an unfinished join in ${dir}, of the library on ${JSON.stringify(machine.name)} (${address}). ${why}. To give that join `

@@ -3,6 +3,7 @@ import {rm} from "node:fs/promises"
 import path from "node:path"
 import {statsIfAllowed} from "@/cli/args"
 import {ManagerError} from "@/manager/errors"
+import {errorCode} from "@/manager/files"
 import {shellWord} from "@/manager/addresses"
 import {dropJoining} from "@/manager/joining-file"
 import {configFile, Layout, LibraryConfig, loadConfig, saveConfig} from "@/manager/layout"
@@ -40,12 +41,21 @@ export async function askingForSpace<T>(folder: string, work: () => Promise<T>):
 /** Beside the config file, which is written last: the folder of a join that has begun, so that another one can tell of it. */
 export const joinNote = (config: string): string => `${config}.joining`
 
-/** Removes the note if it is about this folder, and not about another join. */
+/**
+ * Removes the note if it is about this folder, and not about another join. It is only a hint, so one that is damaged or cannot be
+ * removed stays and stops nothing: `join` tells of it.
+ */
 export async function dropJoinNote(config: string, folder: string): Promise<void> {
     const note = joinNote(config)
-    const begun = await loadConfig(note)
-    if (begun && await isSameFolder(begun.folder, folder)) {
-        await rm(note, {force: true})
+    try {
+        const begun = await loadConfig(note)
+        if (begun && await isSameFolder(begun.folder, folder)) {
+            await rm(note, {force: true})
+        }
+    } catch (e) {
+        if (!(e instanceof ManagerError) && errorCode(e) === undefined) {
+            throw e
+        }
     }
 }
 

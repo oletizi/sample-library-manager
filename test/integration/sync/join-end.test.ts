@@ -129,11 +129,20 @@ describe('the command for going on', () => {
         expect(code).toBe(1)
         const words = commandIn(err)
         const front = withProgram(machines, studio, `printed-${laptop.name}`, 'exec $real "$@"')
-        expect(words).toEqual(expect.arrayContaining(['--name', 'laptop', '--audio-from', old, '--accept-double-space', laptop.folder]))
-        const again = await lab.cli(laptop, ...words.map(word => word === studio.peer.program ? front.peer.program : word))
+        expect(words).toEqual(expect.arrayContaining(['--name=laptop', `--audio-from=${old}`, '--accept-double-space', `--to=${laptop.folder}`]))
+        const again = await lab.cli(laptop, ...words.map(word => word.replace(studio.peer.program, front.peer.program)))
         expect([again.code, timesAsked(machines, `printed-${laptop.name}`, 'rsync-out')]).toEqual([0, 0])
         expect(await (await laptop.open()).machine()).toMatchObject({name: 'laptop'})
         await expectSame(FILES, studio, laptop)
+    })
+
+    it('works for a name that looks like an option', async () => {
+        const laptop = lab.newcomer('laptop')
+        const words = joinWords(laptop, studio).map(word => word === 'laptop' ? '--name=-desk' : word).filter(word => word !== '--name')
+        expect((await cliWith(machines, laptop, {runner: noFetch}, ...words)).code).toBe(1)
+        const {err} = await lab.cli(laptop, ...joinWords({folder: path.join(laptop.root, 'Elsewhere')}, studio))
+        expect((await lab.cli(laptop, ...commandIn(err))).code).toBe(0)
+        expect(await (await laptop.open()).machine()).toMatchObject({name: '-desk'})
     })
 
     it.each(HALFWAY)('a join that goes on without --name keeps the name that it had: %s', async (_, deps) => {
@@ -173,6 +182,22 @@ describe('what counts as an unfinished join', () => {
 describe('the note of a join that has begun', () => {
     const elsewhere = (laptop: LabMachine): Promise<Ran> =>
         lab.cli(laptop, ...joinWords({folder: path.join(laptop.root, 'Elsewhere')}, studio))
+
+    it('stops no other command if it is damaged, and join says which file to remove', async () => {
+        const other = await lab.machine('other')
+        const laptop = lab.newcomer('laptop')
+        for (const machine of [other, laptop]) {
+            fs.writeFileSync(`${machine.config}.joining`, '{"version":1,')
+        }
+        for (const argv of [['status'], ['sync'], ['init', other.folder]]) {
+            expect([argv, await lab.cli(other, ...argv)]).toEqual([argv, expect.objectContaining({code: 0, err: ''})])
+        }
+        const {code, err} = await joinCli(lab, laptop, studio)
+        expect([code, err]).toEqual([1, expect.stringMatching(/remove/i)])
+        expect(err).toContain(`${laptop.config}.joining`)
+        fs.rmSync(`${laptop.config}.joining`)
+        expect((await joinCli(lab, laptop, studio)).code).toBe(0)
+    })
 
     it('is not removed by another join into the same folder that is refused', async () => {
         const laptop = lab.newcomer('laptop')

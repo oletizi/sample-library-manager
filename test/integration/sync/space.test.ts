@@ -1,8 +1,9 @@
 /** The space on a disk where copies do not share their blocks: the sample folder takes as much again as the store. */
 import fs from "node:fs"
 import path from "node:path"
-import {add, createSyncLab, expectDone, expectSame, FILES, outcomeOf, SyncLab} from "./sync-lab"
-import {refusal} from "../manager/library-lab"
+import {add, createSyncLab, doOn, expectDone, expectSame, FILES, KICK, outcomeOf, SyncLab} from "./sync-lab"
+import {Contents, refusal} from "../manager/library-lab"
+import {edit} from "../manager/twin-lab"
 import {put, withProgram} from "./audio-lab"
 import {join, leaving, noSharing, oldCopy} from "./join-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
@@ -24,6 +25,21 @@ const GIB = 1024 ** 3
 const limits = {transfer: {files: 1, bytes: 1024, idleS: 120}}
 /** What a machine without shared blocks has, with so much more than 1 GiB free. */
 const having = (more: number) => ({runner: noSharing, freeBytes: leaving(GIB + more), limits})
+
+/** Has one machine know another that says that so much more than 1 GiB is free, and that its copies share nothing. */
+async function connectTo(from: LabMachine, to: LabMachine, more: number): Promise<void> {
+    const change = `s/"freeBytes":[0-9]*/"freeBytes":${GIB + more}/; s/"sharesBlocks":true/"sharesBlocks":false/`
+    await lab.connect(from, withProgram(machines, to, `${to.name}-${more}`,
+        `if [ "$2" = hello ]; then $real "$@" | sed '${change}'; else exec $real "$@"; fi`))
+}
+
+/** Two machines with one library and nothing to exchange. The laptop has a disk without shared blocks. */
+async function joined(): Promise<{studio: LabMachine; laptop: LabMachine}> {
+    const studio = await lab.machine('studio')
+    const laptop = lab.newcomer('laptop')
+    await join(machines, laptop, studio, {}, {runner: noSharing, limits})
+    return {studio, laptop}
+}
 
 it('a join counts the copies in the sample folder, and says how much is needed and free', async () => {
     const studio = await lab.machine('studio')
@@ -78,14 +94,7 @@ it('a sync that is to fetch new audio counts each sample that has it', async () 
 
 it('a machine that audio is delivered to has room for its folder too, also for what was delivered and not placed before', async () => {
     const {studio, laptop} = await lab.pair()
-    /** Has the laptop say that so much more than 1 GiB is free, and that its copies share nothing. */
-    const connectWith = async (more: number): Promise<void> => {
-        const name = `${laptop.name}-${more}`
-        const change = `s/"freeBytes":[0-9]*/"freeBytes":${GIB + more}/; s/"sharesBlocks":true/"sharesBlocks":false/`
-        const front: Pick<LabMachine, 'peer'> = withProgram(machines, laptop, name,
-            `if [ "$2" = hello ]; then $real "$@" | sed '${change}'; else exec $real "$@"; fi`)
-        await lab.connect(studio, front)
-    }
+    const connectWith = (more: number) => connectTo(studio, laptop, more)
     await add(studio, 'Hats/open.wav', 'open')
     await add(studio, 'More/open.wav', 'open')
     await connectWith(11)
@@ -103,4 +112,64 @@ it('a machine that audio is delivered to has room for its folder too, also for w
     // Its folder is its own: it is as it was until the laptop syncs.
     expect(laptop.snapshot()).toEqual(FILES)
     expect(fs.existsSync(path.join(laptop.data, 'store'))).toBe(true)
+})
+
+describe('what the merge will not bring into the folder is not counted, though the other history still has it', () => {
+    const {'Drums/snare.wav': _, 'Bass/sub.wav': sub, ...rest} = FILES
+    it.each<[string, (laptop: LabMachine, studio: LabMachine) => Promise<unknown>, Contents]>([
+        ['deleted here', async laptop => {
+            await doOn(laptop, {kind: 'delete', path: 'Drums/snare.wav'})
+            await doOn(laptop, {kind: 'delete', path: 'Bass/sub.wav'})
+        }, rest],
+        ['edited here', laptop => edit(laptop, KICK, 'kick, louder'), {...FILES, [KICK]: 'kick, louder'}],
+        ['moved here', laptop => doOn(laptop, {kind: 'move', from: 'Bass', to: 'Low'}), {...rest, 'Drums/snare.wav': 'snare', 'Low/sub.wav': sub}],
+        ['an edit undone here', async (laptop, studio) => {
+            const change = await edit(studio, KICK, 'kick, louder')
+            expectDone(await lab.sync(laptop))
+            expect(laptop.read(KICK)).toBe('kick, louder')
+            await doOn(laptop, {kind: 'undo', change})
+        }, FILES],
+    ])('%s', async (_name, work, files) => {
+        const {studio, laptop} = await joined()
+        await work(laptop, studio)
+        await add(studio, 'Hats/open.wav', 'open')
+        // The new file alone: 4 bytes to fetch, and 4 to place.
+        expectDone(await lab.sync(laptop, {}, having(8)))
+        expect(laptop.snapshot()).toEqual({...files, 'Hats/open.wav': 'open'})
+    })
+
+    it('nor for a machine that audio is delivered to', async () => {
+        const {studio, laptop} = await lab.pair()
+        await (await laptop.open()).setArchive(true)
+        await edit(laptop, KICK, 'kick, louder')
+        await doOn(laptop, {kind: 'delete', path: 'Drums/snare.wav'})
+        // Its history is here then, and not merged before an archive gets its audio.
+        expectDone(await lab.sync(laptop))
+        await add(studio, 'Hats/open.wav', 'open')
+        await connectTo(studio, laptop, 8)
+        expect(outcomeOf(await lab.sync(studio), laptop)).toMatchObject({audioSent: 1, problem: null})
+    })
+})
+
+describe('what the merge will bring is counted, also beside work of our own', () => {
+    it.each<[string, (studio: LabMachine, laptop: LabMachine) => Promise<unknown>, number, string]>([
+        // 12 bytes to fetch, and 12 to place.
+        ['an edit made there', studio => edit(studio, KICK, 'kick, louder'), 24, 'kick, louder'],
+        // 4 bytes to fetch, and 4 to place, and 4 of the version that is stored here since the join.
+        ['an older version restored there', async (studio, laptop) => {
+            const change = await edit(studio, KICK, 'kick, louder')
+            expectDone(await lab.sync(laptop))
+            await doOn(studio, {kind: 'undo', change})
+            await add(studio, 'Hats/open.wav', 'open')
+        }, 12, 'kick'],
+    ])('%s', async (_name, work, needed, kick) => {
+        const {studio, laptop} = await joined()
+        await work(studio, laptop)
+        await doOn(laptop, {kind: 'move', from: 'Bass', to: 'Low'})
+        const twin = lab.twin(laptop, 'twin')
+        await lab.connect(twin, studio)
+        expect(outcomeOf(await lab.sync(twin, {}, having(needed - 1)), studio).problem).toContain(`needs ${needed} bytes`)
+        expectDone(await lab.sync(laptop, {}, having(needed)))
+        expect(laptop.read(KICK)).toBe(kick)
+    })
 })
