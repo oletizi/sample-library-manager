@@ -31,10 +31,11 @@ export type {
 export type {FileInTheWay, LibraryStatus} from "@/manager/library-status"
 export type {CommandRunner, RunOptions} from "@/manager/process"
 export type {
-  ApplyResult, ApplyStep, LibraryDeps, LogFilter, MergeResult, SampleLibrary
+  ApplyResult, ApplyStep, Followed, LibraryDeps, LogFilter, MergeResult, SampleLibrary
 } from "@/manager/sample-library"
 export type {
-  Change, ChangeId, ChangeKind, ChangeMeta, Conflict, Content, ContentHash, Ingest, LibraryPath, Operation, Plan, RecordDelta,
-  DroppedCopy, SampleDelta, SampleId, SampleRecord, Seen, Skip, SkipReason
+  Change, ChangeId, ChangeKind, ChangeMeta, Comparison, Conflict, Content, ContentHash, DroppedCopy, ElsewhereFile, ElsewhereGroup,
+  FolderChoice, ImportChoice, Ingest, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen, Skip,
+  SkipReason, SourceFile
 } from "@/manager/types"
 export type {Unreadable} from "@/manager/unreadable"

@@ -11,8 +11,9 @@ import {listFolder} from "@/manager/folder-scanner"
 import {partialOf} from "@/manager/joining-file"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {lineage} from "@/manager/plan-input"
-import {DEFAULT_LIMITS, requireRoom, toBatches, TransferDeps} from "@/manager/sync/audio-transfer"
+import {DEFAULT_LIMITS, requireRoom, toBatches, TransferDeps, TransferLimits} from "@/manager/sync/audio-transfer"
 import {storedOf} from "@/manager/sync/contents"
+import type {StillToPlace} from "@/manager/sync/placing"
 import {Content, ContentHash} from "@/manager/types"
 import {asUnreadable, findUnreadable, hashIfReadable} from "@/manager/unreadable"
 
@@ -76,6 +77,20 @@ interface Found extends Content {
     readonly name: string
 }
 
+/** A file on this machine whose content is to be stored. */
+export interface ToTake extends Content {
+    readonly source: string
+}
+
+/** NO_SPACE if the disk would keep less than 1 GiB once these are stored and placed. A copy that shares its blocks takes none. */
+export async function requireRoomToTake(files: readonly ToTake[], {layout, sharesBlocks, freeBytes}: Pick<TransferDeps, 'layout' | 'sharesBlocks' | 'freeBytes'>,
+                                        stillToPlace: StillToPlace, limits: Pick<TransferLimits, 'files' | 'bytes'>): Promise<void> {
+    const here = await deviceOf(layout.data)
+    const devices = await mapLimited(files, FILES_AT_ONCE, async ({source}) => (await statsIfAny(stat, source))?.dev)
+    const costly = files.filter((_, index) => !sharesBlocks || devices[index] !== here)
+    await requireRoom({name: 'this machine', freeBytes: await freeBytes(layout.data), sharesBlocks}, toBatches(costly, limits), stillToPlace, files)
+}
+
 /**
  * Stores those of the contents that this machine lacks and the older copy has. Links in that are not followed. A file that cannot
  * be read is passed over and told of. NO_SPACE, before anything is copied, if the disk would keep less than 1 GiB. Needs the
@@ -83,7 +98,7 @@ interface Found extends Content {
  */
 export async function takeOldAudio(folder: string, contents: readonly Content[], deps: TransferDeps,
                                    onReading: (files: Reading) => void = () => undefined): Promise<TakenAudio> {
-    const {layout, store, runner, sharesBlocks, freeBytes, stillToPlace, limits = DEFAULT_LIMITS} = deps
+    const {layout, store, runner, stillToPlace, limits = DEFAULT_LIMITS} = deps
     // What a join that was killed has left there takes space too.
     await sweepStaging(runner, layout.staging)
     const {lacking} = await storedOf(store, contents)
@@ -111,13 +126,8 @@ export async function takeOldAudio(folder: string, contents: readonly Content[],
         return name === undefined ? [] : [{...content, name}]
     })
 
-    // A copy that shares its blocks with the file takes none.
-    const here = await deviceOf(layout.data)
-    const devices = await mapLimited(found, FILES_AT_ONCE, async ({name}) => (await statsIfAny(stat, path.join(folder, name)))?.dev)
-    const costly = found.filter((_, index) => !sharesBlocks || devices[index] !== here)
     if (found.length > 0) {
-        await requireRoom({name: 'this machine', freeBytes: await freeBytes(layout.data), sharesBlocks}, toBatches(costly, limits),
-            stillToPlace, found)
+        await requireRoomToTake(found.map(({name, ...content}) => ({...content, source: path.join(folder, name)})), deps, stillToPlace, limits)
     }
 
     /** Gives those that were stored. Copying many at once fails for one of them, so then each is copied alone. */

@@ -87,6 +87,9 @@ export interface Journal {
     /** The same for each sample, also for deleted ones and for conflict copies that are no longer shown. */
     samples(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleVersions>>
 
+    /** Every content that each sample has had, over the whole history. */
+    contentsBySample(): Promise<ReadonlyMap<SampleId, ReadonlySet<ContentHash>>>
+
     /** How many changes of our history are in nothing that was received and in none of those that were accepted elsewhere. */
     countUnsent(accepted: readonly ChangeId[]): Promise<number>
 
@@ -176,6 +179,10 @@ export class GitJournal implements Journal {
 
     samples(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleVersions>> {
         return this.reader.samples(at)
+    }
+
+    contentsBySample(): Promise<ReadonlyMap<SampleId, ReadonlySet<ContentHash>>> {
+        return this.reader.contentsBySample()
     }
 
     countUnsent(accepted: readonly ChangeId[]): Promise<number> {

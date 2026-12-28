@@ -31,6 +31,9 @@ const OPTIONS = {
     'archive': {type: 'boolean', describe: 'mark this machine to keep every version of all audio'},
     'no-archive': {type: 'boolean', describe: 'take that mark away'},
     'all-versions': {type: 'boolean', describe: 'also fetch the audio of replaced versions and deleted samples'},
+    'moved': {type: 'string', requiresArg: true, describe: 'move the samples to where their files are in this folder of the older copy; can be given several times'},
+    'copies': {type: 'string', requiresArg: true, describe: 'add the files in this folder as further samples; with --moved, those that no sample can move to'},
+    'leave': {type: 'string', requiresArg: true, describe: 'leave the library as it is for this folder; with --moved, for the files that no sample can move to'},
     'program': {type: 'string', requiresArg: true, describe: 'command that starts sample-library there (default: sample-library)'},
 } as const satisfies Record<string, Options>
 
@@ -56,6 +59,7 @@ export const COMMANDS: readonly Command[] = [
     command('init <folder>', 'Make a library from an existing folder', 1, 1, 'name', 'accept-double-space'),
     command('join <address> --to <folder>', 'Become a member of the library that another machine has, in a new folder', 1, 1, 'to', 'audio-from',
         'program', 'name', 'accept-double-space'),
+    command('import <folder>', 'Compare an older copy of the samples with the library, and take in what that lacks', 1, 1, 'moved', 'copies', 'leave'),
     command('add <files..>', 'Copy files or folders into the library', 1, Infinity, 'into'),
     command('mv <from> <to>', 'Move or rename; <to> is the whole new path', 2, 2),
     command('rm <path>', 'Delete a sample or a folder', 1, 1),
@@ -99,6 +103,10 @@ export interface Arguments {
     readonly archive?: boolean
     readonly allVersions: boolean
     readonly program?: string
+    /** Folders of an older copy, as they were typed. */
+    readonly moved: readonly string[]
+    readonly copies: readonly string[]
+    readonly leave: readonly string[]
 }
 
 /** Whether JSON was asked for, told even from a command line that is otherwise wrong. */
@@ -180,6 +188,11 @@ export function parseArguments(argv: readonly string[]): Arguments {
         }
         throw new UsageError(`--${name} was given more than once`)
     }
+    /** An option that can be given more than once. */
+    const texts = (name: OptionName): readonly string[] => {
+        const value = values[name]
+        return Array.isArray(value) ? value.map(String) : value === undefined ? [] : [String(value)]
+    }
     // As false they would change nothing, which is not what someone who typed one meant.
     if (values['archive'] === false || values['no-archive'] === false) {
         throw new UsageError('The role is set with machine --archive or with machine --no-archive; neither takes false')
@@ -206,7 +219,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
         machine: text('machine'), program: text('program'), allVersions: flag('all-versions'), at: text('at'), to: text('to'),
-        audioFrom: text('audio-from'),
+        audioFrom: text('audio-from'), moved: texts('moved'), copies: texts('copies'), leave: texts('leave'),
         archive: flag('archive') ? true : flag('no-archive') ? false : undefined,
     }
 }

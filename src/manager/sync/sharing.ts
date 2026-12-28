@@ -24,7 +24,7 @@ export interface Shown {
 }
 
 /** What archives have confirmed, this machine included if it is one; null if no archive is known. */
-async function heldByArchives({layout, store}: SharingDeps, peers: readonly Peer[]): Promise<ReadonlySet<ContentHash> | null> {
+export async function heldByArchives({layout, store}: {readonly layout: Layout; readonly store: Pick<BlobStore, 'list'>}, peers: readonly Peer[]): Promise<ReadonlySet<ContentHash> | null> {
     const lists = await Promise.all(peers.filter(({machine}) => machine.archive).map(({machine}) => loadArchived(layout, machine.id)))
     if ((await loadMachine(layout.machine)).archive) {
         lists.push(await store.list())

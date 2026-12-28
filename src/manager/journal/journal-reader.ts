@@ -158,6 +158,11 @@ export class JournalReader {
         return found
     }
 
+    /** Every content that each sample has had, up to the head. */
+    async contentsBySample(): Promise<ReadonlyMap<SampleId, ReadonlySet<ContentHash>>> {
+        return new Map(Array.from(await this.samples(), ([id, {contents}]) => [id, new Set(contents.keys())]))
+    }
+
     async contents(at?: ChangeId): Promise<ReadonlyMap<ContentHash, number>> {
         return new Map([...(await this.samples(at)).values()].flatMap(({contents}) => [...contents]))
     }

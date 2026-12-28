@@ -38,8 +38,8 @@ export async function lineage(file: string): Promise<Set<string>> {
     }
 }
 
-/** Refuses sources that lie in the library or its data, or that hold them. */
-async function requireOutside(sources: readonly string[], {folder, data}: Layout): Promise<void> {
+/** Refuses sources that lie in the library or its data, or that hold them. `reason` comes before their names. */
+export async function requireOutside(sources: readonly string[], {folder, data}: Layout, reason: string): Promise<void> {
     const own = [folder, await realpath(data)]
     const ours = new Set(await Promise.all(own.map(async name => identity(await lstat(name)))))
     const around = new Set((await Promise.all(own.map(lineage))).flatMap(names => [...names]))
@@ -51,8 +51,7 @@ async function requireOutside(sources: readonly string[], {folder, data}: Layout
         }
     }
     if (overlapping.length > 0) {
-        throw new ManagerError('BAD_PATH', 'Only files outside the library can be added; use record for those in its '
-            + `folder: ${quoted(overlapping)}`, overlapping)
+        throw new ManagerError('BAD_PATH', `${reason}: ${quoted(overlapping)}`, overlapping)
     }
 }
 
@@ -94,7 +93,7 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     const usable = given.filter(source => !unsupported.includes(source))
     // A link above a source is fine. The real name also has the letter case that is on the disk.
     const real = await mapLimited(usable, FILES_AT_ONCE, source => realpath(source))
-    await requireOutside(real, layout)
+    await requireOutside(real, layout, 'Only files outside the library can be added; use record for those in its folder')
 
     const files: NewFile[] = []
     const closed: string[] = []

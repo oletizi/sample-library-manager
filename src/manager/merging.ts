@@ -5,13 +5,13 @@ import {Journal} from "@/manager/journal/git-journal"
 import {HistorySource} from "@/manager/journal/history-source"
 import {Layout} from "@/manager/layout"
 import {MergedHistory, mergeHistory} from "@/manager/merge/history-merger"
-import {ApplyResult, ApplyStep, countAltered, NOTHING_LEFT, PendingChanges, recording, union} from "@/manager/pending-changes"
+import {ApplyStep, countAltered, Followed, NOTHING_LEFT, PendingChanges, recording, union} from "@/manager/pending-changes"
 import {CommandRunner} from "@/manager/process"
 import {NOTHING_RECORDED, writeNote} from "@/manager/recorded-files"
 import {ChangeId} from "@/manager/types"
 
 /** What a merge did; `change` is the head afterwards, and `affected` counts what is shown differently since. */
-export interface MergeResult extends ApplyResult {
+export interface MergeResult extends Followed {
     /** With 'nothing-new' the library is as it was. With 'forwarded' it had no changes that the other one lacked. */
     readonly merged: MergedHistory['result']
 }

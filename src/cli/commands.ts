@@ -13,6 +13,7 @@ import {
 } from "@/cli/output"
 import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
+import {importFolder} from "@/cli/import-command"
 import {plain} from "@/cli/plain"
 import {askingForSpace, configPath, defaultDeps, endJoin, isSameFolder, setUp, setUpMeanwhile} from "@/cli/setup"
 import {connectMachine, disconnectMachine, joinMachine, syncMachines} from "@/cli/sync-commands"
@@ -352,6 +353,9 @@ async function dispatch(context: Context): Promise<Outcome> {
         return joinMachine(context)
     }
     const library = await openConfigured(context)
+    if (command.name === 'import') {
+        return importFolder(context, library)
+    }
     const operation = await operationFor(context, library, command.name)
     return operation ? change(context, library, operation) : read(context, library, command.name)
 }

@@ -58,6 +58,7 @@ room. On other disks every sample takes twice its space, and `init` and `join` a
 | `init <folder> [--name <name>] [--accept-double-space]` | Make a library from an existing folder |
 | `join <address> --to <folder> [--audio-from <folder>] [--program <command>] [--name <name>] [--accept-double-space]` | Become a member of the library that another machine has; see [Several machines](#several-machines) |
 | `add <files..> [--into <folder>]` | Copy files or folders into the library, at its top unless `--into` says where |
+| `import <folder> [--moved <folder>].. [--copies <folder>].. [--leave <folder>]..` | Compare an older copy of the samples with the library, and take in what that lacks; see [An older copy](#an-older-copy) |
 | `mv <from> <to>` | Move or rename; `<to>` is the whole new path |
 | `rm <path>` | Delete a sample or a folder (it stays in the history) |
 | `record [paths..]` | Record files you edited or created in the library folder |
@@ -85,7 +86,7 @@ Options for every command:
 
 - `--yes`: do not ask. A change to more than 100 samples, a `resolve` that settles more than one conflict, or a
   `record` of a file that is [matched by its place only](#editing-files) asks first, and without a terminal needs this.
-- `--dry-run`: show what `add`, `mv`, `rm`, `record`, `undo`, `redo` or `resolve` would do, without doing it. If an earlier
+- `--dry-run`: show what `add`, `import`, `mv`, `rm`, `record`, `undo`, `redo` or `resolve` would do, without doing it. If an earlier
   change was interrupted, it is finished first.
 - `--json`: print one JSON value, for scripts.
 
@@ -125,6 +126,37 @@ the old file is gone, and its audio is in the store. Other machines may have roo
 
 Names that differ only in letter case or Unicode form count as the same, as they do on a Mac: `straße.wav` and
 `STRASSE.wav` too.
+
+### An older copy
+
+If you have an older copy of the samples in some folder, compare it with the library:
+
+```sh
+sample-library import /old/Samples --dry-run
+```
+
+This reads every file in both, and shows what is in the library already, what is new, and what cannot be taken in, such as links. Without
+`--dry-run` the new files are added at the paths that they have in the older copy. If something else is there, the file goes
+beside it, as `kick (other version).wav`. An earlier version of a sample stays in the history and changes nothing in the folder. The
+older copy is only read.
+
+The library can have the audio of a file at another path, or have had it once. For each folder with such files, say what they are:
+
+- `--moved <folder>`: move the samples to where the files are in the older copy
+- `--copies <folder>`: add the files as further samples
+- `--leave <folder>`: leave the library as it is; the next import asks again
+
+The folders are those in the older copy, and `.` is all of it. A choice holds for what is below the folder too, except for a folder
+below that is named itself. `--moved` can stand with one of the others for the same folder, which then holds for the files that no
+sample can move to. Until everything is settled, nothing is changed, and the words to type are shown.
+
+All that an import adds and moves is one change, which `undo` reverses. Audio of the older copy that this machine lacks, or has only
+damaged, is stored whatever becomes of the file, also that of earlier versions and of files that are left. If there is nothing else to
+do, no change is recorded and the library folder stays as it is: samples that were waiting for that audio get their files with the
+next `sync` or change.
+
+At the end it says whether the audio of every file in the older copy is in this machine's library, which it has checked by reading
+both, and whether an archive has confirmed that it has it too.
 
 ### Several machines
 
@@ -204,8 +236,8 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 0 | Done |
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive; a damaged list of other machines does) |
 | 2 | The command line was not understood |
-| 3 | Confirmation was needed and not given; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync` or `join`: not everything was done with every machine, audio is missing, or a file was kept |
+| 3 | Confirmation was needed and not given, or `import` needs a choice; nothing changed |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync` or `join`: not everything was done with every machine, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out |
 
 ## For programs
 

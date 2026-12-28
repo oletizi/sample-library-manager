@@ -17,13 +17,14 @@ import {peekFolder} from "@/manager/projection-recovery"
 import {Projection, Projector} from "@/manager/projector"
 import {dropNote, NOTHING_RECORDED, readNote, RecordedFiles} from "@/manager/recorded-files"
 import {abandonLostNotes, peekRemains, rebuildState, recoverRemains} from "@/manager/state-rebuild"
-import {Change, ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {Change, ChangeId, Comparison, ContentHash, LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
 
 type Records = ReadonlyMap<SampleId, SampleRecord>
 
 const FILES_AT_ONCE = 8
 
-export interface ApplyResult {
+/** How the folder stands after it has followed the journal. */
+export interface Followed {
     /** The head of the journal afterwards. */
     readonly change: ChangeId
     /** How many samples the change concerns. */
@@ -38,8 +39,13 @@ export interface ApplyResult {
     readonly missing: readonly LibraryPath[]
 }
 
+export interface ApplyResult extends Followed {
+    /** For an import, how the older copy stands after it, read anew. Null if it could not be read any more, and for other changes. */
+    readonly comparison: Comparison | null
+}
+
 /** What is kept and missing where nothing had to be finished before. */
-export const NOTHING_LEFT: Pick<ApplyResult, 'kept' | 'missing'> = {kept: [], missing: []}
+export const NOTHING_LEFT: Pick<Followed, 'kept' | 'missing'> = {kept: [], missing: []}
 
 export function union(some: readonly LibraryPath[], others: readonly LibraryPath[]): readonly LibraryPath[] {
     return [...new Set([...some, ...others])]
@@ -52,7 +58,7 @@ export interface Settled {
     readonly head: ChangeId
     readonly state: FolderState
     /** What had to be finished, if anything. */
-    readonly finished: ApplyResult | null
+    readonly finished: Followed | null
 }
 
 /** Keeps the sample folder up to date with the journal. All but `peekState` need the library's lock. */
@@ -63,7 +69,7 @@ export interface PendingChanges {
      * Settles, and then puts audio in place that has come into the store since the folder followed the head. Records
      * nothing. Files that still have to be left as they are, are `kept` each time. Null if there are none and nothing was done.
      */
-    finish(): Promise<ApplyResult | null>
+    finish(): Promise<Followed | null>
     /** Notes which files hold what their samples have now, given the state that `settle` returned and its records. */
     noteCurrent(state: FolderState, records: Records): Promise<FolderState>
     /** Brings the folder up to date with the head, which has just moved there from what the state applies. */
@@ -238,7 +244,7 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         return {head, state: next, finished: isDone ? {change: head, affected, skipped: [], kept, missing} : null}
     }
 
-    async function finish(): Promise<ApplyResult | null> {
+    async function finish(): Promise<Followed | null> {
         const {head, state, finished} = await settle()
         if (finished) {
             // It has looked at what the store holds just now.

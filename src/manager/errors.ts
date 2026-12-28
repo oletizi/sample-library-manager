@@ -29,6 +29,8 @@ const ERROR_CODES = [
     /** Another machine answered, but not as our program does, or cannot be asked as it is given. */
     'PEER_FAILED',
     'NO_SPACE',
+    /** What was chosen for a folder of an older copy contradicts itself, or there is no such folder. */
+    'BAD_CHOICE',
 ] as const
 
 export type ErrorCode = typeof ERROR_CODES[number]

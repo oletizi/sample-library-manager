@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
+import {choose, importOf, oldFolder} from "./import-lab"
 import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, stoppingAt, stopped} from "./library-lab"
 import {copyName, createTwin, deliver, edit, inHashOrder, journalOf, machineOf} from "./twin-lab"
 
@@ -55,6 +56,16 @@ const CASES: Record<string, Case> = {
             return {kind: 'add', sources: [path.join(lab.root, 'outside/Hats')], into: 'Drums'}
         },
         after: {...FILES, 'Drums/Hats/closed.wav': 'closed', 'Drums/Hats/Open/open.wav': 'open'},
+    },
+    import: {
+        prepare: async () => {
+            const old = oldFolder(lab, {'Old/kick.wav': 'kick', 'Drums/snare.wav': 'other', 'Hats/open.wav': 'open'})
+            return importOf(old, ...choose('moved', 'Old'))
+        },
+        after: {
+            'Old/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Drums/snare (other version).wav': 'other', 'Hats/open.wav': 'open',
+            'Bass/sub.wav': 'sub',
+        },
     },
     move: {prepare: async () => move, after: MOVED},
     delete: {prepare: async () => ({kind: 'delete', path: 'Drums'}), after: {'Bass/sub.wav': 'sub'}},

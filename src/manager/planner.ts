@@ -6,7 +6,7 @@ import {Occupancy} from "@/manager/occupancy"
 import {ConflictEntry} from "@/manager/merge/types"
 import {findClashes, isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
 import {
-    ChangeId, ChangeMeta, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
+    ChangeId, ChangeMeta, Comparison, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip, SourceFile,
 } from "@/manager/types"
 import {cannotRead} from "@/manager/unreadable"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
@@ -38,6 +38,8 @@ export interface PlanParts {
     readonly path?: LibraryPath
     readonly settles?: readonly Conflict[]
     readonly uncertain?: readonly LibraryPath[]
+    readonly comparison?: Comparison
+    readonly sources?: readonly SourceFile[]
 }
 
 const CONFIRM_ABOVE = 100
@@ -53,6 +55,7 @@ export function conflictCount(count: number): string {
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
     const {
         kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = [], uncertain = [],
+        comparison = null, sources = [],
     } = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
@@ -61,7 +64,7 @@ export function assemblePlan(operation: Operation, input: PlanInput, parts: Plan
         ...(settles.length === 0 ? {} : {settled: settles}),
     }
     return {
-        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain,
+        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain, comparison, sources,
         // Settling cannot be undone, so it asks much sooner. A guess can give every machine the wrong audio.
         needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1 || uncertain.length > 0,
     }

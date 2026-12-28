@@ -7,6 +7,7 @@ import {ManagerError} from "@/manager/errors"
 import {FreeBytes, freeBytesOf, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
+import {createImporting} from "@/manager/importing"
 import {requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
 import {LibraryParts, openParts} from "@/manager/library-parts"
@@ -18,14 +19,14 @@ import {Shown, ShownDelta} from "@/manager/merge/types"
 import {createMerging, MergeResult, receiveFrom} from "@/manager/merging"
 import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {
-    ApplyResult, ApplyStep, createPendingChanges, NOTHING_LEFT, recording, Settled, union,
+    ApplyResult, ApplyStep, createPendingChanges, Followed, NOTHING_LEFT, recording, Settled, union,
 } from "@/manager/pending-changes"
-import {findNewFiles, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
+import {findNewFiles, FolderView, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
 import {planAdd, planDelete, PlanInput, planMove, planResolve, requireNoClashes} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {checkOnce, createProjector, Projector} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
-import {RecordedFiles, recordedFrom, writeNote} from "@/manager/recorded-files"
+import {NOTHING_RECORDED, RecordedFiles, recordedFrom, writeNote} from "@/manager/recorded-files"
 import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
 import {
@@ -39,7 +40,7 @@ import {planRedo, planUndo} from "@/manager/undo-planner"
 
 export type {LogFilter} from "@/manager/history-log"
 export type {MergeResult} from "@/manager/merging"
-export type {ApplyResult, ApplyStep} from "@/manager/pending-changes"
+export type {ApplyResult, ApplyStep, Followed} from "@/manager/pending-changes"
 
 /**
  * A sample library on this machine. Every method first checks that the sample folder and its data are there
@@ -52,12 +53,16 @@ export interface SampleLibrary {
     readonly folder: string
     /**
      * Works out what an operation would do, after finishing any pending change. What that kept or missed is
-     * in `status` afterwards, as waiting.
+     * in `status` afterwards, as waiting. For an import it reads all of the older copy and the stored audio of it, which can
+     * take hours, and stores nothing.
      */
     plan(operation: Operation): Promise<Plan>
     /**
      * Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. What fails
      * once the change is recorded gives RECORDED_NOT_APPLIED, with its ID; any other error means that nothing was.
+     *
+     * An import is refused with NEEDS_CONFIRMATION while a choice is open. It also stores audio for which nothing is to be
+     * recorded. If that is all it does, it leaves the head and the folder as they are: the next sync or change places it.
      *
      * The plan's `meta` is recorded as it is. A web server must therefore keep plans on its own side and hand out
      * tokens for them, never take a plan back from a browser.
@@ -81,7 +86,7 @@ export interface SampleLibrary {
      * back then. Records nothing itself. Files that still have to be left as they are, are `kept` each time. Null if there
      * are none and nothing was done.
      */
-    finishPending(): Promise<ApplyResult | null>
+    finishPending(): Promise<Followed | null>
     /** LOCKED if another process keeps changing the library meanwhile. */
     status(): Promise<LibraryStatus>
     /** The live samples, sorted by path; with a path, those at or below it. */
@@ -161,6 +166,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         transfer: {runner, store, layout, sharesBlocks: machine.sharesBlocks, freeBytes, limits: limits.transfer},
         linkTo: peer => createPeerLink(peer, machine.id, {runner, ssh, limits: limits.answers}),
     })
+    const importing = createImporting({
+        layout, journal, store, runner, sharesBlocks: machine.sharesBlocks, freeBytes, stillToPlace: syncing.stillToPlace,
+        limits: limits.transfer,
+    })
     const log = createLog(journal)
 
     async function findChange(id: ChangeId): Promise<Change> {
@@ -171,13 +180,18 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         return change
     }
 
-    async function planFor(operation: Operation, {head, state}: Settled): Promise<Plan> {
+    async function lookAt({head, state}: Pick<Settled, 'head' | 'state'>): Promise<{view: FolderView; input: PlanInput}> {
         const records = await journal.records(head)
         const view = await viewFolder(folder, await noteCurrent(state, records), deps.now(), deps.settleMs)
-        const input: PlanInput = {
-            head, records, machine: machine.id, scan: view.scan, newId: randomUUID,
-        }
+        return {view, input: {head, records, machine: machine.id, scan: view.scan, newId: randomUUID}}
+    }
+
+    async function planFor(operation: Operation, settled: Settled): Promise<Plan> {
+        const {view, input} = await lookAt(settled)
+        const {head} = settled
         switch (operation.kind) {
+            case 'import':
+                return importing.plan(operation, input)
             case 'move':
                 return withSeen(planMove(operation, input), NO_SOURCES)
             case 'delete':
@@ -268,15 +282,26 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         }
         const {operation, deltas, ingests, skipped, meta} = plan
         const earlier = finished ?? NOTHING_LEFT
-        if (operation.kind !== 'resolve' && deltas.length + ingests.length === 0) {
-            return {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
+        const isEmpty = operation.kind !== 'resolve' && deltas.length + ingests.length === 0
+        const nothing = {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
+        if (isEmpty && operation.kind !== 'import') {
+            return {...nothing, comparison: null}
         }
         const records = await journal.records(head)
         requireNoClashes(records, plan)
         await requireContent(records, deltas)
+        const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan) : null
+        /** For an import only, and once all is done. */
+        const compareAgain = async (at: Pick<Settled, 'head' | 'state'>): Promise<ApplyResult['comparison']> =>
+            operation.kind === 'import' && imported
+                ? importing.compareAgain(operation, (await lookAt(at)).input, imported.reading) : null
+        if (isEmpty) {
+            onStep('stored')
+            return {...nothing, comparison: await compareAgain({head, state})}
+        }
         const current = await noteCurrent(state, records)
         await sweepStaging(runner, layout.staging)
-        const {added, recorded} = await takeIn(plan)
+        const {added, recorded} = imported ? {added: imported.added, recorded: NOTHING_RECORDED} : await takeIn(plan)
         const changed = [...deltas.map(({after}) => after), ...added]
         onStep('stored')
         // Until the folder has followed, this alone tells which of its files the change recorded.
@@ -291,10 +316,11 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
 
         const result = new Map(records)
         settled.records.forEach(record => result.set(record.id, record))
-        const {kept, missing} = await followHead(change, result, current, recorded)
+        const {kept, missing, state: next} = await followHead(change, result, current, recorded)
         return {
             change, affected: changed.length, skipped,
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
+            comparison: await compareAgain({head: change, state: next}),
         }
     }
 
