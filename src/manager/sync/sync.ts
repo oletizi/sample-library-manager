@@ -181,7 +181,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
             await save()
         }
 
-        const isMissing = (hash: ContentHash): boolean => lacking.has(hash) && !sessions.some(session => session.offered(hash))
+        const isMissing = (hash: ContentHash): boolean => lacking.has(hash) && !sessions.some(session => session.mayHave(hash))
         const isLive = new Set(live.map(({hash}) => hash))
         const came = liveOf(records).filter(({path, content}) => silent.has(path) && !lacking.has(content.hash)).length
         return {

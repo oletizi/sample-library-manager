@@ -47,7 +47,8 @@ export interface SyncReport {
     readonly head: ChangeId
     readonly affected: number                // samples shown differently here since
     readonly machines: readonly MachineOutcome[]
-    readonly missing: readonly LibraryPath[] // no machine that was reached has the audio
+    /** No machine that was reached has the audio. If one could not be asked about it, that is told as its problem instead. */
+    readonly missing: readonly LibraryPath[]
     /** The same for contents that only older versions or deleted samples need. Empty unless every version was asked for. */
     readonly missingOldVersions: readonly ContentHash[]
     readonly kept: readonly LibraryPath[]

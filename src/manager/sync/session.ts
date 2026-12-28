@@ -41,8 +41,8 @@ export interface Session {
     receive(): Promise<ChangeId | null>
     /** Fetches those of the contents that it has. */
     fetch(contents: readonly Content[]): Promise<void>
-    /** Whether it said of a content that it has it, whatever came of that. */
-    offered(hash: ContentHash): boolean
+    /** Whether it said of a content that it has it, whatever came of that, or could not be asked, which is told as its problem. */
+    mayHave(hash: ContentHash): boolean
     /** Sends those of the contents that it lacks and we have. If it is an archive, what it holds of them is noted. */
     send(contents: readonly Content[]): Promise<void>
     /** Has it take in our history up to this change. */
@@ -82,6 +82,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     let delivered = false
     let [audioFetched, audioSent] = [0, 0]
     const offered = new Set<ContentHash>()
+    /** What it said of these is known, whether it has them or not. */
+    const answered = new Set<ContentHash>()
     const unconfirmed = new Set<ContentHash>()
     /** What came damaged or not at all. It is not asked for again from this machine in this sync. */
     const failed = new Set<ContentHash>()
@@ -188,6 +190,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
 
     async function fetchOffered(contents: readonly Content[]): Promise<void> {
         const lacks = new Set((await link.lacking(contents)).map(({hash}) => hash))
+        contents.forEach(({hash}) => answered.add(hash))
         const wanted = contents.filter(({hash}) => !lacks.has(hash))
         if (wanted.length === 0) {
             return
@@ -235,7 +238,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         isOpen: () => !isOver && hello !== null,
         isArchive: () => peer.machine.archive,
         peer: () => peer,
-        offered: hash => offered.has(hash),
+        mayHave: hash => offered.has(hash) || (reached && problem !== null && !answered.has(hash)),
         refuse,
         close() {
             if (isRecognized) {

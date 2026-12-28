@@ -10,7 +10,7 @@ import {edit, journalOf, machineOf} from "../manager/twin-lab"
 import {withProgram} from "./audio-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {
-    add, ALL_DONE, createSyncLab, doOn, expectDone, expectSame, FILES, headOf, KICK, outcomeOf, peersOf, refsOf, SyncLab, until,
+    add, ALL_DONE, createSyncLab, doOn, expectDone, expectSame, FILES, headOf, KICK, lose, outcomeOf, peersOf, refsOf, SyncLab, until,
 } from "./sync-lab"
 
 jest.setTimeout(120_000)
@@ -107,6 +107,17 @@ describe('trouble in a sync', () => {
         expect(outcome).toMatchObject({received: false, delivered: false, audioSent: 0, problem: expect.stringContaining('library')})
         expect([now(), other.isStored('closed')]).toEqual([before, false])
         expect((await peersOf(laptop)).map(({machine}) => machine.id)).toEqual([studio.id])
+    })
+
+    it('a machine that is lost before it can say what audio it has is not said to have none', async () => {
+        const {studio, laptop} = await lab.pair()
+        const away = await lab.sync(laptop)
+        expectDone(away)
+        lose(laptop, 'kick')
+        await connectThrough(laptop, studio, 'if [ "$2" = lacking ]; then exit 255; fi', 'exec $real "$@"')
+        const report = await lab.sync(laptop)
+        expect(outcomeOf(report, studio)).toMatchObject({reached: true, problem: expect.any(String)})
+        expect(report).toMatchObject({missing: [], missingOldVersions: []})
     })
 
     it('sends audio before the history that names it, to an archive and to any other machine', async () => {
