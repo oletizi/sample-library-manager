@@ -4,9 +4,13 @@ import {group, resultLines} from "@/cli/output"
 import {plain} from "@/cli/plain"
 import {chosenFor} from "@/manager/import-planner"
 import {ApplyResult} from "@/manager/sample-library"
-import {Comparison, ElsewhereGroup, FolderChoice, ImportChoice, LibraryPath, Plan} from "@/manager/types"
+import {Comparison, ElsewhereGroup, FolderChoice, ImportChoice, ImportProgress, LibraryPath, Plan} from "@/manager/types"
 
 const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`
+const filesOrFolders = (n: number): string => `${n} ${n === 1 ? 'file or folder' : 'files or folders'}`
+
+export const progressLine = ({what, files: done, ofFiles}: Extract<ImportProgress, {kind: 'read'}>): string =>
+    what === 'older copy' ? `Read ${done} of ${files(ofFiles)} of the older copy` : `Checked ${done} of ${ofFiles} stored ${ofFiles === 1 ? 'copy' : 'copies'}`
 
 /** Files of the folder that an import which records nothing does not write, but whatever updates the folder next. */
 export interface Later {
@@ -70,6 +74,10 @@ function choiceLines({elsewhere}: Comparison, choices: readonly FolderChoice[]):
     return open.length === 0 ? [] : [`${OPEN} (${open.length}):`, ...open.flatMap(each => openLines(each, choices))]
 }
 
+/** What makes the comparison doubtful. */
+const changedLines = ({changed}: Comparison): string[] =>
+    group('Came, went or changed while the older copy was read, so that what is said of them may not hold any more', changed, true)
+
 const pathsWith = ({elsewhere}: Comparison, wanted: ImportChoice): readonly LibraryPath[] =>
     elsewhere.filter(({choice}) => choice === wanted).flatMap(each => each.files.map(file => file.path))
 
@@ -89,8 +97,26 @@ export function comparisonLines({comparison, deltas, sources}: Plan & {readonly 
         ...group('Left as the library has them; the next import asks again', pathsWith(comparison, 'leave'), true),
         ...group('Cannot be taken in: links, special files, names that the library cannot have, files that cannot be read or are being changed, '
             + 'and files below what is a file in the library', unusable, true),
+        ...changedLines(comparison),
         ...choiceLines(comparison, choices),
     ]
+}
+
+/** `isLacking` says whether there are files that an import can still take in. */
+function archiveLine({allHeld, notArchived, isArchive, notInOtherArchives: others}: Comparison, isLacking: boolean): string {
+    const confirmed = `has confirmed that it has the audio of ${allHeld ? 'all of them too' : 'all files that could be read'}.`
+    if (!isArchive) {
+        return notArchived === null ? 'No archive is known, so no other machine is sure to keep this audio.'
+            : notArchived > 0 ? `No archive has confirmed the audio of ${files(notArchived)} of these yet; run: sample-library sync`
+                : `An archive ${confirmed}`
+    }
+    if (others === null) {
+        return isLacking ? 'This machine is the archive, so for what is in its library already, that is the only copy that is known of here. '
+            + 'The import takes in the rest.' : 'This machine is the archive, so its library is the only copy that is known of here.'
+    }
+    return others === 0 ? `This machine is an archive, and another archive ${confirmed}`
+        : `This machine is an archive. No other archive has confirmed the audio of ${files(others)} of these yet, so no second copy of that `
+            + 'is known of here. Once it is in this library, run: sample-library sync'
 }
 
 /**
@@ -98,22 +124,27 @@ export function comparisonLines({comparison, deltas, sources}: Plan & {readonly 
  * that is so, and never what to do with the older copy.
  */
 export function standingLines(comparison: Comparison, folder: string): string[] {
-    const {allHeld, added, besides, unusable, notHeld, notArchived} = comparison
+    const {files: read, allHeld, added, besides, unusable, changed} = comparison
+    if (read + unusable.length + changed.length === 0) {
+        return [`No files were found in ${folder}. If it is on another disk, that may not be connected.`]
+    }
     const copies = new Set(pathsWith(comparison, 'copies'))
-    const unknown = [...added, ...besides.map(({path}) => path).filter(name => !copies.has(name))]
     const isUnusable = new Set(unusable)
-    const lacking = new Set([...notHeld, ...unknown].filter(name => !isUnusable.has(name)))
+    // Those that are unusable are told of apart, so none of these counts has them.
+    const usable = (names: readonly LibraryPath[]): readonly LibraryPath[] => [...new Set(names)].filter(name => !isUnusable.has(name))
+    const notHeld = usable(comparison.notHeld)
+    const unknown = usable([...added, ...besides.map(({path}) => path).filter(name => !copies.has(name))])
+    const lacking = new Set([...notHeld, ...unknown])
     return [
         ...allHeld ? [`The audio of every file in ${folder} is in this machine's library.`] : [
-            `Not every file in ${folder} has its audio in this machine's library:`,
+            lacking.size + unusable.length > 0 ? `Not every file in ${folder} has its audio in this machine's library:`
+                : `It is not certain that the audio of every file in ${folder} is in this machine's library:`,
             ...lacking.size === 0 ? [] : [`  ${files(lacking.size)} not taken in yet: ${notHeld.length} without a sound stored copy here, `
                 + `${unknown.length} not in the history`],
-            ...unusable.length === 0 ? [] : [`  ${files(unusable.length)} or folders that cannot be taken in, as listed`],
+            ...unusable.length === 0 ? [] : [`  ${filesOrFolders(unusable.length)} that cannot be taken in, as listed`],
+            ...changed.length === 0 ? [] : [`  ${filesOrFolders(changed.length)} that came, went or changed while it was read, as listed; compare it again`],
         ],
-        notArchived === null ? 'No archive is known, so no other machine is sure to keep this audio.'
-            : notArchived > 0 ? `No archive has confirmed the audio of ${files(notArchived)} of these yet; run: sample-library sync`
-                : allHeld ? 'An archive has confirmed that it has the audio of all of them too.'
-                    : 'An archive has confirmed that it has the audio of all files that could be read.',
+        ...read === 0 ? [] : [archiveLine(comparison, lacking.size > 0)],
     ]
 }
 
@@ -129,16 +160,22 @@ export function laterLines({placed, broughtBack}: Later, isDone: boolean): strin
 
 /** `stored` is how many files had no sound stored copy of their audio before. */
 export function importedLines(result: ApplyResult, stored: number, later: Later, folder: string): string[] {
-    const {affected, comparison} = result
+    const {affected, comparison, notCompared, kept, missing} = result
     const [first, ...others] = resultLines(result)
     return [
         affected > 0 ? first : stored > 0 ? `Nothing was recorded. The audio of ${files(stored)} was stored.` : 'Nothing was changed.',
         ...others,
         ...laterLines(later, true),
         ...comparison === null
-            ? [`How ${folder} stands now is not known, as it could not be read again. To find out, run: sample-library import --dry-run ${quoted(folder)}`]
+            ? [
+                ...affected === 0 ? [] : kept.length + missing.length > 0 ? ['The import is recorded.']
+                    : ['The import is recorded, and the library folder is up to date with it.'],
+                `How ${folder} stands now is not known, as the comparison after the import did not come to its end: ${notCompared}. `
+                    + `Compare it again with: sample-library import --dry-run ${quoted(folder)}`,
+            ]
             : [
                 ...group('Not taken in from the older copy', comparison.unusable, true),
+                ...changedLines(comparison),
                 ...standingLines(comparison, folder),
             ],
     ]

@@ -7,7 +7,7 @@ import {ManagerError} from "@/manager/errors"
 import {FreeBytes, freeBytesOf, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
-import {createImporting} from "@/manager/importing"
+import {Closing, createImporting} from "@/manager/importing"
 import {requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
 import {LibraryParts, openParts} from "@/manager/library-parts"
@@ -30,7 +30,7 @@ import {NOTHING_RECORDED, RecordedFiles, recordedFrom, writeNote} from "@/manage
 import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
 import {
-    Change, ChangeId, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen,
+    Change, ChangeId, LibraryPath, OnImportProgress, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen,
 } from "@/manager/types"
 import {GIT_MS, LOCK_MS, SyncLimits} from "@/manager/sync/limits"
 import {createPeerLink} from "@/manager/sync/peer-link"
@@ -54,9 +54,9 @@ export interface SampleLibrary {
     /**
      * Works out what an operation would do, after finishing any pending change. What that kept or missed is
      * in `status` afterwards, as waiting. For an import it reads all of the older copy and the stored audio of it, which can
-     * take hours, and stores nothing.
+     * take hours, and stores nothing. It tells `onProgress` how far it is.
      */
-    plan(operation: Operation): Promise<Plan>
+    plan(operation: Operation, onProgress?: OnImportProgress): Promise<Plan>
     /**
      * Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. What fails
      * once the change is recorded gives RECORDED_NOT_APPLIED, with its ID; any other error means that nothing was.
@@ -67,7 +67,7 @@ export interface SampleLibrary {
      * The plan's `meta` is recorded as it is. A web server must therefore keep plans on its own side and hand out
      * tokens for them, never take a plan back from a browser.
      */
-    apply(plan: Plan): Promise<ApplyResult>
+    apply(plan: Plan, onProgress?: OnImportProgress): Promise<ApplyResult>
     /**
      * Takes in what another machine has recorded, given the folder of its journal and its ID, and brings the folder
      * up to date. If the journal is JOURNAL_REFUSED, nothing at all has changed. What fails once the head has moved gives
@@ -186,12 +186,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         return {view, input: {head, records, machine: machine.id, scan: view.scan, newId: randomUUID}}
     }
 
-    async function planFor(operation: Operation, settled: Settled): Promise<Plan> {
+    async function planFor(operation: Operation, settled: Settled, onProgress?: OnImportProgress): Promise<Plan> {
         const {view, input} = await lookAt(settled)
         const {head} = settled
         switch (operation.kind) {
             case 'import':
-                return importing.plan(operation, input)
+                return importing.plan(operation, input, onProgress)
             case 'move':
                 return withSeen(planMove(operation, input), NO_SOURCES)
             case 'delete':
@@ -274,7 +274,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
     }
 
     /** Calls `onRecorded` as soon as the change is in the journal. */
-    async function applyLocked(plan: Plan, onRecorded: (change: ChangeId) => void): Promise<ApplyResult> {
+    async function applyLocked(plan: Plan, onRecorded: (change: ChangeId) => void, onProgress?: OnImportProgress): Promise<ApplyResult> {
         const {head, state, finished} = await settle()
         if (plan.expectedHead !== head) {
             throw new ManagerError('STALE_PLAN',
@@ -285,19 +285,19 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const isEmpty = operation.kind !== 'resolve' && deltas.length + ingests.length === 0
         const nothing = {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
         if (isEmpty && operation.kind !== 'import') {
-            return {...nothing, comparison: null}
+            return {...nothing, comparison: null, notCompared: null}
         }
         const records = await journal.records(head)
         requireNoClashes(records, plan)
         await requireContent(records, deltas)
-        const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan) : null
+        const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan, onProgress) : null
         /** For an import only, and once all is done. */
-        const compareAgain = async (at: Pick<Settled, 'head' | 'state'>): Promise<ApplyResult['comparison']> =>
-            operation.kind === 'import' && imported
-                ? importing.compareAgain(operation, (await lookAt(at)).input, imported.reading) : null
+        const compareAgain = async (at: Pick<Settled, 'head' | 'state'>): Promise<Closing> => operation.kind === 'import' && imported
+            ? importing.compareAgain(operation, async () => (await lookAt(at)).input, imported.reading, onProgress)
+            : {comparison: null, notCompared: null}
         if (isEmpty) {
             onStep('stored')
-            return {...nothing, comparison: await compareAgain({head, state})}
+            return {...nothing, ...await compareAgain({head, state})}
         }
         const current = await noteCurrent(state, records)
         await sweepStaging(runner, layout.staging)
@@ -320,7 +320,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         return {
             change, affected: changed.length, skipped,
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
-            comparison: await compareAgain({head: change, state: next}),
+            ...await compareAgain({head: change, state: next}),
         }
     }
 
@@ -341,7 +341,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
 
     const library: SampleLibrary = {
         folder, status,
-        apply: plan => recording(onRecorded => locked(plan.meta.summary, () => applyLocked(plan, onRecorded))),
+        apply: (plan, onProgress) => recording(onRecorded => locked(plan.meta.summary, () => applyLocked(plan, onRecorded, onProgress))),
         mergeFrom: (from, sender) => recording(onRecorded => locked('merging', async () => {
             // First of all, so that a journal that is refused leaves everything as it was, even what is pending.
             const theirs = await receiveFrom(journal, {kind: 'folder', folder: from}, sender, machine.id)
@@ -349,7 +349,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             return mergeLocked(theirs, sender, onRecorded)
         })),
         mergeReceived: () => locked('merging', mergeReceivedLocked),
-        plan: operation => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle())),
+        plan: (operation, onProgress) => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle(), onProgress)),
         finishPending: () => locked('finishing a change', finish),
         list: async name => {
             const wanted = name === undefined || name === '' ? '' : toLibraryPath(name)

@@ -19,6 +19,7 @@ export interface RunOptions {
     readonly answer?: boolean
     readonly env?: NodeJS.ProcessEnv
     readonly deps?: LibraryDeps
+    readonly isErrTerminal?: boolean
 }
 
 export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, options: RunOptions = {}): Promise<Ran> {
@@ -33,6 +34,7 @@ export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, optio
     const code = await runCli(argv, {
         out: line => out.push(line),
         err: line => err.push(line),
+        isErrTerminal: options.isErrTerminal ?? false,
         confirm: answer === undefined ? null : async question => {
             questions.push(question)
             return answer

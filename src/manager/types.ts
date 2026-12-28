@@ -82,6 +82,8 @@ export interface ElsewhereGroup {
 }
 /** How an older copy of the samples stands to the library. */
 export interface Comparison {
+  /** How many files were read. */
+  readonly files: number
   /** How many have the content that the library has at their path, or that an earlier import put beside it. */
   readonly same: number
   /** An earlier version of the sample at that path: nothing to do. */
@@ -92,16 +94,30 @@ export interface Comparison {
   readonly elsewhere: readonly ElsewhereGroup[]
   /** Links, special and unreadable files, and those that the library can have no place for. */
   readonly unusable: readonly string[]
+  /**
+   * Files and folders that came, went or changed from the first look at the older copy to the last, which comes after everything
+   * was read. What was found out about them may not hold any more.
+   */
+  readonly changed: readonly string[]
   /** Known to the library or not, this machine's store has no sound copy of these now. An import stores them. */
   readonly notHeld: readonly LibraryPath[]
   /**
-   * Every file was read, none is unusable, the library's history knows the content of each, and this machine's store has a copy
-   * of each whose hash was checked just now.
+   * There are files, every one was read, none is unusable, nothing changed meanwhile, the library's history knows the content of
+   * each, and this machine's store has a copy of each whose hash was checked just now.
    */
   readonly allHeld: boolean
   /** Files whose content no archive has confirmed, as of the last sync. Null if no archive is known. */
   readonly notArchived: number | null
+  /** Whether this machine is an archive itself. */
+  readonly isArchive: boolean
+  /** As `notArchived`, but of archives other than this machine: only those have a second copy. Null if none is known. */
+  readonly notInOtherArchives: number | null
 }
+/** What an import is doing: it has listed a folder of the older copy ('' is its top), or read one more file. */
+export type ImportProgress =
+  | { readonly kind: 'listed'; readonly folder: string }
+  | { readonly kind: 'read'; readonly what: 'older copy' | 'stored audio'; readonly files: number; readonly ofFiles: number }
+export type OnImportProgress = (step: ImportProgress) => void
 export interface Plan {
   readonly operation: Operation; readonly expectedHead: ChangeId; readonly meta: ChangeMeta
   readonly deltas: readonly SampleDelta[]      // changes whose content is already stored

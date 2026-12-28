@@ -21,15 +21,19 @@ export interface ReadFile extends SourceFile {
 export interface ImportInput extends PlanInput {
     readonly files: readonly ReadFile[]
     /** The folders in the older copy. */
-    readonly folders: readonly LibraryPath[]
+    readonly folders: readonly string[]
+    /** What came, went or changed while all was read. */
+    readonly changed: readonly string[]
     /** What is there that cannot be a sample, or cannot be read. */
     readonly unusable: readonly string[]
     /** Every content that each sample has had. */
     readonly versions: ReadonlyMap<SampleId, ReadonlySet<ContentHash>>
     /** Of the contents of the files, those whose stored copy was read just now and is sound. */
     readonly held: ReadonlySet<ContentHash>
-    /** What archives have confirmed; null if none is known. */
-    readonly archived: ReadonlySet<ContentHash> | null
+    /** Whether this machine is an archive. Then only what is `held` counts as archived here, and not what has the right name. */
+    readonly isArchive: boolean
+    /** What other archives have confirmed; null if none is known. */
+    readonly inOtherArchives: ReadonlySet<ContentHash> | null
 }
 
 const NOTHING_CHOSEN: ReadonlySet<ImportChoice> = new Set()
@@ -53,7 +57,7 @@ export function chosenFor(choices: readonly FolderChoice[]): (folder: LibraryPat
     }
 }
 
-function requireSensible(choices: readonly FolderChoice[], folders: readonly LibraryPath[]): void {
+function requireSensible(choices: readonly FolderChoice[], folders: readonly string[]): void {
     const known = new Set(['', ...folders.map(pathKey)])
     const absent = [...new Set(choices.map(({folder}) => folder).filter(folder => !known.has(pathKey(folder))))]
     if (absent.length > 0) {
@@ -201,7 +205,7 @@ function summaryOf(imported: number, moved: number): string {
 }
 
 export function planImport(op: OperationOf<'import'>, input: ImportInput): DraftPlan {
-    const {records, versions, held, archived} = input
+    const {records, versions, held, changed, isArchive, inOtherArchives} = input
     requireSensible(op.choices, input.folders)
     const files = [...input.files].sort((a, b) => comparePaths(a.path, b.path) || comparePaths(a.source, b.source))
     const live = [...records.values()].filter(({deleted}) => !deleted).sort((a, b) => comparePaths(a.path, b.path))
@@ -231,18 +235,22 @@ export function planImport(op: OperationOf<'import'>, input: ImportInput): Draft
         }
     }
     const deltas = [...moves.sampleOf].map(([file, before]): SampleDelta => ({before, after: {...before, path: file.path}}))
-    const notHeld = files.filter(({content}) => !held.has(content.hash)).map(file => file.path)
     const unusable = [...input.unusable, ...places.unusable].sort()
     const pathsOf = new Map([...byContent].map(([hash, group]) => [hash, group.map(sample => sample.path)]))
+    const isElsewhere = ({content}: ReadFile): boolean => inOtherArchives?.has(content.hash) === true
+    const isHeld = ({content}: ReadFile): boolean => held.has(content.hash)
     const comparison: Comparison = {
-        same, older, added, besides: places.besides, unusable, notHeld,
+        files: files.length, changed, isArchive,
+        same, older, added, besides: places.besides, unusable, notHeld: files.filter(file => !isHeld(file)).map(file => file.path),
         elsewhere: groupFiles(elsewhere.map(file => {
             const choice = choiceOf.get(file) ?? null
             const noMove = (choice === null ? possible : moves)?.reasonOf.get(file) ?? null
             return {choice, file: {path: file.path, at: pathsOf.get(file.content.hash) ?? [], noMove}}
         })),
-        allHeld: unusable.length + notHeld.length === 0 && files.every(({content}) => known.has(content.hash)),
-        notArchived: archived && files.filter(({content}) => !archived.has(content.hash)).length,
+        // Without any file it is more likely that a disk is not connected than that there is nothing to keep.
+        allHeld: files.length > 0 && unusable.length + changed.length === 0 && files.every(file => isHeld(file) && known.has(file.content.hash)),
+        notArchived: isArchive || inOtherArchives ? files.filter(file => !(isElsewhere(file) || (isArchive && isHeld(file)))).length : null,
+        notInOtherArchives: inOtherArchives && files.filter(file => !isElsewhere(file)).length,
     }
     return assemblePlan(op, input, {
         kind: 'add', deltas, ingests: places.ingests, comparison, summary: summaryOf(places.ingests.length, deltas.length),

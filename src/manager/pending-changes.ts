@@ -42,6 +42,8 @@ export interface Followed {
 export interface ApplyResult extends Followed {
     /** For an import, how the older copy stands after it, read anew. Null if it could not be read any more, and for other changes. */
     readonly comparison: Comparison | null
+    /** For an import, why there is no comparison although the import itself is done; else null. */
+    readonly notCompared: string | null
 }
 
 /** What is kept and missing where nothing had to be finished before. */

@@ -156,7 +156,12 @@ do, no change is recorded and the library folder stays as it is: samples that we
 next `sync` or change.
 
 At the end it says whether the audio of every file in the older copy is in this machine's library, which it has checked by reading
-both, and whether an archive has confirmed that it has it too.
+both, and whether an archive has confirmed that it has it too. If this machine is the archive, it says whether another one has. If a
+file came, went or changed while the older copy was read, it does not say that everything is here, but names what changed: leave the
+folder alone and compare again. Nor does it say so of a folder without files, such as that of a disk that is not connected.
+
+Reading a large copy can take hours, and each import reads it anew. How far it is, is shown now and then. The library is locked all
+that time, also with `--dry-run`: other commands that change it, and the part of a `sync` that merges, find it in use.
 
 ### Several machines
 

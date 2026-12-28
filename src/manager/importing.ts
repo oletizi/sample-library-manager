@@ -4,9 +4,11 @@ import {BlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {FreeBytes, sweepStaging} from "@/manager/file-cloner"
 import {planImport, ReadFile} from "@/manager/import-planner"
-import {readSource, requireSameSource, requireSource, SourceReading} from "@/manager/import-source"
+import {alteredAmong, changedSince, readSource, requireSameSource, requireSource, SourceReading} from "@/manager/import-source"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
+import {loadMachine} from "@/manager/machine-file"
+import type {ApplyResult} from "@/manager/pending-changes"
 import {withSeen} from "@/manager/plan-input"
 import {OperationOf, PlanInput} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
@@ -14,8 +16,8 @@ import {DEFAULT_LIMITS, toBatches, TransferLimits} from "@/manager/sync/audio-tr
 import {requireRoomToTake, ToTake} from "@/manager/sync/old-audio"
 import {loadPeers} from "@/manager/sync/peers"
 import type {StillToPlace} from "@/manager/sync/placing"
-import {heldByArchives} from "@/manager/sync/sharing"
-import {Comparison, Content, ContentHash, LibraryPath, Plan, SampleRecord} from "@/manager/types"
+import {heldByOtherArchives} from "@/manager/sync/sharing"
+import {Comparison, Content, ContentHash, LibraryPath, OnImportProgress, Plan, SampleRecord} from "@/manager/types"
 
 export interface ImportDeps {
     readonly layout: Layout
@@ -38,23 +40,26 @@ export interface TakenIn {
     readonly reading: SourceReading
 }
 
+/** How the older copy stands after an import, or why that is not known. */
+export type Closing = Pick<ApplyResult, 'comparison' | 'notCompared'>
+
 export interface Importing {
     /** Reads the older copy, and the stored copy of each content that it has. Writes nothing. */
-    plan(operation: ImportOperation, input: PlanInput): Promise<Plan>
+    plan(operation: ImportOperation, input: PlanInput, onProgress?: OnImportProgress): Promise<Plan>
     /**
      * Reads the older copy again and stores what this machine lacks of it. STALE_PLAN if it is not as it was planned, NO_SPACE
      * if there is no room, and NEEDS_CONFIRMATION if a choice has still to be made, each before anything is stored.
      */
-    takeIn(operation: ImportOperation, plan: Plan): Promise<TakenIn>
+    takeIn(operation: ImportOperation, plan: Plan, onProgress?: OnImportProgress): Promise<TakenIn>
     /**
      * How the older copy stands now. Only files that have not changed since the reading are not read once more; all stored copies are.
-     * Null if the older copy is not there any more.
+     * Never fails: the import is done by then, so whatever goes wrong is only the reason why there is no comparison.
      */
-    compareAgain(operation: ImportOperation, input: PlanInput, reading: SourceReading): Promise<Comparison | null>
+    compareAgain(operation: ImportOperation, lookAtLibrary: () => Promise<PlanInput>, reading: SourceReading,
+                 onProgress?: OnImportProgress): Promise<Closing>
 }
 
-/** What says that the older copy is gone, and nothing about this machine. */
-const GONE: readonly string[] = ['FOLDER_UNAVAILABLE', 'UNREADABLE_FILE', 'BAD_CHOICE']
+const QUIET: OnImportProgress = () => undefined
 
 /** The folders for which a choice has still to be made, '.' being all of the older copy. */
 export function openFolders({elsewhere}: Comparison): readonly LibraryPath[] {
@@ -70,20 +75,37 @@ export function requireDecided(comparison: Comparison): void {
     }
 }
 
+function requireUnaltered(altered: readonly string[]): void {
+    if (altered.length > 0) {
+        throw new ManagerError('STALE_PLAN', 'These files of the older copy changed or went away while they were taken in; plan again: '
+            + altered.map(name => JSON.stringify(name)).join(', '), altered)
+    }
+}
+
 export function createImporting(deps: ImportDeps): Importing {
     const {layout, journal, store, runner, stillToPlace, limits = DEFAULT_LIMITS} = deps
 
-    async function planFrom(operation: ImportOperation, input: PlanInput, reading: SourceReading): Promise<Plan> {
+    /** Says how many of the stored copies have been read. */
+    async function confirm(hashes: readonly ContentHash[], onProgress: OnImportProgress): Promise<ReadonlySet<ContentHash>> {
+        let files = 0
+        return new Set(await store.confirm(hashes, () => onProgress({kind: 'read', what: 'stored audio', files: ++files, ofFiles: hashes.length})))
+    }
+
+    async function planFrom(folder: string, operation: ImportOperation, input: PlanInput, reading: SourceReading,
+                            onProgress: OnImportProgress): Promise<Plan> {
         const {files, folders, unusable} = reading
-        const held = new Set(await store.confirm([...new Set(files.map(({content}) => content.hash))]))
-        // As for `status`, but on an archive itself only what was read just now counts, and not what has the right name.
-        const archived = await heldByArchives({layout, store: {list: async () => held}}, await loadPeers(layout.peers))
-        const plan = planImport(operation, {...input, files, folders, unusable, held, archived, versions: await journal.contentsBySample()})
+        const held = await confirm([...new Set(files.map(({content}) => content.hash))], onProgress)
+        const {archive: isArchive} = await loadMachine(layout.machine)
+        const inOtherArchives = await heldByOtherArchives(layout, await loadPeers(layout.peers))
+        const versions = await journal.contentsBySample()
+        // Last of all, as reading can take hours in which the older copy changes.
+        const changed = await changedSince(folder, reading, onProgress)
+        const plan = planImport(operation, {...input, files, folders, unusable, changed, held, isArchive, inOtherArchives, versions})
         return withSeen(plan, new Map(files.map(({source, seen}) => [source, seen])))
     }
 
     /** One file for each content that has to be stored: what the plan found lacking, what is gone since, and unsound audio of new samples. */
-    async function toStore({ingests, comparison}: Plan, bySource: ReadonlyMap<string, ReadFile>): Promise<readonly ToTake[]> {
+    async function toStore({ingests, comparison}: Plan, bySource: ReadonlyMap<string, ReadFile>, onProgress: OnImportProgress): Promise<readonly ToTake[]> {
         const wanted = new Set(comparison?.notHeld)
         const lacking = new Map<ContentHash, ToTake>()
         const others = new Map<ContentHash, ToTake>()
@@ -94,17 +116,18 @@ export function createImporting(deps: ImportDeps): Importing {
         }
         const added = new Set(ingests.flatMap(({source}) => bySource.get(source)?.content.hash ?? []))
         const doubtful = [...others.values()].filter(({hash}) => added.has(hash) && !lacking.has(hash))
-        const sound = new Set(await store.confirm(doubtful.map(({hash}) => hash)))
+        const sound = await confirm(doubtful.map(({hash}) => hash), onProgress)
         return [...lacking.values(), ...doubtful.filter(({hash}) => !sound.has(hash))]
     }
 
-    async function takeIn(operation: ImportOperation, plan: Plan): Promise<TakenIn> {
+    async function takeIn(operation: ImportOperation, plan: Plan, onProgress: OnImportProgress = QUIET): Promise<TakenIn> {
         const {comparison, ingests, deltas} = plan
         if (comparison === null) {
             throw new ManagerError('STALE_PLAN', 'The plan of an import must tell how the older copy stands; plan again')
         }
         requireDecided(comparison)
-        const reading = await readSource(await requireSource(operation.source, layout))
+        const folder = await requireSource(operation.source, layout)
+        const reading = await readSource(folder, onProgress)
         requireSameSource(plan, reading)
         const bySource = new Map(reading.files.map(file => [file.source, file]))
         const contentOf = ({source}: Plan['ingests'][number]): Content => {
@@ -116,7 +139,7 @@ export function createImporting(deps: ImportDeps): Importing {
             return file.content
         }
         const added = ingests.map((ingest): SampleRecord => ({...ingest.record, content: contentOf(ingest)}))
-        const lacking = await toStore(plan, bySource)
+        const lacking = await toStore(plan, bySource, onProgress)
         // What an interrupted import has left there takes space too.
         await sweepStaging(runner, layout.staging)
         if (lacking.length + added.length > 0) {
@@ -126,30 +149,32 @@ export function createImporting(deps: ImportDeps): Importing {
             await requireRoomToTake(lacking, deps, placed, limits)
         }
         for (const batch of toBatches(lacking, limits)) {
-            const stored = new Set(await store.ingestIfRight(batch))
-            const wrong = batch.filter(({hash}) => !stored.has(hash)).map(({source}) => path.basename(source))
-            if (wrong.length > 0) {
-                throw new ManagerError('STALE_PLAN', 'These files of the older copy changed while they were taken in; plan again: '
-                    + wrong.map(name => JSON.stringify(name)).join(', '), wrong)
+            const nameOf = ({source}: ToTake): string => path.relative(folder, source)
+            try {
+                const stored = new Set(await store.ingestIfRight(batch))
+                requireUnaltered(batch.filter(({hash}) => !stored.has(hash)).map(nameOf))
+            } catch (e) {
+                // Copying fails if a file is gone. If none is altered, it is no fault of the older copy.
+                requireUnaltered(await alteredAmong(folder, batch.map(nameOf), reading))
+                throw e
             }
         }
         return {added, reading}
     }
 
-    async function compareAgain(operation: ImportOperation, input: PlanInput, reading: SourceReading): Promise<Comparison | null> {
+    async function plan(operation: ImportOperation, input: PlanInput, onProgress: OnImportProgress = QUIET, earlier?: SourceReading): Promise<Plan> {
+        const folder = await requireSource(operation.source, layout)
+        return planFrom(folder, operation, input, await readSource(folder, onProgress, earlier), onProgress)
+    }
+
+    async function compareAgain(operation: ImportOperation, lookAtLibrary: () => Promise<PlanInput>, reading: SourceReading,
+                                onProgress?: OnImportProgress): Promise<Closing> {
         try {
-            const now = await readSource(await requireSource(operation.source, layout), reading)
-            return (await planFrom(operation, input, now)).comparison
+            return {comparison: (await plan(operation, await lookAtLibrary(), onProgress, reading)).comparison, notCompared: null}
         } catch (e) {
-            if (e instanceof ManagerError && GONE.includes(e.code)) {
-                return null
-            }
-            throw e
+            return {comparison: null, notCompared: e instanceof Error ? e.message : String(e)}
         }
     }
 
-    return {
-        takeIn, compareAgain,
-        plan: async (operation, input) => planFrom(operation, input, await readSource(await requireSource(operation.source, layout))),
-    }
+    return {takeIn, compareAgain, plan: (operation, input, onProgress) => plan(operation, input, onProgress)}
 }

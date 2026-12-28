@@ -23,13 +23,16 @@ export interface Shown {
     readonly waiting: readonly LibraryPath[]
 }
 
-/** What archives have confirmed, this machine included if it is one; null if no archive is known. */
-export async function heldByArchives({layout, store}: {readonly layout: Layout; readonly store: Pick<BlobStore, 'list'>}, peers: readonly Peer[]): Promise<ReadonlySet<ContentHash> | null> {
+/** What archives other than this machine have confirmed; null if none is known. */
+export async function heldByOtherArchives(layout: Layout, peers: readonly Peer[]): Promise<ReadonlySet<ContentHash> | null> {
     const lists = await Promise.all(peers.filter(({machine}) => machine.archive).map(({machine}) => loadArchived(layout, machine.id)))
-    if ((await loadMachine(layout.machine)).archive) {
-        lists.push(await store.list())
-    }
     return lists.length === 0 ? null : new Set(lists.flatMap(list => [...list]))
+}
+
+/** What archives have confirmed, this machine included if it is one; null if no archive is known. */
+async function heldByArchives({layout, store}: SharingDeps, peers: readonly Peer[]): Promise<ReadonlySet<ContentHash> | null> {
+    const others = await heldByOtherArchives(layout, peers)
+    return (await loadMachine(layout.machine)).archive ? new Set([...others ?? [], ...await store.list()]) : others
 }
 
 /** The names of the machines of which something was received that our head does not contain. */

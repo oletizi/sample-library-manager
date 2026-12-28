@@ -41,7 +41,7 @@ async function main(): Promise<void> {
     // Before anything else looks at the words: they come from another machine, and none of them is an option of ours.
     process.exitCode = words[0] === 'peer'
         ? await runPeer(words.slice(1), {...io, input: process.stdin})
-        : await runCli(words, {...io, confirm: process.stdin.isTTY && process.stdout.isTTY ? ask : null})
+        : await runCli(words, {...io, isErrTerminal: process.stderr.isTTY, confirm: process.stdin.isTTY && process.stdout.isTTY ? ask : null})
 }
 
 void main()

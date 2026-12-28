@@ -6,7 +6,7 @@ import {edit, hash, inputOf, sample, thrown, uuid} from "./plan-fixtures"
 
 /** Files of the older copy: each is its path and the number of its content. Folders above them are there too. */
 type Files = readonly (readonly [LibraryPath, number])[]
-type Options = Partial<Pick<ImportInput, 'unusable' | 'archived'>> & {
+type Options = Partial<Pick<ImportInput, 'unusable' | 'changed' | 'isArchive' | 'inOtherArchives'>> & {
     readonly scan?: Partial<FolderScan>
     /** Contents that a sample had once, by the number of the sample. */
     readonly past?: Record<number, readonly number[]>
@@ -17,14 +17,14 @@ type Options = Partial<Pick<ImportInput, 'unusable' | 'archived'>> & {
 const choose = (choice: ImportChoice, ...folders: LibraryPath[]): FolderChoice[] => folders.map(folder => ({folder, choice}))
 
 function input(records: readonly SampleRecord[], files: Files, options: Options = {}): ImportInput {
-    const {past = {}, lacking = [], unusable = [], archived = null, scan = {}} = options
+    const {past = {}, lacking = [], unusable = [], changed = [], isArchive = false, inOtherArchives = null, scan = {}} = options
     const folders = files.flatMap(([name]) => name.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/')))
     const versions = new Map(records.map(({id, content}) => [id, new Set([content.hash])]))
     for (const [n, contents] of Object.entries(past)) {
         contents.forEach(content => versions.get(uuid(Number(n)))?.add(hash(content)))
     }
     return {
-        ...inputOf(records, scan), versions, unusable, archived, folders: [...new Set([...folders, 'Empty'])],
+        ...inputOf(records, scan), versions, unusable, changed, isArchive, inOtherArchives, folders: [...new Set([...folders, 'Empty'])],
         files: files.map(([path, content], index) => ({
             path, source: `/old/${index}`, content: {hash: hash(content), size: content}, seen: {size: content, mtimeMs: 1},
         })),
@@ -48,12 +48,12 @@ const effect = ({deltas, ingests}: DraftPlan): string[] =>
     [...deltas.map(({before, after}) => `${before?.path} -> ${after.path}`), ...ingests.map(({record}) => `+ ${record.path}`)]
 const groupsOf = (found: DraftPlan): string[] => compared(found).elsewhere
     .map(({folder, choice, files}) => `${folder || '.'} ${choice ?? 'open'}: ${files.map(file => file.path).join(', ')}`)
-const nothing = {older: [], added: [], besides: [], elsewhere: [], unusable: []}
+const nothing = {older: [], added: [], besides: [], elsewhere: [], unusable: [], changed: [], isArchive: false, notInOtherArchives: null}
 
 describe('what a file is', () => {
     it('that content live at that path: same', () => {
         const found = plan([sample(1, 'Drums/kick.wav')], [['drums/KICK.wav', 1]])
-        expect(compared(found)).toEqual({...nothing, same: 1, notHeld: [], allHeld: true, notArchived: null})
+        expect(compared(found)).toEqual({...nothing, files: 1, same: 1, notHeld: [], allHeld: true, notArchived: null})
         expect(effect(found)).toEqual([])
     })
 
@@ -300,8 +300,19 @@ describe('how the older copy stands', () => {
 
     it('counts files whose content no archive has confirmed, and none if no archive is known', () => {
         const files: Files = [['k.wav', 1], ['l.wav', 1], ['m.wav', 2]]
-        expect(compared(plan(LIBRARY, files, [], {archived: new Set([hash(2)])})).notArchived).toBe(2)
-        expect(compared(plan(LIBRARY, files)).notArchived).toBeNull()
+        const inOtherArchives = new Set([hash(2)])
+        expect(compared(plan(LIBRARY, files, [], {inOtherArchives}))).toMatchObject({notArchived: 2, notInOtherArchives: 2})
+        expect(compared(plan(LIBRARY, files))).toMatchObject({notArchived: null, notInOtherArchives: null})
+        // This machine counts by what was read in its store, and apart from the others.
+        const lacking = files.map(([, content]) => content).filter(content => content !== 2)
+        expect(compared(plan(LIBRARY, files, [], {isArchive: true}))).toMatchObject({isArchive: true, notArchived: 0, notInOtherArchives: null})
+        expect(compared(plan(LIBRARY, files, [], {isArchive: true, lacking}))).toMatchObject({notArchived: 2, notInOtherArchives: null})
+        expect(compared(plan(LIBRARY, files, [], {isArchive: true, inOtherArchives}))).toMatchObject({notArchived: 0, notInOtherArchives: 2})
+    })
+
+    it('allHeld is false if anything changed meanwhile, and if there is no file at all', () => {
+        expect(compared(plan(LIBRARY, [['k.wav', 1]], [], {changed: ['l.wav']}))).toMatchObject({allHeld: false, changed: ['l.wav']})
+        expect(compared(plan(LIBRARY, []))).toMatchObject({allHeld: false, files: 0})
     })
 
     it('allHeld is false with an unusable file, or an open choice for content that is not held', () => {

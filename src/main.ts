@@ -35,7 +35,7 @@ export type {
 } from "@/manager/sample-library"
 export type {
   Change, ChangeId, ChangeKind, ChangeMeta, Comparison, Conflict, Content, ContentHash, DroppedCopy, ElsewhereFile, ElsewhereGroup,
-  FolderChoice, ImportChoice, Ingest, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen, Skip,
+  FolderChoice, ImportChoice, ImportProgress, Ingest, LibraryPath, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen, Skip,
   SkipReason, SourceFile
 } from "@/manager/types"
 export type {Unreadable} from "@/manager/unreadable"

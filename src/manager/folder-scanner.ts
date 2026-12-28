@@ -27,6 +27,8 @@ export interface FolderListing {
     readonly unsupported: readonly string[]
     /** Files and folders that could not be looked at. What is in such a folder is in none of the other lists. */
     readonly unreadable: readonly Unreadable[]
+    /** Names on disk of files and folders that were listed, but were not there any more when they were looked at. */
+    readonly gone: readonly string[]
 }
 
 export interface EditedFile {
@@ -91,14 +93,16 @@ async function entriesOf(folder: string, name: string): Promise<Dirent[] | Unrea
     }
 }
 
-async function listOne(folder: string, name: string): Promise<FolderListing> {
+async function listOne(folder: string, name: string, onListed: (name: string) => void): Promise<FolderListing> {
     const entries = await entriesOf(folder, name)
     if (entries === null || 'kind' in entries) {
+        const isUnsupported = entries === null && name.includes('\uFFFD')
         return {
-            files: [], folders: [], unsupported: entries === null && name.includes('\uFFFD') ? [name] : [],
-            unreadable: entries === null ? [] : [entries],
+            files: [], folders: [], unsupported: isUnsupported ? [name] : [],
+            unreadable: entries === null ? [] : [entries], gone: entries === null && !isUnsupported ? [name] : [],
         }
     }
+    onListed(name)
     const names: string[] = []
     const folders: string[] = []
     const unsupported: string[] = []
@@ -117,6 +121,7 @@ async function listOne(folder: string, name: string): Promise<FolderListing> {
         }
     }
     const files: DiskFile[] = []
+    const gone: string[] = []
     const found = await mapLimited(names, FILES_AT_ONCE, child => look(folder, child))
     found.forEach((file, index) => {
         if (file && 'kind' in file) {
@@ -125,24 +130,31 @@ async function listOne(folder: string, name: string): Promise<FolderListing> {
             files.push(file)
         } else if (names[index].includes('\uFFFD')) {
             unsupported.push(names[index])
+        } else {
+            gone.push(names[index])
         }
     })
-    return {files, folders, unsupported, unreadable}
+    return {files, folders, unsupported, unreadable, gone}
 }
 
-/** Everything in the sample folder, in one walk. Links are never followed. `.DS_Store` files are left out. */
-export async function listFolder(folder: string): Promise<FolderListing> {
+/**
+ * Everything in the sample folder, in one walk. Links are never followed. `.DS_Store` files are left out. `onListed` is called
+ * with the name of each folder once that is listed, before anything in it is looked at.
+ */
+export async function listFolder(folder: string, onListed: (name: string) => void = () => undefined): Promise<FolderListing> {
     const files: DiskFile[] = []
     const folders: string[] = []
     const unsupported: string[] = []
     const unreadable: Unreadable[] = []
+    const gone: string[] = []
     for (let level = ['']; level.length > 0;) {
         const next: string[] = []
-        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, name => listOne(folder, name))) {
+        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, name => listOne(folder, name, onListed))) {
             found.files.forEach(file => files.push(file))
             found.folders.forEach(name => next.push(name))
             found.unsupported.forEach(name => unsupported.push(name))
             found.unreadable.forEach(each => unreadable.push(each))
+            found.gone.forEach(name => gone.push(name))
         }
         next.forEach(name => folders.push(name))
         level = next
@@ -157,7 +169,7 @@ export async function listFolder(folder: string): Promise<FolderListing> {
             unsupported.push(file.name)
         }
     }
-    return {files: single, folders, unsupported, unreadable}
+    return {files: single, folders, unsupported, unreadable, gone}
 }
 
 function groupByKey<T>(items: Iterable<T>, pathOf: (item: T) => LibraryPath): Map<string, T[]> {

@@ -2,15 +2,34 @@
 import path from "node:path"
 import {Arguments, UsageError} from "@/cli/args"
 import {Context, done, Outcome} from "@/cli/context"
-import {comparisonLines, importedLines, Later, laterLines, standingLines} from "@/cli/import-lines"
+import {comparisonLines, importedLines, Later, laterLines, progressLine, standingLines} from "@/cli/import-lines"
 import {count, planLines} from "@/cli/output"
 import {ManagerError} from "@/manager/errors"
 import {requireDecided} from "@/manager/importing"
 import {LibraryStatus} from "@/manager/library-status"
 import {SampleLibrary} from "@/manager/sample-library"
-import {FolderChoice, ImportChoice, LibraryPath, Operation, Plan, SampleRecord} from "@/manager/types"
+import {FolderChoice, ImportChoice, LibraryPath, OnImportProgress, Operation, Plan, SampleRecord} from "@/manager/types"
 
 const SLOW = 'Reading the whole older copy, and the stored audio of what it has; this can take a long time for a large one.'
+
+/** How often to tell how far the reading is, on a terminal and elsewhere. */
+const [EVERY_MS, SELDOM_MS] = [5_000, 60_000]
+
+/** Tells on stderr, now and then, how many files have been read. Nothing with --json, as for a sync. */
+function showProgress({io, json, deps}: Context): OnImportProgress {
+    const pause = io.isErrTerminal ? EVERY_MS : SELDOM_MS
+    let last = deps.now().getTime()
+    return step => {
+        if (json || step.kind !== 'read') {
+            return
+        }
+        const now = deps.now().getTime()
+        if (now - last >= pause) {
+            last = now
+            io.err(progressLine(step))
+        }
+    }
+}
 
 const CHOICES: readonly ImportChoice[] = ['moved', 'copies', 'leave']
 
@@ -26,9 +45,9 @@ function folderNamed(word: string, choice: ImportChoice): LibraryPath {
 const choicesOf = (args: Arguments): readonly FolderChoice[] =>
     CHOICES.flatMap(choice => args[choice].map(word => ({folder: folderNamed(word, choice), choice})))
 
-async function planImport(library: SampleLibrary, operation: Operation): Promise<Plan> {
+async function planImport(library: SampleLibrary, operation: Operation, onProgress: OnImportProgress): Promise<Plan> {
     try {
-        return await library.plan(operation)
+        return await library.plan(operation, onProgress)
     } catch (e) {
         throw e instanceof ManagerError && e.code === 'BAD_CHOICE' ? new UsageError(e.message) : e
     }
@@ -43,6 +62,16 @@ function laterOf({sources, deltas, ingests}: Plan, samples: readonly SampleRecor
     return {placed, broughtBack: placed.length === 0 ? [] : scan.missing}
 }
 
+/** Of those that were to be placed later, the ones whose audio is here now, and that still wait for their files. */
+async function stillLater(library: SampleLibrary, {placed: before}: Later): Promise<Later> {
+    if (before.length === 0) {
+        return {placed: [], broughtBack: []}
+    }
+    const {waiting, sharing, scan} = await library.status()
+    const placed = before.filter(name => waiting.includes(name) && !sharing.missing.includes(name))
+    return {placed, broughtBack: placed.length === 0 ? [] : scan.missing}
+}
+
 export async function importFolder(context: Context, library: SampleLibrary): Promise<Outcome> {
     const {args, io, json, say} = context
     const [word] = args.positionals
@@ -52,7 +81,7 @@ export async function importFolder(context: Context, library: SampleLibrary): Pr
     const folder = path.resolve(io.cwd, word)
     const choices = choicesOf(args)
     io.err(SLOW)
-    const plan = await planImport(library, {kind: 'import', source: folder, choices})
+    const plan = await planImport(library, {kind: 'import', source: folder, choices}, showProgress(context))
     const {comparison} = plan
     if (comparison === null) {
         throw new Error('The plan of an import has no comparison')
@@ -76,13 +105,9 @@ export async function importFolder(context: Context, library: SampleLibrary): Pr
             throw new ManagerError('NEEDS_CONFIRMATION', 'Nothing was changed', lines)
         }
     }
-    const result = await library.apply(plan)
+    const result = await library.apply(plan, showProgress(context))
     const {skipped, kept, missing, comparison: after} = result
-    const left = await library.status()
-    // Told only of those whose audio is here now, and that still wait for their files.
-    const isLate = (name: LibraryPath): boolean => left.waiting.includes(name) && !left.sharing.missing.includes(name)
-    const placed = later.placed.filter(isLate)
-    const laterNow = {placed, broughtBack: placed.length === 0 ? [] : left.scan.missing}
+    const laterNow = await stillLater(library, later)
     const isWhole = skipped.length + kept.length + missing.length === 0 && after?.allHeld === true
     const stored = after === null ? comparison.notHeld.length : comparison.notHeld.length - after.notHeld.length
     return done({...result, later: laterNow}, ['', ...importedLines(result, stored, laterNow, folder)], isWhole ? 0 : 4)

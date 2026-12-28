@@ -48,7 +48,7 @@ export interface BlobStore {
     adopt(folder: string): Promise<Adopted>
 
     /** Those of the contents that are stored: read just now, matching their names, and durable. */
-    confirm(hashes: readonly ContentHash[]): Promise<readonly ContentHash[]>
+    confirm(hashes: readonly ContentHash[], onRead?: () => void): Promise<readonly ContentHash[]>
 
     /** False if the content is missing or damaged. */
     verify(hash: ContentHash): Promise<boolean>
@@ -336,8 +336,12 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return {adopted, refused}
     }
 
-    async function confirm(hashes: readonly ContentHash[]): Promise<readonly ContentHash[]> {
-        const sound = await mapLimited(hashes, FILES_AT_ONCE, verify)
+    async function confirm(hashes: readonly ContentHash[], onRead: () => void = () => undefined): Promise<readonly ContentHash[]> {
+        const sound = await mapLimited(hashes, FILES_AT_ONCE, async hash => {
+            const isSound = await verify(hash)
+            onRead()
+            return isSound
+        })
         const confirmed = hashes.filter((_, index) => sound[index])
         await flushNames(confirmed)
         return confirmed

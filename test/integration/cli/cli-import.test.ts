@@ -184,7 +184,8 @@ it('if the older copy is gone at the end, the change is told of, the closing sta
 it('an archive counts only what it has read, and not what has the right name', async () => {
     inOld({'sub.wav': 'sub', 'New/kick.wav': 'kick'})
     await lab.ok('machine', '--archive')
-    expect(await lab.ok('import', old, '--dry-run')).toContain('An archive has confirmed that it has the audio of all of them too.')
+    const notArchived = async () => JSON.parse(await lab.ok('import', old, '--dry-run', '--json')).comparison.notArchived
+    expect(await notArchived()).toBe(0)
     damage(dataOf(), 'kick')
-    expect(await lab.ok('import', old, '--dry-run')).toContain('No archive has confirmed the audio of 1 file of these yet; run: sample-library sync')
+    expect(await notArchived()).toBe(1)
 })

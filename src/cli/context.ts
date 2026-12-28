@@ -5,6 +5,8 @@ import {LibraryDeps} from "@/manager/sample-library"
 export interface CliIo {
     readonly out: (line: string) => void
     readonly err: (line: string) => void
+    /** Whether somebody watches what `err` prints. */
+    readonly isErrTerminal: boolean
     /** Null when there is nobody to ask. */
     readonly confirm: ((question: string) => Promise<boolean>) | null
     readonly env: NodeJS.ProcessEnv
