@@ -198,8 +198,8 @@ async function makeMember(peer: PeerAddress, hello: Hello, asked: Joining, layou
 /** An error of a join that has not come to its end. Which command finishes it is not what other commands say in that place. */
 function ofJoin(error: unknown): unknown {
     return error instanceof ManagerError && error.code === 'RECORDED_NOT_APPLIED'
-        ? new ManagerError('COMMAND_FAILED', `The library is here, but its sample folder could not be filled, because of this: ${error.details[0]}`,
-            error.details.slice(1)) : error
+        ? new ManagerError('COMMAND_FAILED', `The library is here, but its sample folder could not be filled, because of this: `
+            + `${error.details[0]}. Once that is put right, run the same join again`, error.details.slice(1)) : error
 }
 
 /** Brings the audio and fills the folder. Goes on where an earlier run has stopped. */

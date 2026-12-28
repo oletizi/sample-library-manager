@@ -61,7 +61,8 @@ describe('what a join ends with', () => {
         const {code, err} = await cliWith(machines, laptop, stoppingAt('committed'), ...joinWords(laptop, source))
         expect([code, fs.existsSync(laptop.config)]).toEqual([1, false])
         expect(err).toMatch(AGAIN)
-        expect(err).toContain('stop')
+        // In the message itself too, since --json has nothing else.
+        expect(err).toMatch(/stop\. Once that is put right, run the same join again/)
         // Other commands cannot finish it, as they do not know the library yet.
         expect(err).not.toMatch(/undo|resolve/)
         expect((await joinCli(lab, laptop, source)).code).toBe(0)
