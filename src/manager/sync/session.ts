@@ -80,6 +80,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     let [problem, note]: (string | null)[] = [null, null]
     let receivedHead: ChangeId | null = null
     let delivered = false
+    /** Whether it has taken in what an earlier sync has left there, when it was stopped. */
+    let isCleared = false
     let [audioFetched, audioSent] = [0, 0]
     const offered = new Set<ContentHash>()
     /** What it said of these is known, whether it has them or not. */
@@ -166,8 +168,14 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         // Once in a sync is enough: what is damaged here is so the second time too.
         const ours = (await storedOf(store, lacking.filter(({hash}) => !unconfirmed.has(hash)))).held
         if (ours.length === 0) {
+            if (!isCleared) {
+                await link.adopt([])
+                isCleared = true
+            }
             return
         }
+        // Sending begins with that.
+        isCleared = true
         // Until it has confirmed them.
         ours.forEach(({hash}) => unconfirmed.add(hash))
         const {head: theirs} = requireHello()

@@ -1,5 +1,6 @@
 /** Trouble during a sync. The sweeps over all its steps are in the sync-killed and sync-cut tests. */
 import {execFileSync} from "node:child_process"
+import {randomUUID} from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import {setTimeout as sleep} from "node:timers/promises"
@@ -7,6 +8,7 @@ import {withLock} from "@/manager/lock"
 import {SyncReport} from "@/manager/sync/types"
 import {refusal} from "../manager/library-lab"
 import {edit, journalOf, machineOf} from "../manager/twin-lab"
+import {hashOf} from "../manager/sample-folder"
 import {withProgram} from "./audio-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {
@@ -118,6 +120,19 @@ describe('trouble in a sync', () => {
         const report = await lab.sync(laptop)
         expect(outcomeOf(report, studio)).toMatchObject({reached: true, problem: expect.any(String)})
         expect(report).toMatchObject({missing: [], missingOldVersions: []})
+    })
+
+    it('takes in what a killed sync has left on the other machine, also if there is nothing more to send', async () => {
+        const {studio, laptop} = await lab.pair()
+        expectDone(await lab.sync(laptop))
+        const delivered = path.join(studio.data, 'incoming', 'delivered')
+        for (const folder of [laptop.id, `${laptop.id}.adopting-${randomUUID()}`]) {
+            const hash = hashOf('kick')
+            fs.mkdirSync(path.join(delivered, folder, hash.slice(0, 2)), {recursive: true})
+            fs.writeFileSync(path.join(delivered, folder, hash.slice(0, 2), hash), 'kick')
+        }
+        expectDone(await lab.sync(laptop))
+        expect(fs.readdirSync(delivered)).toEqual([])
     })
 
     it('sends audio before the history that names it, to an archive and to any other machine', async () => {
