@@ -159,13 +159,16 @@ export async function cutEach(sweep: Sweep, mode: 'before' | 'after'): Promise<n
         await atStep(step, async () => {
             const {laptop, studio} = await sweep.prepare()
             const report = await lab.sync(laptop, {}, {ssh: [process.execPath, cutter, count, `${step}`, mode, ...ssh]})
-            const [{problem, delivered}] = report.machines
+            const [{problem, delivered, audioUnconfirmed}] = report.machines
             // If the machine was not told all, it is told of. After everything had arrived, a cut need not be noticed.
             expect(problem !== null || delivered).toBe(true)
             if (mode === 'before' && fs.readFileSync(count).length >= step) {
                 expect(problem).not.toBeNull()
             }
-            await expectAudioFirst(laptop, studio)
+            // With rsync 3, a transfer that is cut can look like one that failed. Then history goes on, and it is told what lacks.
+            if (audioUnconfirmed === 0) {
+                await expectAudioFirst(laptop, studio)
+            }
             await expectFinished(sweep, laptop, studio)
         })
         if (fs.readFileSync(count).length < step) {

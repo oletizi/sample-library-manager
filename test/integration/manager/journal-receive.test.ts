@@ -93,9 +93,9 @@ it('refuses a journal whose head does not contain the one received before', asyn
     const before = await b.git(['rev-parse', 'main~1'])
     const theirs = await a.receive(b)
     await b.git(['update-ref', 'refs/heads/main', before])
-    await expectRefused([b.dir, theirs])
+    await expectRefused([b.dir, theirs, 'older'])
     await b.change(sample(T, 'other.wav'))
-    await expectRefused([b.dir, theirs])
+    await expectRefused([b.dir, theirs, 'older'])
     expect(await a.git(['rev-parse', `refs/machines/${b.machine.id}`])).toBe(theirs)
 })
 
