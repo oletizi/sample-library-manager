@@ -1,10 +1,11 @@
 /** What must be true of the machines of a random session after every step, whatever happened in it. All of it is read from outside. */
 import {CommandRunner} from "@/manager/process"
 import {SyncReport} from "@/manager/sync/types"
-import {ChangeId, ContentHash} from "@/manager/types"
+import {ChangeId, ContentHash, LibraryPath} from "@/manager/types"
 import {hashOf} from "../manager/sample-folder"
-import {Fleet, Station} from "./fleet"
-import {claimed, contains, headOf, MAIN, refs, samples, Stored, stored, versions} from "./fleet-reading"
+import {Fleet, OwnFile, Station} from "./fleet"
+import {audioOf, judgeFolder, mayHaveTrouble, noteShared, unsentOf} from "./fleet-excuses"
+import {claimed, contains, headOf, MAIN, noted, refs, samples, Stored, stored, versions} from "./fleet-reading"
 
 type Store = ReadonlyMap<ContentHash, Stored>
 export type Stores = ReadonlyMap<Station, Store>
@@ -19,9 +20,11 @@ export function storeIn(stores: Stores, station: Station): Store {
     return store
 }
 
-/** Whether the program takes a content for held: it goes by the size, as it says, and does not read it. */
-export const holds = (store: Store, hash: ContentHash, {texts}: Pick<Fleet, 'texts'>): boolean =>
-    store.get(hash)?.size === Buffer.byteLength(textOf(hash, texts))
+/** Whether the program takes a content for held: it goes by the size, as it says, and reads only what it has noted as damaged. */
+function holds(station: Station, store: Store, hash: ContentHash, {texts}: Pick<Fleet, 'texts'>): boolean {
+    const found = store.get(hash)
+    return found?.size === Buffer.byteLength(textOf(hash, texts)) && (found.isSound || !noted(station.lab).has(hash))
+}
 
 function textOf(hash: ContentHash, texts: Fleet['texts']): string {
     const text = texts.get(hash)
@@ -48,6 +51,8 @@ function checkStore({name, known: {sound, damaged}}: Station, store: Store): voi
     })
     expect({name, bad: [...store.keys()].filter(hash => !isSound.has(hash) && !damaged.has(hash))}).toEqual({name, bad: []})
     expect({name, lost: [...sound].filter(hash => !isSound.has(hash) && !damaged.has(hash))}).toEqual({name, lost: []})
+    // A damaged one is only replaced by a sound one.
+    expect({name, removed: [...damaged].filter(hash => !store.has(hash))}).toEqual({name, removed: []})
     isSound.forEach(hash => sound.add(hash))
 }
 
@@ -103,6 +108,23 @@ function checkHistory({name, lab, known}: Station): void {
     known.head = head
 }
 
+/** What the history of any machine names is on some machine, or on its way, unless it was lost with a machine that alone had it. */
+function checkNothingLost({stations, lostWith}: Fleet, stores: Stores): void {
+    const there = new Set(stations.flatMap(station => [...audioOf(station, storeIn(stores, station))]))
+    for (const {name, lab} of stations) {
+        const lost = [...versions(lab)].filter(hash => !there.has(hash) && !lostWith.has(hash))
+        expect({name, lostWithoutReason: lost}).toEqual({name, lostWithoutReason: []})
+    }
+}
+
+/** What an owner has removed by hand is no longer excused once it is there again. */
+function forgetRemoved({lab, known: {removed}}: Station): void {
+    if (removed.size > 0) {
+        const files = lab.snapshot()
+        samples(lab).filter(({id, path: at}) => removed.has(id) && at in files).forEach(({id}) => removed.delete(id))
+    }
+}
+
 /** After every step. Gives the stores as they are now. */
 export function checkAlways(fleet: Fleet): Stores {
     const stores = storesOf(fleet)
@@ -111,7 +133,10 @@ export function checkAlways(fleet: Fleet): Stores {
         checkHistory(station)
         checkOwn(station, storeIn(stores, station))
         checkClaims(station, fleet, stores)
+        forgetRemoved(station)
     }
+    checkNothingLost(fleet, stores)
+    noteShared(fleet)
     return stores
 }
 
@@ -179,8 +204,25 @@ export type Heads = ReadonlyMap<Station, ChangeId>
 
 export const headsOf = ({stations}: Fleet): Heads => new Map(stations.map(station => [station, headOf(station.lab)]))
 
+/** How things are before a sync. */
+export interface Earlier {
+    readonly stores: Stores
+    readonly heads: Heads
+    /** What the owner of the machine that syncs has not recorded. */
+    readonly own: ReadonlyMap<LibraryPath, OwnFile>
+    /** The machines with which there may be trouble. */
+    readonly doubtful: ReadonlySet<Station>
+}
+
+/** `isDisturbed`: the test does something to the sync, or what it has stopped may still run. */
+export const earlierOf = (from: Station, fleet: Fleet, isDisturbed: boolean): Earlier => ({
+    stores: storesOf(fleet), heads: headsOf(fleet), own: new Map(from.known.own),
+    doubtful: new Set(fleet.stations.filter(to => to !== from && (isDisturbed || mayHaveTrouble(from, to)))),
+})
+
 /** Everything that a sync says is compared with what the machines have at this moment. */
-export function checkReport(from: Station, report: SyncReport, fleet: Fleet, before: Stores, stores: Stores, heads: Heads): void {
+export function checkReport(from: Station, report: SyncReport, fleet: Fleet, earlier: Earlier, stores: Stores): void {
+    const {stores: before, heads, own, doubtful} = earlier
     const {stations} = fleet
     const ours = storeIn(stores, from)
     const reached: Station[] = []
@@ -191,6 +233,9 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, bef
             throw new Error(`The sync tells of ${address}, which is no machine here`)
         }
         const theirs = storeIn(stores, to)
+        if (!doubtful.has(to)) {
+            expect({from: from.name, address, problem}).toEqual({from: from.name, address, problem: null})
+        }
         if (outcome.reached) {
             reached.push(to)
         }
@@ -210,20 +255,19 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, bef
         }
         if (problem === null && to.isArchive) {
             const list = claimed(from.lab, to.lab.id)
-            const wrong = [...versions(from.lab, report.head)].filter(hash => list.has(hash) !== holds(theirs, hash, fleet))
+            const wrong = [...versions(from.lab, report.head)].filter(hash => list.has(hash) !== holds(to, theirs, hash, fleet))
             expect({from: from.name, archive: address, wrong}).toEqual({from: from.name, archive: address, wrong: []})
         }
         if (problem === null) {
-            const without = [...neededBy(to, from, report.head)].filter(hash => ours.get(hash)?.isSound && !holds(theirs, hash, fleet))
+            const without = [...neededBy(to, from, report.head)].filter(hash => ours.get(hash)?.isSound && !holds(to, theirs, hash, fleet))
             expect({from: from.name, to: address, without}).toEqual({from: from.name, to: address, without: []})
         }
     }
     checkMissing(from, report, fleet, stores, reached)
     if (report.kept.length > 0) {
-        // A file also stays if it is the last sound copy, as the one in the store is damaged.
-        const {own, damaged} = from.known
-        const hasReason = own.size > 0 || Object.values(from.lab.snapshot()).some(content => damaged.has(hashOf(content)))
-        expect({name: from.name, kept: report.kept, hasReason}).toEqual({name: from.name, kept: report.kept, hasReason: true})
+        const unsound = new Set([...versions(from.lab)].filter(hash => !ours.get(hash)?.isSound))
+        const {mayKeep} = judgeFolder(from, unsound, own)
+        expect({name: from.name, keptWithoutReason: report.kept.filter(name => !mayKeep(name))}).toEqual({name: from.name, keptWithoutReason: []})
     }
 }
 
@@ -235,13 +279,20 @@ function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: S
     const wrongly = [...told].filter(hash => reached.some(station => storeIn(stores, station).get(hash)?.isSound))
     expect({name: from.name, wrongly}).toEqual({name: from.name, wrongly: []})
     if (report.machines.every(({problem}) => problem === null)) {
-        const lacking = [...neededBy(from, from, report.head)].filter(hash => !holds(ours, hash, fleet)).sort()
-        expect({name: from.name, missing: [...told].sort()}).toEqual({name: from.name, missing: lacking})
+        const {own, removed, damaged} = from.known
+        const lacking = [...neededBy(from, from, report.head)].filter(hash => !holds(from, ours, hash, fleet))
+        // A copy that is damaged with its size kept is found when a sample needs it, or by `check`.
+        const files = from.lab.snapshot()
+        const isEdited = new Set([...own.values()].map(({sample}) => sample))
+        const waiting = samples(from.lab, headOf(from.lab)).filter(({id, path: at, hash}) =>
+            damaged.has(hash) && !removed.has(id) && !isEdited.has(id) && hashOf(files[at] ?? '') !== hash).map(({hash}) => hash)
+        expect({name: from.name, untold: [...lacking, ...waiting].filter(hash => !told.has(hash))}).toEqual({name: from.name, untold: []})
+        expect({name: from.name, wrong: [...told].filter(hash => ours.get(hash)?.isSound)}).toEqual({name: from.name, wrong: []})
     }
 }
 
-/** What `status` says of the owner's files and of the archive, which it does from memory alone. */
-export async function checkStatus(station: Station, fleet: Fleet, stores: Stores): Promise<void> {
+/** What `status` says of the owner's files and of other machines, which it does from memory alone. `isSynced`: all have all of this one. */
+export async function checkStatus(station: Station, fleet: Fleet, stores: Stores, isSynced: boolean): Promise<void> {
     const {name, lab, isArchive, known: {own}} = station
     const {pending, sharing: {notArchived, unsent}, scan: {edited, unknown}} = await (await fleet.open(station)).status()
     const [store, recorded] = [storeIn(stores, station), versions(lab)]
@@ -250,11 +301,25 @@ export async function checkStatus(station: Station, fleet: Fleet, stores: Stores
         const hash = hashOf(lab.read(at))
         return !(recorded.has(hash) && store.get(hash)?.isSound)
     })
-    expect({name, pending, unrecorded: told.sort(), unsent}).toEqual({name, pending: false, unrecorded: [...own.keys()].sort(), unsent})
+    expect({name, pending, unrecorded: told.sort()}).toEqual({name, pending: false, unrecorded: [...own.keys()].sort()})
+    requireUnsent(station, unsent, isSynced)
     const lists = fleet.stations.filter(each => each.isArchive && each !== station && station.knows.has(each)).map(each => claimed(lab, each.lab.id))
     const held = new Set([...lists.flatMap(list => [...list]), ...isArchive ? store.keys() : []])
     const areAllHeld = [...recorded].every(hash => held.has(hash))
     if (notArchived !== null) {
         expect({name, areAllHeld: notArchived.length === 0}).toEqual({name, areAllHeld})
     }
+}
+
+/** What `status` says of changes that no other machine has. After a sync in which all went well there is none. */
+function requireUnsent(station: Station, unsent: number, isSynced: boolean): void {
+    const {least, most} = unsentOf(station)
+    expect({name: station.name, unsent, isRight: unsent >= least && unsent <= (isSynced ? 0 : most)})
+        .toEqual({name: station.name, unsent, isRight: true})
+}
+
+export async function checkUnsent(station: Station, fleet: Fleet, isSynced: boolean): Promise<number> {
+    const {sharing: {unsent}} = await (await fleet.open(station)).status()
+    requireUnsent(station, unsent, isSynced)
+    return unsent
 }

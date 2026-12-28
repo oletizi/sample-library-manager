@@ -138,6 +138,12 @@ export function claimed({data}: Pick<LibraryLab, 'data'>, archive: string): Read
     return new Set(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(line => line !== '') : [])
 }
 
+/** The stored audio that this machine has written down as damaged. */
+export function noted({data}: Pick<LibraryLab, 'data'>): ReadonlySet<ContentHash> {
+    const file = path.join(data, 'damaged-audio')
+    return new Set(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(line => line !== '') : [])
+}
+
 /** Every file below a folder of the library data, by its path in that. */
 export function filesBelow({data}: Pick<LibraryLab, 'data'>, name: string): readonly string[] {
     const dir = path.join(data, name)

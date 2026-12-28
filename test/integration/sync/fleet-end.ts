@@ -1,18 +1,20 @@
 /** What must be true of the machines at the end of a random session, when each has synced until nothing was new. */
 import fs from "node:fs"
 import path from "node:path"
-import {ContentHash, LibraryPath} from "@/manager/types"
+import {ContentHash} from "@/manager/types"
 import {hashes} from "../manager/library-lab"
-import {hashOf} from "../manager/sample-folder"
 import {Fleet, Station} from "./fleet"
+import {judgeFolder} from "./fleet-excuses"
 import {storeIn, Stores} from "./fleet-checks"
 import {hiddenVersions} from "./fleet-history"
-import {changesIn, filesBelow, headOf, isLocked, MAIN, refs, samples, treeOf, versions, versionsOf} from "./fleet-reading"
+import {changesIn, filesBelow, headOf, isLocked, MAIN, refs, samples, treeOf, versions} from "./fleet-reading"
 
-/** Contents that the history names and that no machine has any more: only a machine that was lost, or put back, had them. */
-export function lostAudio({stations}: Fleet, stores: Stores): ReadonlySet<ContentHash> {
+/** Contents that the history names and that no machine has any more. Only a machine that was lost, or put back, may have had them. */
+export function lostAudio({stations, lostWith}: Fleet, stores: Stores): ReadonlySet<ContentHash> {
     const all = new Set(stations.flatMap(({lab}) => [...versions(lab)]))
-    return new Set([...all].filter(hash => !stations.some(station => storeIn(stores, station).get(hash)?.isSound)))
+    const lost = [...all].filter(hash => !stations.some(station => storeIn(stores, station).get(hash)?.isSound))
+    expect({lostWithoutReason: lost.filter(hash => !lostWith.has(hash))}).toEqual({lostWithoutReason: []})
+    return new Set(lost)
 }
 
 /**
@@ -35,56 +37,11 @@ export function checkAgreement(fleet: Fleet, stores: Stores): void {
     }
 }
 
-/** Whether one path is the other, or in it, on a disk that takes no notice of letter case. */
-function touches(one: LibraryPath, other: LibraryPath): boolean {
-    const [a, b] = [one, other].map(name => name.normalize('NFC').toLowerCase())
-    return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
-}
-
-/**
- * The folder shows the library. A sample may only be absent if its audio is lost, if its owner has removed the file, if something that
- * the owner has not recorded is an edit of it or in its way, or if its file is the last sound copy of what it had. The file of such a
- * sample can stay where it was, and be in the way of others.
- */
-export function checkFolder({name, lab, known: {own, removed, damaged}}: Station, lost: ReadonlySet<ContentHash>): void {
-    const found = new Map(Object.entries(hashes(lab.snapshot())))
-    const shown = samples(lab)
-    const edited = new Set([...own.values()].map(({sample}) => sample))
-    const lastCopies = new Set([...found.values()].filter(hash => damaged.has(hash)))
-    if (lastCopies.size > 0) {
-        shown.filter(({id}) => [...versionsOf(lab, id)].some(hash => lastCopies.has(hash))).forEach(({id}) => edited.add(id))
-    }
-    own.forEach(({content}, at) => {
-        expect({name, at, hash: found.get(at)}).toEqual({name, at, hash: hashOf(content)})
-        found.delete(at)
-    })
-    const inTheWay = [...own.keys()]
-    let absent = shown.filter(({id, path: at, hash}) => {
-        const isThere = found.get(at) === hash
-        if (isThere) {
-            found.delete(at)
-        }
-        return !isThere && !lost.has(hash) && !removed.has(id)
-    })
-    /** What the samples that wait have or had, as the file of an earlier version stays. */
-    const excused = new Set(shown.filter(({hash}) => lost.has(hash)).flatMap(({id}) => [...versionsOf(lab, id)]))
-    for (const [at] of [...found].filter(([, hash]) => damaged.has(hash))) {
-        // Also that of a sample which is deleted by now.
-        found.delete(at)
-        inTheWay.push(at)
-    }
-    for (let more = true; more;) {
-        const still = absent.filter(sample => !edited.has(sample.id) && !inTheWay.some(at => touches(at, sample.path)))
-        absent.filter(sample => !still.includes(sample)).forEach(({id}) => versionsOf(lab, id).forEach(hash => excused.add(hash)))
-        more = still.length < absent.length
-        absent = still
-        for (const [at] of [...found].filter(([, hash]) => excused.has(hash))) {
-            found.delete(at)
-            inTheWay.push(at)
-            more = true
-        }
-    }
-    expect({name, absent, unexplained: [...found.keys()]}).toEqual({name, absent: [], unexplained: []})
+/** The folder shows the library, apart from what `judgeFolder` has a reason for. */
+export function checkFolder(station: Station, lost: ReadonlySet<ContentHash>): void {
+    const {name} = station
+    const {absent, unexplained, altered} = judgeFolder(station, lost)
+    expect({name, absent, unexplained, altered}).toEqual({name, absent: [], unexplained: [], altered: []})
 }
 
 /** `check` finds nothing wrong, but tells just what is lost and what this machine does not hold of the past. */
@@ -102,6 +59,18 @@ export async function checkCheck(fleet: Fleet, station: Station, stores: Stores)
         machines: [], missing, oldVersions, damaged: [], journal: [], mismatched: [], unreadable: [],
         edited: [...own].filter(([, {sample}]) => sample !== null).map(([at]) => at).sort(),
     })
+}
+
+/**
+ * What is still damaged when each has synced could come from no other machine: none that this one connects to has it whole. Nor has one
+ * that connects to it and would send it, which is every version for an archive, and otherwise what live samples have.
+ */
+export function checkBeyondSync(station: Station, {stations}: Fleet, stores: Stores): void {
+    const {name, lab, isArchive, knows, known: {damaged}} = station
+    const [named, live] = [versions(lab), new Set(samples(lab).map(({hash}) => hash))]
+    const couldCome = [...damaged].filter(hash => named.has(hash) && stations.some(other => storeIn(stores, other).get(hash)?.isSound
+        && (knows.has(other) || (other.knows.has(station) && (isArchive || live.has(hash))))))
+    expect({name, couldCome}).toEqual({name, couldCome: []})
 }
 
 /** Nothing is left of what only passes through. `isLater`: a day has passed, after which what was stopped halfway is swept too. */
@@ -129,7 +98,7 @@ export function checkNothingLeft({stations, gone}: Fleet, isLater: boolean): voi
 /** Changes whenever a sync has done anything on any machine. */
 export function pictureOf({stations}: Fleet, stores: Stores): string {
     return stations.map(station => [
-        headOf(station.lab), ...[...refs(station.lab)].map(each => each.join(' ')), ...[...storeIn(stores, station).keys()].sort(),
+        headOf(station.lab), ...[...refs(station.lab)].map(each => each.join(' ')), ...[...storeIn(stores, station)].map(([hash, {isSound}]) => `${hash} ${isSound}`).sort(),
         ...Object.entries(hashes(station.lab.snapshot())).map(each => each.join(' ')),
     ].join('\n')).join('\n\n')
 }

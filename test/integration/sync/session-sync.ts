@@ -10,9 +10,9 @@ import {removeEmptyFolders} from "../manager/session-merge"
 import {createFleet, Fleet, Hooks, SHAPES, Station} from "./fleet"
 import {createOwners} from "./fleet-changes"
 import {
-    checkAlways, checkAudioCameFirst, checkReport, checkStatus, deliveries, headsOf, storeIn, Stores, storesOf, watchingOrder,
+    checkAlways, checkAudioCameFirst, checkReport, checkStatus, checkUnsent, deliveries, earlierOf, storeIn, Stores, storesOf, watchingOrder,
 } from "./fleet-checks"
-import {checkAgreement, checkCheck, checkFolder, checkNothingLeft, lostAudio, pictureOf} from "./fleet-end"
+import {checkAgreement, checkBeyondSync, checkCheck, checkFolder, checkNothingLeft, lostAudio, pictureOf} from "./fleet-end"
 import {damageSecretly, damageStored, damagingOnTheWay, mendStored, without} from "./fleet-faults"
 import {samples, versions} from "./fleet-reading"
 import {MachineLab} from "./machine-lab"
@@ -32,6 +32,14 @@ export interface SessionPlan {
     readonly seed: number
     /** Three machines and ten steps, instead of up to five and eighteen. */
     readonly isShort: boolean
+}
+
+/** What there is about a sync. */
+interface Around {
+    /** Done at the same time. */
+    readonly meanwhile?: () => Promise<void>
+    /** Whether the test does something to it, so that there may be trouble. */
+    readonly isDisturbed?: boolean
 }
 
 export async function session(machines: MachineLab, {seed, isShort}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
@@ -56,37 +64,48 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
 
     /** Syncs through the API, and compares all that is said with what is so. Gives how many machines there was trouble with. */
     async function sync(from: Station, to: readonly Station[], deps: Partial<LibraryDeps> = {},
-                        meanwhile: () => Promise<void> = async () => undefined): Promise<number> {
-        const [before, delivered, heads] = [storesOf(fleet), deliveries(from, fleet), headsOf(fleet)]
+                        {meanwhile, isDisturbed = Object.keys(deps).length > 0}: Around = {}): Promise<number> {
+        const [earlier, delivered] = [earlierOf(from, fleet, isDisturbed || isRestless), deliveries(from, fleet)]
         const watching = watchingOrder(from, fleet, deps.runner ?? runner)
         const [report] = await Promise.all([fleet.sync(from, to, {
             ...random.chance(0.3) ? {limits: {transfer: {files: 2, bytes: 2 ** 20, idleS: 120}}} : {}, ...deps, runner: watching.runner,
-        }), meanwhile()])
+        }), meanwhile?.()])
         const stores = checkAlways(fleet)
-        checkReport(from, report, fleet, before, stores, heads)
+        checkReport(from, report, fleet, earlier, stores)
         watching.check(report)
         if (report.machines.every(({audioUnconfirmed}) => audioUnconfirmed === 0)) {
             checkAudioCameFirst(from, fleet, stores, delivered)
         }
-        await checkStatus(from, fleet, stores)
-        if (report.machines.every(({problem}) => problem === null)) {
-            // Nothing is left for a later sync, except what no machine has.
-            const store = storeIn(stores, from)
-            checkFolder(from, new Set([...versions(from.lab)].filter(hash => !store.get(hash)?.isSound)))
+        const isComplete = report.machines.every(({problem}) => problem === null)
+        await checkStatus(from, fleet, stores, isComplete && report.machines.length > 0 && meanwhile === undefined)
+        if (isComplete) {
+            // Nothing is left for a later sync, except what no machine has that was reached, all of which was told.
+            checkFolder(from, new Set(samples(from.lab, report.head).filter(({path}) => report.missing.includes(path)).map(({hash}) => hash)))
         }
         tally.conflicts = Math.max(tally.conflicts ?? 0, (await (await fleet.open(from)).status()).conflicts.length)
         return report.machines.filter(({problem}) => problem !== null).length
     }
 
+    /** The machines on which a sync can leave something. */
+    const involved = (from: Station, to: readonly Station[]): readonly Station[] => [from, ...to.length > 0 ? to : from.knows]
+
     /** With all that it knows, or with one. */
     const some = (from: Station): readonly Station[] => random.chance(0.6) ? [] : [known(from)]
+
+    /** Whether what a killed program has started may still run. */
+    let isRestless = false
+    async function quiet(): Promise<void> {
+        await fleet.quiet()
+        isRestless = false
+    }
 
     /** Waits for what the killed program has started, or goes on beside that as a hasty owner would. */
     async function afterKill(...stopped: readonly Station[]): Promise<string> {
         stopped.forEach(station => station.wasStopped = true)
         const isHasty = random.chance(0.25)
+        isRestless = true
         if (!isHasty) {
-            await fleet.quiet()
+            await quiet()
         }
         return isHasty ? ', going on at once' : ''
     }
@@ -96,9 +115,10 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         const step = 1 + random.below(10)
         await stir(from)
         const {ssh, made} = cutting(machines, `s${seed}-${process.pid}-${tally.steps}`, step, mode)
-        const trouble = await sync(from, some(from), {ssh})
-        stations.forEach(station => station.wasStopped = true)
-        await fleet.quiet()
+        const to = some(from)
+        const trouble = await sync(from, to, {ssh})
+        involved(from, to).forEach(station => station.wasStopped = true)
+        await quiet()
         const isCut = made() >= step
         tell(`cut ${mode}`, isCut ? 1 : 0)
         return `${names([from])} syncs, connection ${step} is cut ${mode} it works${isCut ? '' : ', but there are fewer'}; trouble with ${trouble}`
@@ -147,7 +167,7 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             const to = some(from)
             const how = hooks(160)
             const {isKilled, said, code} = await fleet.run(from, ['sync', '--json', ...to.map(({name}) => name)], how)
-            const haste = isKilled ? await afterKill(from, ...others(from)) : ''
+            const haste = isKilled ? await afterKill(...involved(from, to)) : ''
             if (!isKilled && code !== 0 && code !== 4) {
                 throw new Error(`The sync ended with ${code}: ${said}`)
             }
@@ -165,7 +185,7 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             await stir(from)
             let trouble = 0
             const isKilled = await fleet.killingThere(to, how, async () => {
-                trouble = await sync(from, random.chance(0.5) ? [to] : [])
+                trouble = await sync(from, random.chance(0.5) ? [to] : [], {}, {isDisturbed: true})
             })
             const haste = isKilled ? await afterKill(to) : ''
             tell('killed there', isKilled ? 1 : 0)
@@ -187,11 +207,18 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         async damagedInStore() {
             const station = random.pick(stations)
             const hash = damageStored(station, random)
+            if (hash === null) {
+                return null
+            }
             const from = random.pick(connecting().filter(each => each === station || each.knows.has(station)).concat(connecting()))
             tell('damaged in a store')
-            note(`${JSON.stringify(fleet.texts.get(hash ?? ''))} is damaged in the store of ${names([station])}`)
+            note(`${JSON.stringify(fleet.texts.get(hash))} is damaged in the store of ${names([station])}`)
+            const isChecked = random.chance(0.5)
+            if (isChecked) {
+                await findDamage(station)
+            }
             await sync(from, some(from))
-            return `${names([from])} syncs after that`
+            return `${isChecked ? `${names([station])} runs check, and ` : ''}${names([from])} syncs after that`
         },
         async damagedBeforeUse() {
             // What another machine has added needs just the audio that is damaged here.
@@ -213,34 +240,34 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             if (one === other) {
                 return null
             }
-            const [before, heads] = [storesOf(fleet), headsOf(fleet)]
+            const earlier = new Map([one, other].map(from => [from, earlierOf(from, fleet, true)]))
             const reports = await Promise.all([one, other].map(async from => ({from, report: await fleet.sync(from)})))
             const stores = checkAlways(fleet)
-            reports.forEach(({from, report}) => checkReport(from, report, fleet, before, stores, heads))
+            reports.forEach(({from, report}) => checkReport(from, report, fleet, earlier.get(from) ?? earlierOf(from, fleet, true), stores))
             tell('both at once')
             return `${names([one, other])} sync at the same time`
         },
         async changedMeanwhile() {
             const from = random.pick(connecting())
             const said: string[] = []
-            await sync(from, [], {}, async () => {
+            await sync(from, [], {}, {meanwhile: async () => {
                 for (let left = 3; left > 0; left--) {
                     said.push(await owners.change(from, true))
                 }
-            })
+            }})
             tell('changed during a sync')
             return `${names([from])} syncs, and meanwhile: ${said.join(', ')}`
         },
         async wiped() {
             const station = random.pick(random.chance(0.85) ? others(archive) : stations)
             const through = random.pick(others(station))
-            await fleet.quiet()
+            await quiet()
             const isKilled = await fleet.wipe(station, through, random.chance(0.5) ? hooks(120) : {})
             tell('join killed', isKilled ? 1 : 0)
             return `${names([station])} is lost, and joins again through ${names([through])}${isKilled ? ', killed once' : ''}`
         },
         async putBack() {
-            await fleet.quiet()
+            await quiet()
             if (archive.backup === null) {
                 fleet.backUp(archive)
                 // Soon enough that it still comes to it, and late enough that there is something to lose.
@@ -268,6 +295,10 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         bag.push(...left.splice(random.below(left.length), 1))
     }
 
+    async function tellUnsent(station: Station): Promise<void> {
+        tell('told as unsent', await checkUnsent(station, fleet, false) > 0 ? 1 : 0)
+    }
+
     async function doOne(kind: string): Promise<string | null> {
         if (kind in syncs) {
             return syncs[kind]()
@@ -275,10 +306,13 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         const station = random.pick(stations)
         if (kind in owners.alone) {
             const said = await owners.alone[kind](station)
+            await tellUnsent(station)
             return said && `${names([station])}: ${said}`
         }
         const other = random.pick(others(station))
         const said = await owners.together[kind](station, other)
+        await tellUnsent(station)
+        await tellUnsent(other)
         return said && `${names([station, other])}: ${said}`
     }
 
@@ -294,6 +328,12 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             tell(kind)
             checkAlways(fleet)
         }
+    }
+
+    /** The owner runs `check`, which finds just what is damaged of what the history names. */
+    async function findDamage(station: Station): Promise<void> {
+        const named = versions(station.lab)
+        expect((await (await fleet.open(station)).check()).damaged).toEqual([...station.known.damaged].filter(hash => named.has(hash)).sort())
     }
 
     /** Each syncs until nothing is new. */
@@ -324,15 +364,26 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         tell('lost with a machine', lost.size)
     }
 
-    await fleet.quiet()
-    note('all can be reached; stored audio that is damaged is found and put back')
-    for (const station of stations.filter(({known: {damaged}}) => damaged.size > 0)) {
-        const named = versions(station.lab)
-        expect((await (await fleet.open(station)).check()).damaged).toEqual([...station.known.damaged].filter(hash => named.has(hash)).sort())
-        mendStored(station, fleet)
+    await quiet()
+    note('all can be reached; check finds the stored audio that is damaged, and each syncs until nothing is new')
+    const spoiled = stations.filter(({known: {damaged}}) => damaged.size > 0)
+    const countDamaged = (): number => spoiled.reduce((sum, {known: {damaged}}) => sum + damaged.size, 0)
+    for (const station of spoiled) {
+        await findDamage(station)
     }
-    note('each syncs until nothing is new')
-    await checkEnd(await settle(), false)
+    const before = countDamaged()
+    let settled = await settle()
+    tell('mended by a sync at the end', before - countDamaged())
+    if (countDamaged() > 0) {
+        note(`what no sync can mend is put back from another disk: ${names(spoiled.filter(({known: {damaged}}) => damaged.size > 0))}`)
+        tell('mended by hand', countDamaged())
+        for (const station of spoiled) {
+            checkBeyondSync(station, fleet, settled)
+            mendStored(station, fleet)
+        }
+        settled = await settle()
+    }
+    await checkEnd(settled, false)
     tell('unrecorded at the end', stations.reduce((sum, {known: {own}}) => sum + own.size, 0))
     tell('samples at the end', samples(archive.lab).length)
 

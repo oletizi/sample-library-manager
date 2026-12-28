@@ -14,6 +14,7 @@ import {Contents} from "../manager/library-lab"
 import {Random} from "../manager/random"
 import {hashOf} from "../manager/sample-folder"
 import {compiledCli} from "./compiled-cli"
+import {noteLoss} from "./fleet-excuses"
 import {LabMachine, MachineLab} from "./machine-lab"
 
 /** A file that its owner wrote and has not recorded. */
@@ -35,6 +36,8 @@ interface Known {
     readonly damaged: Set<ContentHash>
     /** What it has written down as held by each archive, by the ID of that. */
     readonly claims: Map<string, ReadonlySet<ContentHash>>
+    /** Those of its changes that were ever seen on another machine. */
+    readonly shared: Set<ChangeId>
     /** Its last change, when it was last looked at. */
     head: ChangeId | null
 }
@@ -68,6 +71,8 @@ export interface Fleet {
     readonly stations: readonly Station[]
     /** The IDs of machines that are no more. */
     readonly gone: Set<string>
+    /** Audio that no other machine had, nor was on its way to one, when a machine was lost or put back. */
+    readonly lostWith: Set<ContentHash>
     /** Every content that was ever made, by its hash. */
     readonly texts: Map<ContentHash, string>
     open(station: Station, deps?: Partial<LibraryDeps>): Promise<SampleLibrary>
@@ -93,10 +98,12 @@ export type Shape = typeof SHAPES[number]
 
 const NAMES = ['studio', 'laptop', 'desktop', 'mobile', 'attic']
 
-const copyOf = ({own, removed, sound, damaged, claims, head}: Known): Known => ({
-    own: new Map(own), removed: new Set(removed), sound: new Set(sound), damaged: new Set(damaged), claims: new Map(claims), head,
+const copyOf = ({own, removed, sound, damaged, claims, shared, head}: Known): Known => ({
+    own: new Map(own), removed: new Set(removed), sound: new Set(sound), damaged: new Set(damaged), claims: new Map(claims),
+    shared: new Set(shared), head,
 })
-const nothingKnown = (): Known => ({own: new Map(), removed: new Set(), sound: new Set(), damaged: new Set(), claims: new Map(), head: null})
+const nothingKnown = (): Known =>
+    ({own: new Map(), removed: new Set(), sound: new Set(), damaged: new Set(), claims: new Map(), shared: new Set(), head: null})
 
 /** The first machine is the archive. */
 function introduce(stations: readonly Station[], shape: Shape, random: Random): void {
@@ -120,6 +127,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
     const {home} = machines.sshLab
     const hooksFile = path.join(__dirname, 'program-hooks.js')
     const gone = new Set<string>()
+    const lostWith = new Set<ContentHash>()
     let [counts, aheadMs] = [0, 0]
     const now = (): Date => new Date(Date.now() + aheadMs)
 
@@ -198,7 +206,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
     const parts = ({lab}: Station): readonly string[] => [lab.folder, lab.data]
 
     return {
-        machines, stations, open, run, quiet, gone, texts: new Map(Object.values(files).map(text => [hashOf(text), text])),
+        machines, stations, open, run, quiet, gone, lostWith, texts: new Map(Object.values(files).map(text => [hashOf(text), text])),
         sync: async (from, to = [], deps = {}) => (await open(from, deps)).sync({machines: to.map(({name}) => name)}),
         async killingThere(station, hooks, work) {
             const steps = writeHooks(thereHooks(station), hooks)
@@ -220,6 +228,8 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
                 throw new Error(`There is no backup of ${station.name}`)
             }
             const {dir, known} = station.backup
+            // The copy has what was sound or damaged then.
+            noteLoss(station, new Set([...known.sound, ...known.damaged]), {stations, lostWith})
             for (const to of parts(station)) {
                 fs.rmSync(to, {recursive: true})
                 fs.cpSync(path.join(dir, path.basename(to)), to, {recursive: true, preserveTimestamps: true})
@@ -227,6 +237,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
             station.known = copyOf(known)
         },
         async wipe(station, through, hooks) {
+            noteLoss(station, new Set(), {stations, lostWith})
             gone.add(station.lab.id)
             fs.rmSync(station.lab.root, {recursive: true})
             const lab = machines.newcomer(station.name)
