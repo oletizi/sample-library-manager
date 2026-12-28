@@ -9,9 +9,10 @@ import {CommandRunner} from "@/manager/process"
 import {sizeText} from "@/manager/sizes"
 import {Adoption, fetchedFrom, takeIn} from "@/manager/sync/adoption"
 import type {PeerLink} from "@/manager/sync/peer-link"
+import type {StillToPlace} from "@/manager/sync/placing"
 import {IDLE_S, moveFiles} from "@/manager/sync/rsync"
 import {SyncProgress} from "@/manager/sync/types"
-import {Content} from "@/manager/types"
+import {Content, ContentHash} from "@/manager/types"
 
 export interface TransferLimits {
     /** What is moved before the receiving machine checks and stores it, and the next batch begins. A larger file goes alone. */
@@ -28,6 +29,8 @@ export interface TransferDeps {
     readonly layout: Layout
     readonly sharesBlocks: boolean
     readonly freeBytes: FreeBytes
+    /** For the sample folder of the machine that receives. Only asked if copies there do not share their blocks. */
+    readonly stillToPlace: StillToPlace
     /** Called after each batch. */
     readonly onProgress?: (step: SyncProgress) => void
     /** DEFAULT_LIMITS unless a test says otherwise. */
@@ -67,13 +70,21 @@ interface Receiver {
     readonly sharesBlocks: boolean
 }
 
-/** Refuses what would fill the disk. While a batch is taken in, there are two copies of it, which can share their blocks. */
-export function requireRoom({name, freeBytes, sharesBlocks}: Receiver, batches: readonly (readonly Content[])[]): void {
+/**
+ * Refuses what would fill the disk. Copies can share their blocks. Where they do not, there are two of each batch while it is
+ * taken in, and the sample folder gets one of all that it still needs. That comes after the last batch, so the larger counts.
+ */
+export async function requireRoom({name, freeBytes, sharesBlocks}: Receiver, batches: readonly (readonly Content[])[],
+                                  stillToPlace: StillToPlace, coming: readonly Content[] = batches.flat()): Promise<void> {
     const sizes = batches.map(bytesOf)
-    const needed = sizes.reduce((sum, size) => sum + size, 0) + (sharesBlocks ? 0 : Math.max(0, ...sizes))
+    const placed = sharesBlocks ? 0 : bytesOf(await stillToPlace(new Set<ContentHash>(coming.map(({hash}) => hash))))
+    const twice = sharesBlocks ? 0 : Math.max(0, ...sizes)
+    const needed = sizes.reduce((sum, size) => sum + size, 0) + Math.max(twice, placed)
     if (freeBytes - needed < KEPT_FREE) {
+        const ofThat = placed > twice ? ` (${sizeText(placed)} of that for the copies that its sample folder still needs, as they cannot `
+            + 'share space on that disk)' : ''
         throw new ManagerError('NO_SPACE', `There is not enough space on the disk of ${name}: the audio to move there needs `
-            + `${sizeText(needed)}, and ${sizeText(freeBytes)} are free, of which ${sizeText(KEPT_FREE)} have to stay free. No audio was `
+            + `${sizeText(needed)}${ofThat}, and ${sizeText(freeBytes)} are free, of which ${sizeText(KEPT_FREE)} have to stay free. No audio was `
             + 'moved')
     }
 }
@@ -197,7 +208,7 @@ export async function sendAudio(link: PeerLink, contents: readonly Content[], de
         const batches = toBatches(rest.filter((_, index) => ours[index]), limits)
         if (batches.length > 0) {
             const {machine: {name}, freeBytes, sharesBlocks} = await link.hello()
-            requireRoom({name, freeBytes, sharesBlocks}, batches)
+            await requireRoom({name, freeBytes, sharesBlocks}, batches, deps.stillToPlace)
             trouble = await moveAll(batches, {
                 direction: 'sending', machine: name, adoptsHere: false,
                 move: batch => moveFiles({link, verb: 'rsync-in', folder: layout.store, contents: batch},
@@ -237,7 +248,8 @@ export async function fetchAudio(link: PeerLink, contents: readonly Content[], d
         const theyLack = new Set((await link.lacking(rest)).map(({hash}) => hash))
         const batches = toBatches(rest.filter(({hash}) => !theyLack.has(hash)), limits)
         if (batches.length > 0) {
-            requireRoom({name: 'this machine', freeBytes: await deps.freeBytes(layout.data), sharesBlocks: deps.sharesBlocks}, batches)
+            await requireRoom({name: 'this machine', freeBytes: await deps.freeBytes(layout.data), sharesBlocks: deps.sharesBlocks},
+                batches, deps.stillToPlace)
             trouble = await moveAll(batches, {
                 direction: 'fetching', machine: name, adoptsHere: true, adopt,
                 async move(batch) {

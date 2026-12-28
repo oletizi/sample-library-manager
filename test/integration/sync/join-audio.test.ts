@@ -1,12 +1,11 @@
 /** Taking audio from an older copy when a machine joins, and the space that a join needs. */
 import fs from "node:fs"
 import path from "node:path"
-import {FreeBytes} from "@/manager/file-cloner"
 import {CommandRunner} from "@/manager/process"
 import {refusal, runner} from "../manager/library-lab"
 import {hashOf} from "../manager/sample-folder"
 import {below} from "./audio-lab"
-import {join, joinCli, leftBeside, memberNames, noSharing, oldCopy, pictureOf} from "./join-lab"
+import {join, joinCli, leaving, leftBeside, memberNames, noSharing, oldCopy, pictureOf} from "./join-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {createSyncLab, expectDone, expectSame, FILES, KICK, outcomeOf, SyncLab} from "./sync-lab"
 
@@ -98,12 +97,6 @@ describe('--audio-from', () => {
 })
 
 describe('the space that a join needs', () => {
-    /** As on a disk where every copy takes its own space, with so much left for the library. */
-    const leaving = (free: number): FreeBytes => {
-        let probed = 2 ** 40
-        return async dir => dir.endsWith('.partial') ? probed -= 64 * 1024 * 1024 : free
-    }
-
     it('audio is not fetched if less than 1 GiB would stay free; the machine is a member, and sync goes on', async () => {
         const laptop = lab.newcomer('laptop')
         const {report} = await join(machines, laptop, studio, {}, {runner: noSharing, freeBytes: leaving(GIB + 11)})

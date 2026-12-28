@@ -146,9 +146,13 @@ If this machine has an older copy of the samples, `--audio-from <folder>` takes 
 the rest is fetched. Names and dates do not matter for that. The older copy is only read, and what else is in it is not taken in. A
 file in it that cannot be read is listed, and links are not followed. It can also be the sample folder of another library.
 
-If `join` is interrupted, run the same command again: it goes on, and audio that has arrived is not fetched again. It says so if you
-name another machine or folder meanwhile, and what to move away to begin anew. If it ends with exit code 4, this machine is a member,
-but something is not here yet; from then on `sync` goes on.
+If `join` is interrupted or ends with exit code 1, run the same command again: it goes on, and audio that has arrived is not fetched
+again. If you name another machine or folder meanwhile, it says so, and gives the command for going on, and what to move away to begin
+anew. If it ends with exit code 4, this machine is a member, but something is not here yet; from then on `sync` goes on.
+
+Audio is only moved if at least 1 GiB stays free on the disk that receives it. Where copies cannot share space, that includes the copies
+in the sample folder. For another machine that audio is sent to, this goes by its history: if its folder has not caught up with that,
+it can need more.
 
 A machine that is set up for a library already does not join another one. To have the new one take its place, which is also the way
 for a machine whose history the others refuse, first give the config file another name. The old library stays as it is.

@@ -14,11 +14,11 @@ import {
 import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
 import {plain} from "@/cli/plain"
-import {askingForSpace, configPath, defaultDeps, isSameFolder} from "@/cli/setup"
+import {askingForSpace, configPath, defaultDeps, endJoin, isSameFolder, setUp, setUpMeanwhile} from "@/cli/setup"
 import {connectMachine, disconnectMachine, joinMachine, syncMachines} from "@/cli/sync-commands"
 import {uncertainWarning} from "@/cli/uncertain-lines"
 import {ManagerError} from "@/manager/errors"
-import {findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
+import {findFolder, layoutFor, LibraryConfig, loadConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
@@ -36,18 +36,22 @@ async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
             `No library is set up (there is no ${file}). Start one with: sample-library init <folder>, or become a `
             + 'member of one that another machine has with: sample-library join <address> --to <new folder>')
     }
-    return openLibrary(config.folder, deps)
+    const library = await openLibrary(config.folder, deps)
+    await endJoin(file, layoutFor(library.folder))
+    return library
 }
 
 /** Opens a library that is there already and, unless the config names it, writes that. Changes nothing else. */
-async function useExisting({io, deps}: Context, folder: string, isConfigured: boolean): Promise<Outcome> {
+async function useExisting({io, deps}: Context, folder: string, before: LibraryConfig | null, isConfigured: boolean): Promise<Outcome> {
     const file = configPath(io)
     const library = await openLibrary(folder, deps)
     // Read before the config is written, so that it never names a library that cannot be read.
     const samples = (await library.list()).length
-    if (!isConfigured) {
-        await saveConfig(file, {version: 1, folder: library.folder})
+    const other = isConfigured ? null : await setUp(file, library.folder, before)
+    if (other !== null) {
+        throw setUpMeanwhile(file, library.folder, other)
     }
+    await endJoin(file, layoutFor(library.folder))
     const told = isConfigured ? `${library.folder} is the library already, as ${file} says. It has`
         : `Found an existing library and connected to it: ${library.folder}, with`
     return done({folder: library.folder, config: file, samples, existing: true}, [`${told} ${count(samples)}.`])
@@ -60,20 +64,23 @@ async function init(context: Context): Promise<Outcome> {
     const current = await loadConfig(file)
     if (current && await statsIfAny(lstat, layoutFor(current.folder).data)) {
         if (await isSameFolder(current.folder, folder)) {
-            return useExisting(context, current.folder, true)
+            return useExisting(context, current.folder, current, true)
         }
         throw new ManagerError('ALREADY_EXISTS', `${current.folder} is the library already, as ${file} says. To make `
             + 'another one, set SAMPLE_LIBRARY_CONFIG to a different config file', [current.folder])
     }
     const layout = await findFolder(folder)
     if (await statsIfAny(lstat, layout.data)) {
-        return useExisting(context, layout.folder, false)
+        return useExisting(context, layout.folder, current, false)
     }
     const options = {machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace}
     io.err(SLOW)
     const library = await askingForSpace(folder, () => initLibrary(folder, options, deps))
     // Last, so that the config never names a library that was not made.
-    await saveConfig(file, {version: 1, folder: library.folder})
+    const other = await setUp(file, library.folder, current)
+    if (other !== null) {
+        throw setUpMeanwhile(file, library.folder, other)
+    }
     const {samples, scan: {unsupported: leftOut}} = await library.status()
     return done({folder: library.folder, config: file, samples, existing: false, leftOut},
         [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...leftOutLines(leftOut)])

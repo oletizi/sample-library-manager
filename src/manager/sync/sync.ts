@@ -8,6 +8,7 @@ import {alteredBetween, NOTHING_LEFT, PendingChanges, union} from "@/manager/pen
 import {TransferDeps} from "@/manager/sync/audio-transfer"
 import {contentsOf, liveContents, liveOf, storedOf} from "@/manager/sync/contents"
 import {chooseMachines, connectLocked, disconnectLocked, KnownMachinesDeps} from "@/manager/sync/known-machines"
+import {placingHere, StillToPlace} from "@/manager/sync/placing"
 import {loadPeers, savePeers} from "@/manager/sync/peers"
 import {createSession, Session} from "@/manager/sync/session"
 import {MachineOutcome, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
@@ -16,9 +17,9 @@ import {ChangeId, Content, ContentHash, LibraryPath, SampleId, SampleRecord} fro
 export interface SyncDeps extends KnownMachinesDeps {
     readonly layout: Layout
     readonly journal: Journal
-    readonly pending: Pick<PendingChanges, 'finish'>
+    readonly pending: Pick<PendingChanges, 'finish' | 'peekState'>
     readonly merging: Pick<Merging, 'mergeReceivedLocked'>
-    readonly transfer: Omit<TransferDeps, 'onProgress'>
+    readonly transfer: Omit<TransferDeps, 'onProgress' | 'stillToPlace'>
     readonly now: () => Date
     readonly gitMs: number
     /** How many milliseconds to wait for another command to be done with the library. */
@@ -32,6 +33,8 @@ export interface Syncing {
     disconnect(name: string): Promise<void>
     syncLocked(options?: SyncOptions): Promise<SyncReport>
     connectLocked(peer: PeerAddress): Promise<Peer>
+    /** What the sample folder of this machine still needs. */
+    readonly stillToPlace: StillToPlace
 }
 
 type Records = ReadonlyMap<SampleId, SampleRecord>
@@ -50,6 +53,7 @@ interface Merged {
 export function createSyncing(deps: SyncDeps): Syncing {
     const {layout, journal, pending, merging, transfer, linkTo} = deps
     const {store} = transfer
+    const stillToPlace = placingHere(journal, store, pending)
 
     const lackingHere = async (contents: readonly Content[]): Promise<readonly Content[]> => (await storedOf(store, contents)).lacking
 
@@ -115,7 +119,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const chosen = chooseMachines(peers, machines)
         const isWhole = allVersions || (await loadMachine(layout.machine)).archive
         const sessionOf = new Map(chosen.map(peer => [peer, createSession(peer, linkTo(peer),
-            {layout, journal, transfer: {...transfer, onProgress}, now: deps.now, gitMs: deps.gitMs})]))
+            {layout, journal, transfer: {...transfer, onProgress, stillToPlace}, now: deps.now, gitMs: deps.gitMs})]))
         const save = async (): Promise<void> => {
             if (chosen.length > 0) {
                 await savePeers(layout.peers, peers.map(peer => sessionOf.get(peer)?.peer() ?? peer))
@@ -194,7 +198,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
     const alone = <T>(purpose: string, work: () => Promise<T>): Promise<T> => withLock(layout.syncLock, purpose, work)
 
     return {
-        syncLocked,
+        syncLocked, stillToPlace,
         connectLocked: peer => connectLocked(peer, deps),
         sync: options => alone('syncing with other machines', () => syncLocked(options)),
         connect: peer => alone('connecting a machine', () => connectLocked(peer, deps)),

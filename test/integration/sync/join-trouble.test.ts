@@ -7,7 +7,7 @@ import {SyncReport} from "@/manager/sync/types"
 import {refusal, runner, stopped, stoppingAt} from "../manager/library-lab"
 import {edit, journalOf} from "../manager/twin-lab"
 import {timesAsked, withProgram} from "./audio-lab"
-import {cliWith, idOfUnfinished, join, joinCli, joinWords, leftBeside, memberNames} from "./join-lab"
+import {cliWith, HALFWAY, idOfUnfinished, join, joinCli, joinWords, leftBeside, memberNames, noFetch} from "./join-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {NOT_LISTENING} from "./ssh-lab"
 import {createSyncLab, expectDone, expectSame, FILES, KICK, lose, outcomeOf, peersOf, SyncLab, until} from "./sync-lab"
@@ -23,21 +23,6 @@ beforeAll(async () => {
 afterAll(async () => {
     await machines?.cleanUp()
 })
-
-/** Stops before the history comes, when the library has not got its name yet. */
-const noFetch: CommandRunner = {
-    run: async (command, args, options) => {
-        if (command === 'git' && args.includes('fetch')) {
-            throw new Error('stop')
-        }
-        return runner.run(command, args, options)
-    },
-}
-
-/** The two places in which a join can stop: before the library is there, and after. */
-const HALFWAY = [
-    ['before the library is there', {runner: noFetch}, '.partial'], ['while the folder is filled', stoppingAt('projected'), ''],
-] as const
 
 describe('a join that did not come to its end', () => {
     it.each(HALFWAY)('goes on with the same ID, but refuses another machine or library and says what is there: %s', async (_, deps, suffix) => {
@@ -136,18 +121,24 @@ describe('trouble in a join', () => {
         for (const [_, later] of [['at the same moment', false], ['while the other fetches audio', true]] as const) {
             const laptop = lab.newcomer('laptop')
             const [begun, go] = ['begun', 'go'].map(name => path.join(machines.sshLab.home, `${laptop.name}-${name}`))
-            const front = withProgram(machines, studio, `${laptop.name}-front`, `if [ "$2" = rsync-out ]; then touch '${begun}'`,
+            const name = `${laptop.name}-front`
+            const front = withProgram(machines, studio, name, `if [ "$2" = rsync-out ]; then touch '${begun}'`,
                 `    until [ -e '${go}' ]; do [ -d '${machines.sshLab.home}' ] || exit 1; sleep 0.1; done; fi`, 'exec $real "$@"')
             const outcome = async (joining: Promise<unknown>): Promise<string> => joining.then(() => 'joined', async () => (await refusal(joining)).code)
+            // Without a lock the second one would ask for audio too, and both would wait.
+            const twoAtWork = (): Promise<void> =>
+                until(() => timesAsked(machines, name, 'rsync-out') > 1 || fs.existsSync(go), 'one to be refused')
             const first = join(machines, laptop, front)
             void first.catch(() => undefined)
             if (later) {
                 await Promise.race([first, until(() => fs.existsSync(begun), 'the transfer')])
-                expect(await refusal((await laptop.open({ssh: machines.ssh})).sync())).toMatchObject({code: 'LOCKED'})
+                const sync = refusal((await laptop.open({ssh: machines.ssh})).sync())
+                void sync.catch(() => undefined)
+                expect(await Promise.race([sync, twoAtWork()])).toMatchObject({code: 'LOCKED'})
             }
             const second = join(machines, laptop, front)
             void second.catch(() => undefined)
-            await Promise.race([first.catch(() => undefined), second.catch(() => undefined)])
+            await Promise.race([first.catch(() => undefined), second.catch(() => undefined), twoAtWork()])
             fs.writeFileSync(go, '')
             const outcomes = await Promise.all([first, second].map(outcome))
             expect(outcomes.sort()).toEqual([expect.stringMatching(/^(LOCKED|ALREADY_EXISTS)$/), 'joined'])

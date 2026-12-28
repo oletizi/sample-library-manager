@@ -1,7 +1,7 @@
 /** What is said about other machines. */
 import {group, localTime} from "@/cli/output"
 import {sizeText} from "@/manager/sizes"
-import {TakenAudio} from "@/manager/join"
+import {Reading, TakenAudio} from "@/manager/join"
 import {MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
 
 const nameOf = (name: string, address: string): string => address === '' || address === name ? name : `${name} (${address})`
@@ -12,6 +12,9 @@ export function progressLine({machine, direction, files, ofFiles, bytes, ofBytes
     return `${direction === 'sending' ? 'Sending to' : 'Fetching from'} ${machine}: ${files} of ${ofFiles} files, `
         + `${sizeText(bytes)} of ${sizeText(ofBytes)}`
 }
+
+export const readingLine = ({files, bytes}: Reading): string =>
+    `Reading ${some(files, 'file')} (${sizeText(bytes)}) of the older copy that can be of use; this can take a long time for many.`
 
 export function connectedLines({address, machine: {name, archive}}: Peer): string[] {
     return [

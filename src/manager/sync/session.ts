@@ -8,6 +8,7 @@ import {loadArchived, saveArchived} from "@/manager/sync/archived"
 import {fetchAudio, sendAudio, TransferDeps, Trouble} from "@/manager/sync/audio-transfer"
 import {storedOf} from "@/manager/sync/contents"
 import {requireSameLibrary} from "@/manager/sync/known-machines"
+import {placingThere} from "@/manager/sync/placing"
 import type {PeerLink} from "@/manager/sync/peer-link"
 import {historyFailure, isToldBy} from "@/manager/sync/ssh"
 import {Hello, MachineOutcome, Peer} from "@/manager/sync/types"
@@ -167,7 +168,11 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         }
         // Until it has confirmed them.
         ours.forEach(({hash}) => unconfirmed.add(hash))
-        const {confirmed, unconfirmed: left, ...trouble} = await sendAudio(link, ours, transfer)
+        const {head: theirs} = requireHello()
+        // An archive is sent audio before its history is fetched, so that can be unknown yet.
+        const isKnown = [...(await journal.received()).values()].includes(theirs) || theirs === await journal.head()
+        const {confirmed, unconfirmed: left, ...trouble} =
+            await sendAudio(link, ours, {...transfer, stillToPlace: placingThere(journal, isKnown ? theirs : null, lacks)})
         confirmed.forEach(({hash}) => unconfirmed.delete(hash))
         audioSent += confirmed.length
         if (archive && confirmed.length > 0) {

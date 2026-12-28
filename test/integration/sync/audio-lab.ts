@@ -37,7 +37,7 @@ export const texts = (name: string, count: number, size = 0): string[] =>
 
 export async function depsOf(lab: LibraryLab, changed: Partial<TransferDeps> = {}): Promise<TransferDeps> {
     const {layout, machine: {sharesBlocks}, store} = await openParts(lab.folder, runner, () => new Date())
-    return {runner, layout, store, sharesBlocks, freeBytes: freeBytesOf, ...changed}
+    return {runner, layout, store, sharesBlocks, freeBytes: freeBytesOf, stillToPlace: async () => [], ...changed}
 }
 
 /** Everything below a folder, by its path in it; none if the folder is not there. */

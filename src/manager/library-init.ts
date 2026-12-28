@@ -30,7 +30,7 @@ export async function exists({data}: Layout): Promise<boolean> {
     return await statsIfAny(lstat, data) !== null
 }
 
-export function alreadyExists({data, folder}: Layout): ManagerError {
+function alreadyExists({data, folder}: Layout): ManagerError {
     return new ManagerError('ALREADY_EXISTS', `${folder} is a library already: ${data} exists`, [data])
 }
 

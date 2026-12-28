@@ -24,6 +24,12 @@ export interface TakenAudio {
     readonly unreadable: readonly string[]
 }
 
+/** The files in the older copy that can be of use, all of which have to be read. */
+export interface Reading {
+    readonly files: number
+    readonly bytes: number
+}
+
 const FILES_AT_ONCE = 8
 
 /** Refuses an older copy that cannot be read, or that overlaps with the new folder. Returns its real path. Writes nothing. */
@@ -75,8 +81,9 @@ interface Found extends Content {
  * be read is passed over and told of. NO_SPACE, before anything is copied, if the disk would keep less than 1 GiB. Needs the
  * library's lock, as it uses its staging folder.
  */
-export async function takeOldAudio(folder: string, contents: readonly Content[], deps: TransferDeps): Promise<TakenAudio> {
-    const {layout, store, runner, sharesBlocks, freeBytes, limits = DEFAULT_LIMITS} = deps
+export async function takeOldAudio(folder: string, contents: readonly Content[], deps: TransferDeps,
+                                   onReading: (files: Reading) => void = () => undefined): Promise<TakenAudio> {
+    const {layout, store, runner, sharesBlocks, freeBytes, stillToPlace, limits = DEFAULT_LIMITS} = deps
     // What a join that was killed has left there takes space too.
     await sweepStaging(runner, layout.staging)
     const {lacking} = await storedOf(store, contents)
@@ -87,6 +94,9 @@ export async function takeOldAudio(folder: string, contents: readonly Content[],
     // A file of another size cannot be any of them. Whether one of the right size is, only its content tells.
     const sizes = new Set(lacking.map(({size}) => size))
     const candidates = listing.files.filter(file => sizes.has(file.size) && !unreadable.has(file.path))
+    if (candidates.length > 0) {
+        onReading({files: candidates.length, bytes: candidates.reduce((sum, {size}) => sum + size, 0)})
+    }
     const nameOf = new Map<ContentHash, string>()
     await mapLimited(candidates, FILES_AT_ONCE, async ({name, path: shown}) => {
         const hash = await look(path.join(folder, name))
@@ -106,7 +116,8 @@ export async function takeOldAudio(folder: string, contents: readonly Content[],
     const devices = await mapLimited(found, FILES_AT_ONCE, async ({name}) => (await statsIfAny(stat, path.join(folder, name)))?.dev)
     const costly = found.filter((_, index) => !sharesBlocks || devices[index] !== here)
     if (found.length > 0) {
-        requireRoom({name: 'this machine', freeBytes: await freeBytes(layout.data), sharesBlocks}, toBatches(costly, limits))
+        await requireRoom({name: 'this machine', freeBytes: await freeBytes(layout.data), sharesBlocks}, toBatches(costly, limits),
+            stillToPlace, found)
     }
 
     /** Gives those that were stored. Copying many at once fails for one of them, so then each is copied alone. */

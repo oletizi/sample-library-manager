@@ -1,11 +1,12 @@
 /** Machines that join a library, and what is to be true of them and of the others. */
 import fs from "node:fs"
 import path from "node:path"
+import {FreeBytes} from "@/manager/file-cloner"
 import {Joined, joinLibrary, JoinOptions} from "@/manager/join"
 import {CommandRunner} from "@/manager/process"
 import {LibraryDeps} from "@/manager/sample-library"
 import {Ran, run} from "../cli/cli-lab"
-import {depsWith, runner} from "../manager/library-lab"
+import {depsWith, runner, stoppingAt} from "../manager/library-lab"
 import {LabMachine, MachineLab} from "./machine-lab"
 import {refsOf, SyncLab} from "./sync-lab"
 
@@ -84,4 +85,25 @@ export function oldCopy(machine: LabMachine, files: Readonly<Record<string, stri
         machine.writeOutside(path.join('old', name), content)
     }
     return path.join(machine.root, 'outside', 'old')
+}
+
+/** Stops before the history comes, when the library has not got its name yet. */
+export const noFetch: CommandRunner = {
+    run: async (command, args, options) => {
+        if (command === 'git' && args.includes('fetch')) {
+            throw new Error('stop')
+        }
+        return runner.run(command, args, options)
+    },
+}
+
+/** The two places in which a join can stop: before the library is there, and after. */
+export const HALFWAY = [
+    ['before the library is there', {runner: noFetch}, '.partial'], ['while the folder is filled', stoppingAt('projected'), ''],
+] as const
+
+/** Where every copy takes its own space, as `noSharing` has it, with so much left for the library. */
+export function leaving(free: number): FreeBytes {
+    let probed = 2 ** 40
+    return async dir => dir.endsWith('.partial') ? probed -= 64 * 1024 * 1024 : free
 }
