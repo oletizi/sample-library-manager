@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {bytesOf, differences, invent, writeInvented} from "./invented"
+import {syncDifference} from "./sync-pair"
 
 const root = path.resolve(__dirname, '../..')
 
@@ -126,6 +127,12 @@ test.each(['SCALE_RUN_FOLDER', 'SCALE_PARENT_FOLDER'])('refuses to start with %s
     expect(stderr).toContain(name)
     expect(fs.readdirSync(dir)).toEqual([])
 }, 60000)
+
+test('a sync that reached no machine is not as expected where one is known', () => {
+    const report = {head: '', affected: 0, machines: [], missing: [], missingOldVersions: [], kept: [], damagedList: null}
+    expect(syncDifference(report, 0, 0)).toBeNull()
+    expect(syncDifference(report, 0, 1)).not.toBeNull()
+})
 
 describe('the comparison of a folder', () => {
     const expected = invent(1, 100)

@@ -3,8 +3,11 @@
 How long the program takes, and how much memory, with 20,000 and with 260,000 invented samples: with [one library](#one-library), when
 [merging](#merging), and when [syncing](#syncing) two machines.
 
-**In short, at 260,000 samples:** a sync with nothing to do took a little over a minute, `status` about 9 to 14 s, a change to one sample
-about 17 to 23 s, and `init` a quarter of an hour. No process of the program had more than 2.6 GiB.
+**In short, at 260,000 samples:** a sync with nothing to do took a little over a minute, or 75 s with an archive, `status` about 9 to 14 s, a
+change to one sample about 17 to 23 s, and `init` a quarter of an hour. No process of the program had more than 2.6 GiB.
+
+**Three limits were passed** from which the plan wants a figure looked at: 60 s for a sync with nothing to do (63 and 75 s), 10 s for `status` once
+another machine is known (11 and 14 s), and 15 s for moving one sample (17 s).
 
 All tables are of the program as at commit 56366c7, except where a line says that a figure is of an earlier state. One run of each unless said
 otherwise, so they show orders of magnitude on one computer, not a spread.
@@ -20,6 +23,8 @@ otherwise, so they show orders of magnitude on one computer, not a spread.
   start of the runs of 20,000, and mostly between 3 and 8 during those of 260,000.
 - Three parts at 260,000 were repeated, because other programs had pushed the load up, to 45 at the worst: files of other programs, two machines that
   changed one library, and receiving many merges. The tables give the quiet repeat. What the first run gave is said below each.
+- Two parts at 260,000 were not repeated though they began under a higher load, which fell soon: one library at 13, and the library with conflicts
+  at 12. So the `init` of each ran partly under that load.
 - It was kept awake (`caffeinate`), one measurement at a time.
 
 "Peak memory" is the highest resident set size of the measuring process up to the end of that step, in MiB, so it never falls within a table.
@@ -180,7 +185,10 @@ no whole join was measured in this way.
 # Syncing
 
 `npm run scale:sync` (`test/scale/sync-scale.ts`). Two machines on one computer, which reach each other over real SSH on loopback; the other
-machine runs the compiled program. Each part ran by itself. "Program" is the machine that syncs, and includes the script and the `init` before it.
+machine runs the compiled program. Each part ran by itself. 
+"Program" is the measuring process: the script, the `init` before, and the machine that syncs. In the first nine rows it has the library of the other
+machine open too. It has also made the move before the seventh row, and the undo of it before the eighth, which are not timed. So the memory in
+rows seven to nine is an upper bound for such a sync, not what it needs by itself.
 
 | step | 20,000: seconds | 20,000: program / git / other machine MiB | 260,000: seconds | 260,000: program / git / other machine MiB |
 | --- | ---: | ---: | ---: | ---: |
@@ -214,8 +222,9 @@ with each command timed. It took 61.4 to 63.4 s, and with an archive 72.6 to 74.
 With an archive, the other machine is asked what it lacks twice, which takes 11 s more. The same is asked and read again although nothing has changed
 meanwhile. So less time seems possible, but nothing was changed for this measurement.
 
-`status` with an archive known took 13.4 to 13.7 s in four further runs, and 10.6 to 10.9 s without one in three. The difference is reading every
-version of every record, to tell which samples the archive has not confirmed. About 6 s of either is looking at the folder.
+`status` passed its limit of 10 s too, with 10.82 s, and 14.26 s with an archive known. It took 10.6 to 10.9 s in three further runs, and 13.4 to
+13.7 s with an archive in four. The difference is reading every version of every record, to tell which samples the archive has not confirmed.
+About 6 s of either is looking at the folder.
 
 ## Not measured for syncing
 
