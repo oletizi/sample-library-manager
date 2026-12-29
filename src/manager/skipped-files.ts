@@ -35,8 +35,8 @@ export const isSkipped = (entry: Dirent): boolean =>
 /** The Finder makes it anew in every folder that it shows, so nobody is told of it, and it goes with a folder that is emptied. */
 export const isOfFinder = (entry: Dirent): boolean => entry.name === '.DS_Store' && entry.isFile()
 
-/** Gives the paths that are followed though their names are on the list, among any others. Only asked if such a name is met. */
-export type FollowedPaths = () => Iterable<LibraryPath>
+/** Gives the paths that are followed though their names are on the list, among any others. Asked once, and only if such a name is met. */
+export type FollowedPaths = () => Iterable<LibraryPath> | Promise<Iterable<LibraryPath>>
 
 /** For folders outside the library. */
 export const NOTHING_FOLLOWED: FollowedPaths = () => []
@@ -53,25 +53,27 @@ export function followedIn(entries: ReadonlyMap<LibraryPath, unknown>, records: 
     }
 }
 
-/** Tells of a name whether a followed path is there, or below it, or is a file where it needs a folder. */
-export function concernedBy(followed: FollowedPaths): (name: string) => boolean {
-    let known: {readonly files: ReadonlySet<string>; readonly folders: ReadonlySet<string>} | null = null
-    function gather(): {readonly files: ReadonlySet<string>; readonly folders: ReadonlySet<string>} {
+/** Tells of a name whether a followed path is there, or below it, or needs a folder there. */
+export type IsConcerned = (name: string) => boolean
+
+/** Gives the same test each time, for which the paths are gathered when it is first asked for. */
+export function concernedBy(followed: FollowedPaths): () => Promise<IsConcerned> {
+    let known: Promise<IsConcerned> | null = null
+    async function gather(): Promise<IsConcerned> {
         const [files, folders] = [new Set<string>(), new Set<string>()]
-        for (const name of followed()) {
+        for (const name of await followed()) {
             const key = pathKey(name)
             files.add(key)
             for (let end = key.lastIndexOf('/'); end !== -1 && !folders.has(key.slice(0, end)); end = key.lastIndexOf('/', end - 1)) {
                 folders.add(key.slice(0, end))
             }
         }
-        return {files, folders}
+        return name => {
+            const key = pathKey(name)
+            return files.has(key) || folders.has(key) || ancestors(key).some(folder => files.has(folder))
+        }
     }
-    return name => {
-        const {files, folders} = known ??= gather()
-        const key = pathKey(name)
-        return files.has(key) || folders.has(key) || ancestors(key).some(folder => files.has(folder))
-    }
+    return () => known ??= gather()
 }
 
 export const skippedText = (count: number): string =>

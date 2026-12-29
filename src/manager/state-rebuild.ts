@@ -100,10 +100,12 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
     {known = new Map(), pending, from}: Hints = {}): Promise<FolderState> {
     const then = from === undefined ? null : await journal.records(from)
     const before = [...then?.values() ?? []].filter(record => !record.deleted)
-    // Without knowing where the folder was, the last change is all that it can lack.
-    const altered = pending === undefined || then !== null ? [] : (await journal.deltas(pending)).flatMap(delta =>
-        delta.before && !delta.before.deleted ? [delta.before] : [])
-    const {files, unreadable} = await listFolder(folder, followedIn(known, [...records.values(), ...before, ...altered]))
+    let read: Promise<readonly SampleRecord[]> | null = null
+    /** Without knowing where the folder was, the last change is all that it can lack. Read once, and only if it is needed. */
+    const altered = (): Promise<readonly SampleRecord[]> => read ??= pending === undefined || then !== null ? Promise.resolve([])
+        : journal.deltas(pending).then(deltas => deltas.flatMap(delta => delta.before && !delta.before.deleted ? [delta.before] : []))
+    const {files, unreadable} = await listFolder(folder,
+        async () => followedIn(known, [...records.values(), ...before, ...await altered()])())
     const isHidden = hiddenBy(unreadable)
     const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
     const located = new Map<LibraryPath, Found>()
@@ -187,9 +189,10 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
 
     // If a file is not explained yet.
     const earlier: {found: Found; base: FolderEntry}[] = []
-    if (altered.length > 0 && (unreadable.length > 0 || attribution.entries.size < files.length)) {
-        await look(altered.map(record => record.path))
-        for (const {id, path: name, content} of altered) {
+    if (unreadable.length > 0 || attribution.entries.size < files.length) {
+        const samples = await altered()
+        await look(samples.map(record => record.path))
+        for (const {id, path: name, content} of samples) {
             const found = located.get(name)
             if (found) {
                 earlier.push({found, base: {id, hash: content.hash, size: content.size, mtimeMs: found.file.mtimeMs}})

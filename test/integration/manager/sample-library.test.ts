@@ -349,7 +349,7 @@ describe('apply', () => {
         lab.write('Drums/kick.wav', 'changing')
         const result = await carryOut(library, {kind: 'record'})
         expect(result).toEqual({change: head, affected: 0, kept: [], missing: [], comparison: null, notCompared: null,
-            skipped: [{path: 'Drums/kick.wav', reason: 'still-changing'}]})
+            metadataFiles: 0, skipped: [{path: 'Drums/kick.wav', reason: 'still-changing'}]})
         expect((await library.status()).head).toBe(head)
     })
 

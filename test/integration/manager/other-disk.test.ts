@@ -28,11 +28,10 @@ const ownFiles = (dir: string): Record<string, string> => Object.fromEntries(
 
 onMac('restores to exFAT the samples that have the names macOS gives its own files there', async () => {
     const files = {'b/._z': 'attributes', 'b/z': 'z', 'b/._alone': 'alone', '._top': 'top', 'top': 't'}
-    const library = await lab.init(files)
-    const [{id}] = await library.log({limit: 1})
+    await lab.init()
 
     await withDisk('ExFAT', async disk => {
-        expect(await library.restore(id, path.join(disk, 'new'))).toEqual({written: 5})
+        expect(await restoreNamed(lab, files, path.join(disk, 'new'))).toEqual({written: 5})
         expect(filesIn(path.join(disk, 'new'))).toMatchObject(files)
     })
 })
@@ -42,11 +41,10 @@ onMac('restores to exFAT samples named like the files macOS makes there for fold
         'd/f': 'f', '._d': 'beside d', 'a/b/f': 'f', 'a/._b': 'beside a/b', 'e/f': 'e', '._e/g': 'in ._e',
         '._x': 'x attributes', 'x': 'x', '._._x': 'more',
     }
-    const library = await lab.init(files)
-    const [{id}] = await library.log({limit: 1})
+    await lab.init()
 
     await withDisk('ExFAT', async disk => {
-        expect(await library.restore(id, path.join(disk, 'new'))).toEqual({written: 9})
+        expect(await restoreNamed(lab, files, path.join(disk, 'new'))).toEqual({written: 9})
         expect(filesIn(path.join(disk, 'new'))).toMatchObject(files)
     })
 })

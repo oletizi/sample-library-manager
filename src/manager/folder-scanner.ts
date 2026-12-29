@@ -6,7 +6,7 @@ import {errorCode, mapLimited} from "@/manager/files"
 import {FolderEntry, FolderState} from "@/manager/folder-state"
 import {pathKey} from "@/manager/paths"
 import {isRecordablePath} from "@/manager/record"
-import {concernedBy, FollowedPaths, followedIn, isOfFinder, isSkipped} from "@/manager/skipped-files"
+import {concernedBy, FollowedPaths, followedIn, IsConcerned, isOfFinder, isSkipped} from "@/manager/skipped-files"
 import {ContentHash, LibraryPath} from "@/manager/types"
 import {asUnreadable, findUnreadable, hashIfReadable, hiddenBy, Unreadable} from "@/manager/unreadable"
 
@@ -100,16 +100,18 @@ interface ToList {
     readonly name: string
     /** Whether it is a skipped folder, or in one. Then only what a followed path has to do with is told of. */
     readonly isSkipped: boolean
+    /** Whether a followed path has to do with it. Always so for one that is not skipped. */
+    readonly isTold: boolean
 }
 
 interface Listed extends Omit<FolderListing, 'folders'> {
     readonly folders: readonly ToList[]
 }
 
-async function listOne(folder: string, {name, isSkipped: isInSkipped}: ToList, isConcerned: (name: string) => boolean,
+async function listOne(folder: string, {name, isSkipped: isInSkipped, isTold}: ToList, concerned: () => Promise<IsConcerned>,
     onListed: (name: string) => void): Promise<Listed> {
     const entries = await entriesOf(folder, name)
-    if ((entries === null || 'kind' in entries) && isInSkipped && !isConcerned(name)) {
+    if ((entries === null || 'kind' in entries) && !isTold) {
         return {files: [], folders: [], unsupported: [], unreadable: [], gone: [], skipped: entries === null ? [] : [name]}
     }
     if (entries === null || 'kind' in entries) {
@@ -120,6 +122,7 @@ async function listOne(folder: string, {name, isSkipped: isInSkipped}: ToList, i
         }
     }
     onListed(name)
+    const isConcerned = isInSkipped || entries.some(isSkipped) ? await concerned() : null
     const names: string[] = []
     const folders: ToList[] = []
     const unsupported: string[] = []
@@ -131,9 +134,9 @@ async function listOne(folder: string, {name, isSkipped: isInSkipped}: ToList, i
             continue
         }
         const isLeft = isInSkipped || isSkipped(entry)
-        if (isLeft && !isConcerned(child)) {
+        if (isLeft && !isConcerned?.(child)) {
             if (entry.isDirectory()) {
-                folders.push({name: child, isSkipped: true})
+                folders.push({name: child, isSkipped: true, isTold: false})
             } else {
                 skipped.push(child)
             }
@@ -142,7 +145,7 @@ async function listOne(folder: string, {name, isSkipped: isInSkipped}: ToList, i
         } else if (entry.isFile()) {
             names.push(child)
         } else {
-            folders.push({name: child, isSkipped: isLeft})
+            folders.push({name: child, isSkipped: isLeft, isTold: true})
         }
     }
     const files: DiskFile[] = []
@@ -168,16 +171,16 @@ async function listOne(folder: string, {name, isSkipped: isInSkipped}: ToList, i
  */
 export async function listFolder(folder: string, followed: FollowedPaths,
     onListed: (name: string) => void = () => undefined): Promise<FolderListing> {
-    const isConcerned = concernedBy(followed)
+    const concerned = concernedBy(followed)
     const files: DiskFile[] = []
     const folders: string[] = []
     const unsupported: string[] = []
     const unreadable: Unreadable[] = []
     const gone: string[] = []
     const skipped: string[] = []
-    for (let level: readonly ToList[] = [{name: '', isSkipped: false}]; level.length > 0;) {
+    for (let level: readonly ToList[] = [{name: '', isSkipped: false, isTold: true}]; level.length > 0;) {
         const next: ToList[] = []
-        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, each => listOne(folder, each, isConcerned, onListed))) {
+        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, each => listOne(folder, each, concerned, onListed))) {
             found.files.forEach(file => files.push(file))
             found.folders.forEach(each => next.push(each))
             found.unsupported.forEach(name => unsupported.push(name))
@@ -185,7 +188,7 @@ export async function listFolder(folder: string, followed: FollowedPaths,
             found.gone.forEach(name => gone.push(name))
             found.skipped.forEach(name => skipped.push(name))
         }
-        next.filter(each => !each.isSkipped || isConcerned(each.name)).forEach(({name}) => folders.push(name))
+        next.filter(({isTold}) => isTold).forEach(({name}) => folders.push(name))
         level = next
     }
     const count = new Map<LibraryPath, number>()
