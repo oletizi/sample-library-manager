@@ -15,6 +15,7 @@ import {
 } from "./fleet-checks"
 import {checkAgreement, checkBeyondSync, checkCheck, checkFolder, checkNothingLeft, lostAudio, pictureOf} from "./fleet-end"
 import {damageSecretly, damageStored, damagingOnTheWay, mendStored, without} from "./fleet-faults"
+import {clearTheWay, createLittering} from "./fleet-metadata"
 import {samples, versions} from "./fleet-reading"
 import {MachineLab} from "./machine-lab"
 import {CutMode, cutting} from "./sync-sweep"
@@ -24,6 +25,8 @@ const FILES: Contents = {
 }
 /** Far more than it takes: a change goes to an archive and from there to the others, which is two. */
 const MOST_ROUNDS = 8
+/** Makes other numbers than those of any seed of a session. */
+const ASIDE = 1_000_000
 const DAY_MS = 25 * 60 * 60 * 1000
 
 /** How often each thing happened, so that the test can tell whether it tested anything. */
@@ -51,6 +54,8 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     const {stations} = fleet
     const [archive] = stations
     const owners = createOwners(fleet, random)
+    const aside = createRandom(seed + ASIDE)
+    const litter = createLittering(aside)
     const tell = (what: string, by = 1): void => {
         tally[what] = (tally[what] ?? 0) + by
     }
@@ -300,6 +305,16 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         tell('told as unsent', await checkUnsent(station, fleet, false) > 0 ? 1 : 0)
     }
 
+    /** Now and then other programs leave something beside a sample. It is no step, so that the rest of a seed goes on as without it. */
+    function leaveMetadata(): void {
+        const station = aside.pick(stations)
+        const name = aside.chance(0.6) ? litter(station) : null
+        if (name !== null) {
+            tell('files of other programs')
+            note(`another program leaves ${name} on ${names([station])}`)
+        }
+    }
+
     async function doOne(kind: string): Promise<string | null> {
         if (kind in syncs) {
             return syncs[kind]()
@@ -320,6 +335,7 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     for (let done = 0; done < steps && bag.length > 0;) {
         const [kind] = bag.splice(-1)
         tell('steps')
+        leaveMetadata()
         // Told before, so that one that fails is known too.
         note(`${kind} ...`)
         const said = await doOne(kind)
@@ -401,8 +417,10 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     tell('samples at the end', samples(archive.lab).length)
 
     // What was not recorded was all there. Without it, the folders are just what the library is.
-    note('a day later, the owners take away what they did not record, one makes a change, and each syncs until nothing is new')
+    note('a day later, the owners take away what they did not record and what is in the way, one makes a change, and each syncs until nothing is new')
     fleet.wait(DAY_MS)
+    tell('files of other programs at the end', stations.reduce((sum, {known: {metadata}}) => sum + metadata.size, 0))
+    stations.forEach(clearTheWay)
     for (const {lab, known: {own, removed}} of stations) {
         for (const [at, {sample}] of own) {
             lab.remove(at)

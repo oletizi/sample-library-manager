@@ -15,7 +15,8 @@ const plans: readonly SessionPlan[] = Array.from({length: count}, (_, index) =>
  * What the usual seed is chosen for. If a change of the program or of the sessions takes one away, another has to be found. It has to fail
  * without the hash check on arrival, if an unrecorded edit is overwritten, if the history goes before the audio, and if a version gets lost.
  */
-const CHOSEN_FOR = ['killed there', 'cut after', 'damaged on the way', 'out of reach', 'unrecorded at the end', 'conflicts']
+const CHOSEN_FOR = ['killed there', 'cut after', 'damaged on the way', 'out of reach', 'unrecorded at the end', 'conflicts',
+    'files of other programs at the end']
 const all: Tally = {}
 
 let machines: MachineLab

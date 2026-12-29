@@ -10,6 +10,8 @@ import {hashOf} from "../manager/sample-folder"
 import {Fleet, Station} from "./fleet"
 import {samples, ShownSample, stored, versions} from "./fleet-reading"
 
+/** In every older copy. It is never taken in. */
+const METADATA = 'metadata of the older copy'
 const FOLDERS = ['', 'Drums', 'Drums/Kicks', 'Bass']
 const NAMES = ['kick.wav', 'snare.wav', 'hat', 'Kicks', 'straße.wav']
 /** What an operation of an owner may be refused with. Another command can be at work at the same time only where a test does that. */
@@ -109,7 +111,8 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
         const files = Object.fromEntries([
             ...clean(station).filter(() => random.chance(0.4))
                 .map(({path: name}) => [name, random.chance(0.6) ? station.lab.read(name) : random.pick(known)]),
-            [`Old/${random.pick(NAMES)}`, random.pick(known)], ['Old/new', text('of old')], [`${newPath()}.old`, random.pick(known)],
+            [`Old/${random.pick(NAMES)}`, random.pick(known)], ['Old/new', text('of old')], ['Old/new.asd', METADATA],
+            [`${newPath()}.old`, random.pick(known)],
             ...clean(station).slice(0, 1).map(({path: name}) => [name, text('other')]),
         ])
         const folder = oldFolder(station.lab, files, `old-${++made}`)
@@ -126,11 +129,16 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
                 const {deltas, ingests} = await library.plan(importOf(folder, ...choices))
                 expect({name: station.name, time, deltas, ingests}).toEqual({name: station.name, time, deltas: [], ingests: []})
             }
-            const {allHeld, unusable} = comparisonOf(await bringIn(library, folder, ...choices))
+            const {allHeld, unusable, metadataFiles} = comparisonOf(await bringIn(library, folder, ...choices))
             const store = stored(station.lab)
             const lacking = fs.readdirSync(folder, {recursive: true, encoding: 'utf8'}).map(name => path.join(folder, name))
-                .filter(file => fs.statSync(file).isFile() && !store.get(hashOf(fs.readFileSync(file, 'utf8')))?.isSound)
-            expect({name: station.name, allHeld, lacking}).toEqual({name: station.name, allHeld: unusable.length === 0, lacking: []})
+                .filter(file => fs.statSync(file).isFile()).filter(file => {
+                    const content = fs.readFileSync(file, 'utf8')
+                    return content !== METADATA && !store.get(hashOf(content))?.isSound
+                })
+            const isTaken = versions(station.lab).has(hashOf(METADATA)) || store.has(hashOf(METADATA))
+            expect({name: station.name, allHeld, lacking, metadataFiles, isTaken})
+                .toEqual({name: station.name, allHeld: unusable.length === 0, lacking: [], metadataFiles: 1, isTaken: false})
         }
     }
 

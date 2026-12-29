@@ -5,6 +5,7 @@ import {ChangeId, ContentHash, LibraryPath} from "@/manager/types"
 import {hashOf} from "../manager/sample-folder"
 import {Fleet, OwnFile, Station} from "./fleet"
 import {audioOf, judgeFolder, mayHaveTrouble, noteShared, unsentOf} from "./fleet-excuses"
+import {checkMetadata} from "./fleet-metadata"
 import {claimed, contains, headOf, MAIN, noted, refs, samples, Stored, stored, versions} from "./fleet-reading"
 
 type Store = ReadonlyMap<ContentHash, Stored>
@@ -135,6 +136,7 @@ export function checkAlways(fleet: Fleet): Stores {
         checkClaims(station, fleet, stores)
         forgetRemoved(station)
     }
+    checkMetadata(fleet)
     checkNothingLost(fleet, stores)
     noteShared(fleet)
     return stores

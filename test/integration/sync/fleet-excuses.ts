@@ -37,7 +37,7 @@ export function noteLoss(station: Station, left: ReadonlySet<ContentHash>, {stat
 }
 
 /** Whether one path is the other, or in it, on a disk that takes no notice of letter case. */
-function touches(one: LibraryPath, other: LibraryPath): boolean {
+export function touches(one: LibraryPath, other: LibraryPath): boolean {
     const [a, b] = [one, other].map(name => name.normalize('NFC').toLowerCase())
     return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
 }
@@ -54,10 +54,10 @@ export interface Judged {
 
 /**
  * Compares the folder with the library. A sample may only be absent if its audio is `lost`, if its owner has removed the file, if something
- * that the owner has not recorded is an edit of it or in its way, or if its file is the last sound copy of what it had, as the stored
- * one is damaged. The file of such a sample can stay where it was, and be in the way of others.
+ * that the owner has not recorded is an edit of it or in its way, as what other programs left can be, or if its file is the last sound
+ * copy of what it had, as the stored one is damaged. The file of such a sample can stay where it was, and be in the way of others.
  */
-export function judgeFolder({lab, known: {own, removed, damaged}}: Station, lost: ReadonlySet<ContentHash>,
+export function judgeFolder({lab, known: {own, removed, damaged, metadata}}: Station, lost: ReadonlySet<ContentHash>,
                             before: ReadonlyMap<LibraryPath, OwnFile> = own): Judged {
     const found = new Map(Object.entries(hashes(lab.snapshot())))
     const shown = samples(lab)
@@ -67,8 +67,10 @@ export function judgeFolder({lab, known: {own, removed, damaged}}: Station, lost
         shown.filter(({id}) => [...versionsOf(lab, id)].some(hash => lastCopies.has(hash))).forEach(({id}) => edited.add(id))
     }
     const altered = [...own].filter(([at, {content}]) => found.get(at) !== hashOf(content)).map(([at]) => at)
-    own.forEach((_, at) => found.delete(at))
-    const inTheWay = [...own.keys(), ...before.keys()]
+    for (const at of [...own.keys(), ...metadata.keys()]) {
+        found.delete(at)
+    }
+    const inTheWay = [...own.keys(), ...before.keys(), ...metadata.keys()]
     let absent = shown.filter(({id, path: at, hash}) => {
         const isThere = found.get(at) === hash
         if (isThere) {

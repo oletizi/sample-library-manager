@@ -28,6 +28,8 @@ export interface OwnFile {
 interface Known {
     /** By their path. */
     readonly own: Map<LibraryPath, OwnFile>
+    /** What other programs have left, by its path. */
+    readonly metadata: Map<LibraryPath, string>
     /** Samples whose files the owner has removed by hand. They come back with the next change that the folder follows, not before. */
     readonly removed: Set<SampleId>
     /** All audio that was seen sound in its store. None of it may ever be lost there. */
@@ -98,12 +100,14 @@ export type Shape = typeof SHAPES[number]
 
 const NAMES = ['studio', 'laptop', 'desktop', 'mobile', 'attic']
 
-const copyOf = ({own, removed, sound, damaged, claims, shared, head}: Known): Known => ({
-    own: new Map(own), removed: new Set(removed), sound: new Set(sound), damaged: new Set(damaged), claims: new Map(claims),
+const copyOf = ({own, metadata, removed, sound, damaged, claims, shared, head}: Known): Known => ({
+    own: new Map(own), metadata: new Map(metadata), removed: new Set(removed), sound: new Set(sound), damaged: new Set(damaged),
+    claims: new Map(claims),
     shared: new Set(shared), head,
 })
-const nothingKnown = (): Known =>
-    ({own: new Map(), removed: new Set(), sound: new Set(), damaged: new Set(), claims: new Map(), shared: new Set(), head: null})
+const nothingKnown = (): Known => ({
+    own: new Map(), metadata: new Map(), removed: new Set(), sound: new Set(), damaged: new Set(), claims: new Map(), shared: new Set(), head: null,
+})
 
 /** The first machine is the archive. */
 function introduce(stations: readonly Station[], shape: Shape, random: Random): void {
