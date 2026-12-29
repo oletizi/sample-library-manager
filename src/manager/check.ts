@@ -29,6 +29,8 @@ export interface CheckReport {
     readonly needsEveryVersion: boolean
     /** What is wrong with the list of known machines, and what to do about it. */
     readonly machines: readonly string[]
+    /** What to know of the list of damaged audio, if it could not be read or written. It does not count for `ok`: nothing is lost by it. */
+    readonly damagedList: string | null
     /** Contents of live samples that the store lacks. */
     readonly missing: readonly ContentHash[]
     /** Contents that the store lacks and that only older versions or deleted samples need. */
@@ -200,7 +202,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const lacking = found('missing')
     const damaged = found('damaged')
     // For the next sync, which goes by names and sizes otherwise.
-    await noteDamage(layout, store, damaged)
+    const damagedList = await noteDamage(layout, store, damaged, {isCheck: true})
     const bad = new Set([...lacking, ...damaged])
     const isLive = new Set(live.map(record => record.content.hash))
     const missing = lacking.filter(hash => isLive.has(hash))
@@ -209,7 +211,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const wrong = [missing, machines, needsEveryVersion ? oldVersions : [], damaged, unreadable, problems, contradictions, mismatched]
     return {
         ok: wrong.every(found => found.length === 0) && (sharesBlocks || !deps.sharesBlocks),
-        needsEveryVersion, machines, missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
+        needsEveryVersion, machines, damagedList, missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
         edited, absent, unreadable, sharesBlocks,
         ...await waitingWithout(bad),
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),

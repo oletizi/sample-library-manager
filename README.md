@@ -209,6 +209,9 @@ If stored audio on this machine is damaged, `sync` fetches it anew from a connec
 damage or a sample needed that audio and could not be put in the folder. The damaged file stays beside the new one until you delete it. If no
 connected machine has the audio whole, `sync` names the samples, ends with exit code 4, and tries again the next time.
 
+What was found damaged is noted in the file `damaged-audio` of the library data. If that file cannot be read or written, `status`, `sync` and
+`check` say so and go on; the exit code does not change for it. `check` makes a new one.
+
 ### Conflicts
 
 When machines change the same thing without knowing of one another, there is a conflict. Every version is kept, every

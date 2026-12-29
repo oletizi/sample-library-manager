@@ -57,6 +57,8 @@ interface Merged {
 /** What is known to be damaged in the store, during one sync. */
 interface Damage {
     readonly hashes: ReadonlySet<ContentHash>
+    /** What was wrong with the list of it at the start. */
+    readonly trouble: string | null
     /** Reads what may be damaged. */
     look(suspects: Iterable<ContentHash>): Promise<void>
     /** Drops what is sound by now. */
@@ -72,9 +74,10 @@ export function createSyncing(deps: SyncDeps): Syncing {
         withLockInTime(layout.lock, 'merging what other machines have changed', deps.lockMs, work)
 
     async function loadDamage(): Promise<Damage> {
-        const hashes = new Set(await knownDamage(layout, store))
+        const known = await knownDamage(layout, store)
+        const hashes = new Set(known.hashes)
         return {
-            hashes,
+            hashes, trouble: known.trouble,
             look: async suspects => (await damagedOf(store, suspects)).forEach(hash => hashes.add(hash)),
             async refresh() {
                 const still = await damagedOf(store, hashes)
@@ -222,7 +225,8 @@ export function createSyncing(deps: SyncDeps): Syncing {
             await save()
         }
 
-        await noteDamage(layout, store, damage.hashes)
+        // Also if the list was bad at the start: a check can have made a new one since.
+        const noteTrouble = await noteDamage(layout, store, damage.hashes)
 
         // If our copy is damaged, one that came damaged from another machine is no better than none.
         const isMissing = (hash: ContentHash): boolean => lacking.has(hash)
@@ -237,7 +241,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
             ],
             missing: liveOf(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
             missingOldVersions: [...lacking].filter(hash => isMissing(hash) && !isLive.has(hash)).sort(),
-            kept: union(stillKept, placed?.kept ?? []),
+            kept: union(stillKept, placed?.kept ?? []), damagedList: damage.trouble ?? noteTrouble,
         }
     }
 

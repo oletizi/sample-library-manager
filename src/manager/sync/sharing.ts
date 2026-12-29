@@ -1,5 +1,6 @@
 /** What `status` tells of other machines. It goes by what was true at the last sync with each, and asks nobody. */
 import {BlobStore} from "@/manager/blob-store"
+import {damagedOf, loadDamage} from "@/manager/damaged-audio"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
@@ -29,10 +30,15 @@ export async function heldByOtherArchives(layout: Layout, peers: readonly Peer[]
     return lists.length === 0 ? null : new Set(lists.flatMap(list => [...list]))
 }
 
-/** What archives have confirmed, this machine included if it is one; null if no archive is known. */
-async function heldByArchives({layout, store}: SharingDeps, peers: readonly Peer[]): Promise<ReadonlySet<ContentHash> | null> {
+/** What archives have confirmed, this machine included if it is one, but not with what it has found damaged; null if no archive is known. */
+async function heldByArchives({layout, store}: SharingDeps, peers: readonly Peer[], noted: ReadonlySet<ContentHash>):
+    Promise<ReadonlySet<ContentHash> | null> {
     const others = await heldByOtherArchives(layout, peers)
-    return (await loadMachine(layout.machine)).archive ? new Set([...others ?? [], ...await store.list()]) : others
+    if (!(await loadMachine(layout.machine)).archive) {
+        return others
+    }
+    const damaged = await damagedOf(store, noted)
+    return new Set([...others ?? [], ...[...await store.list()].filter(hash => !damaged.has(hash))])
 }
 
 /** The names of the machines of which something was received that our head does not contain. */
@@ -47,8 +53,9 @@ async function unmergedOf(journal: Journal, head: ChangeId, peers: readonly Peer
 }
 
 /** Samples with a version that no archive has, by where they are or were last; null if no archive is known. */
-async function notArchivedOf(deps: SharingDeps, {head, records}: Shown, peers: readonly Peer[]): Promise<readonly LibraryPath[] | null> {
-    const held = await heldByArchives(deps, peers)
+async function notArchivedOf(deps: SharingDeps, {head, records}: Shown, peers: readonly Peer[], noted: ReadonlySet<ContentHash>):
+    Promise<readonly LibraryPath[] | null> {
+    const held = await heldByArchives(deps, peers, noted)
     if (held === null) {
         return null
     }
@@ -67,9 +74,10 @@ async function missingOf(store: BlobStore, {records, waiting}: Shown): Promise<r
 export async function readSharing(deps: SharingDeps, shown: Shown): Promise<Sharing> {
     const {layout, journal, store} = deps
     const peers = await loadPeers(layout.peers)
+    const {hashes: noted, trouble: damagedList} = await loadDamage(layout)
     const [unsent, notArchived, missing, unmerged] = await Promise.all([
-        journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, peers),
+        journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, peers, noted),
         missingOf(store, shown), unmergedOf(journal, shown.head, peers),
     ])
-    return {unsent, notArchived, missing, unmerged, machines: peers}
+    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList}
 }

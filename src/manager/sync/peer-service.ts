@@ -22,7 +22,10 @@ import {Content} from "@/manager/types"
 export interface PeerService {
     /** JOURNAL_REFUSED if git could not hand on the whole history of this journal. */
     hello(asker: string): Promise<Hello>
-    /** By name and size: nothing gets into the store unchecked. Only what was found damaged before is read, and lacks if it still is. */
+    /**
+     * By name and size: nothing gets into the store unchecked. Only what was found damaged before is read, and lacks if it still is. A list
+     * of that which cannot be used is told on this machine, by all that its owner runs: the answer has no place for it.
+     */
     lacking(contents: readonly Content[]): Promise<readonly Content[]>
     /** Checks what the asker has pushed to a ref of its inbox, and keeps it as received. It is not merged. */
     accept(asker: string, ref: string): Promise<void>
@@ -74,7 +77,7 @@ export async function openPeerService(
             }
         },
         async lacking(contents) {
-            const sound = withoutDamaged(store, await knownDamage(layout, store))
+            const sound = withoutDamaged(store, (await knownDamage(layout, store)).hashes)
             const held = await mapLimited(contents, FILES_AT_ONCE, content => sound.holds(content))
             return contents.filter((_, index) => !held[index])
         },

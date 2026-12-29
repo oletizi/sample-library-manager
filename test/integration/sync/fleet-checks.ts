@@ -304,7 +304,10 @@ export async function checkStatus(station: Station, fleet: Fleet, stores: Stores
     expect({name, pending, unrecorded: told.sort()}).toEqual({name, pending: false, unrecorded: [...own.keys()].sort()})
     requireUnsent(station, unsent, isSynced)
     const lists = fleet.stations.filter(each => each.isArchive && each !== station && station.knows.has(each)).map(each => claimed(lab, each.lab.id))
-    const held = new Set([...lists.flatMap(list => [...list]), ...isArchive ? store.keys() : []])
+    // An archive goes by its own store, without what it has noted as damaged.
+    const known = noted(lab)
+    const whole = isArchive ? [...store].filter(([hash, {isSound}]) => isSound || !known.has(hash)).map(([hash]) => hash) : []
+    const held = new Set([...lists.flatMap(list => [...list]), ...whole])
     const areAllHeld = [...recorded].every(hash => held.has(hash))
     if (notArchived !== null) {
         expect({name, areAllHeld: notArchived.length === 0}).toEqual({name, areAllHeld})

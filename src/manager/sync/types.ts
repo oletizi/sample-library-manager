@@ -55,6 +55,8 @@ export interface SyncReport {
     /** The same for contents that only older versions or deleted samples need. Unless every version was asked for, only damaged ones. */
     readonly missingOldVersions: readonly ContentHash[]
     readonly kept: readonly LibraryPath[]
+    /** What to know of the list of damaged audio here, if it could not be read or written. Everything else is done all the same. */
+    readonly damagedList: string | null
 }
 /** How far the audio is that moves between this machine and another. */
 export interface SyncProgress {
@@ -70,4 +72,6 @@ export interface Sharing {
     readonly missing: readonly LibraryPath[]
     readonly unmerged: readonly string[]     // names of machines whose changes were delivered here, not merged
     readonly machines: readonly Peer[]
+    /** What to know of the list of damaged audio here, if it cannot be read. */
+    readonly damagedList: string | null
 }

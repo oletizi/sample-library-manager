@@ -45,6 +45,9 @@ function shortened(lines: readonly string[], where = ''): string[] {
     return rest > 0 ? [...lines.slice(0, PREVIEWED), `and ${rest} more${where}`] : [...lines]
 }
 
+/** What is only told if there is something to tell. */
+export const noteLines = (note: string | null): string[] => note === null ? [] : [note]
+
 /** A titled list, or nothing at all when it is empty. */
 export function group(title: string, items: readonly string[], isShortened = false): string[] {
     return items.length === 0 ? []
@@ -238,7 +241,7 @@ const DAMAGED = 'Stored audio that is damaged or unreadable; to fetch it from a 
 
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, needsEveryVersion, machines, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
+        ok, needsEveryVersion, machines, damagedList, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
     const isTooLong = new Set(tooLong)
@@ -269,6 +272,7 @@ export function checkLines(report: CheckReport): string[] {
         ...group(BEHIND, late.filter(isBehind), true),
         ...group(WAITING, late.filter(name => !isBehind(name)), true),
         ...group(LAST_COPIES, lastCopies, true),
+        ...noteLines(damagedList),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]
 }

@@ -1,5 +1,5 @@
 /** What is said about other machines. */
-import {group, localTime} from "@/cli/output"
+import {group, localTime, noteLines} from "@/cli/output"
 import {sizeText} from "@/manager/sizes"
 import {Reading, TakenAudio} from "@/manager/join"
 import {MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
@@ -60,7 +60,7 @@ const KEPT = 'Left as they were in the folder: another file or an edit is there,
 const UNREAD = 'Cannot be read in the older copy, so nobody can tell what they hold; what the library needs was fetched if it could be'
 
 /** `isWhole` says whether everything was done, which the exit code tells too. */
-export function joinedLines({folder, samples, report: {machines, missing, kept}, taken}: {
+export function joinedLines({folder, samples, report: {machines, missing, kept, damagedList}, taken}: {
     readonly folder: string; readonly samples: number; readonly report: SyncReport; readonly taken: TakenAudio | null
 }, isWhole: boolean): string[] {
     return [
@@ -71,12 +71,13 @@ export function joinedLines({folder, samples, report: {machines, missing, kept},
         ...group(UNREAD, taken?.unreadable ?? []),
         ...group(NOWHERE, missing),
         ...group(KEPT, kept),
+        ...noteLines(damagedList),
         isWhole ? 'From now on, this exchanges changes with the other machine: sample-library sync'
             : 'Not everything is here yet. To go on, run: sample-library sync',
     ]
 }
 
-export function syncLines({affected, machines, missing, missingOldVersions, kept}: SyncReport): string[] {
+export function syncLines({affected, machines, missing, missingOldVersions, kept, damagedList}: SyncReport): string[] {
     return [
         ...machines.length > 0 ? machines.flatMap(machineLines)
             : ['No other machine is connected. To add one, run: sample-library connect <address>'],
@@ -84,6 +85,7 @@ export function syncLines({affected, machines, missing, missingOldVersions, kept
         ...group(NOWHERE, missing),
         ...group(OLD_NOWHERE, missingOldVersions, true),
         ...group(KEPT, kept),
+        ...noteLines(damagedList),
     ]
 }
 
@@ -97,8 +99,8 @@ function knownLine({address, machine: {name, archive}, lastSync, delivered, appl
 const NO_ARCHIVE = 'None of these machines is an archive, and neither is this one, so nobody is sure to keep the versions that you replace '
     + 'or delete. On the machine that is to keep them all, run: sample-library machine --archive'
 
-/** Nothing if no other machine has to do with the library. */
-export function sharingLines({unsent, notArchived, missing, unmerged, machines}: Sharing): string[] {
+/** Little if no other machine has to do with the library. */
+export function sharingLines({unsent, notArchived, missing, unmerged, machines, damagedList}: Sharing): string[] {
     const isShared = machines.length > 0
     return [
         ...isShared ? ['Other machines:', ...machines.map(knownLine)] : [],
@@ -106,7 +108,8 @@ export function sharingLines({unsent, notArchived, missing, unmerged, machines}:
         ...isShared && unsent > 0 ? [`${some(unsent, 'change')} that no other machine has yet; run: sample-library sync`] : [],
         ...group('These machines have sent changes that are not in the library yet; run: sample-library sync', unmerged),
         ...isShared ? group('The audio of these is not on this machine yet; run: sample-library sync', missing, true) : [],
-        ...isShared ? group('No archive is known to have every version of these; to send them there, run: sample-library sync',
+        ...isShared ? group('No archive is known to have a sound copy of every version of these; to exchange them, run: sample-library sync',
             notArchived ?? [], true) : [],
+        ...noteLines(damagedList),
     ]
 }
