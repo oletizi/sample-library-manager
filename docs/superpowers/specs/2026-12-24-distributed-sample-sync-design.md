@@ -263,7 +263,7 @@ A machine whose history the others refuse, or that was wiped, joins again in the
 - No fallbacks, and no mock data outside tests. Missing tools raise descriptive errors.
 - No git hooks, in this repository or the journal.
 - Git 2.38 or later, checked by `init` and `join`.
-- Recent macOS ships a different rsync from Linux, so only options both support may be used, and Mac-to-Linux copying is tested.
+- Recent macOS ships a different rsync from Linux, so only options both support may be used, and Mac-to-Linux copying is tested. They also differ when a listed file is missing at the sender: both exit with 23, but Apple's rsync then leaves out all files that sort after the missing one. So only files that the sender is known to have are listed.
 - Block sharing on macOS uses the system's own `cp -c`. In a test with Node 22, `copyFile` silently made full copies there. Because a method can fall back without saying so, tests and `check` measure the space used. The cost of doing this for very many files must be measured in phase 1.
 - Existing classes keep working. New code sits beside them.
 

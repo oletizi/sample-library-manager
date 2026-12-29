@@ -6,8 +6,9 @@ command moves, deletes and records them, keeps every version of their audio, and
 ## Before you use it
 
 - **Do not use it on your real library yet. Try it on a copy first.**
-- **Working on several machines is new.** It has been tried only between libraries on one computer so far, over real SSH; see
-  [Several machines](#several-machines).
+- **Working on several machines is new, and has not been tried between real machines yet.** So far it was tested only between
+  libraries on one computer, over real SSH: not between two computers, not between a Mac and Linux, and not over a slow or
+  unsteady network. See [Several machines](#several-machines).
 - **Back up the library data folder along with the samples.** It is beside your sample folder, named after it:
   `Samples` has `Samples.library-data`. It holds the history and a copy of the audio of every version. Without
   it there is no history and nothing to undo.
@@ -17,6 +18,8 @@ command moves, deletes and records them, keeps every version of their audio, and
 - macOS or Linux (on Linux, `flock` from util-linux)
 - Node 22 or later
 - Git 2.38 or later
+- For several machines: ssh and rsync, which macOS has, and on each machine that others connect to, a running SSH server (on a
+  Mac: System Settings, General, Sharing, Remote Login)
 
 ## Install
 
@@ -29,6 +32,9 @@ npm link          # makes the sample-library command available
 ```
 
 Without `npm link`, run `node dist/cli/main.js` in place of `sample-library`.
+
+Do the same on every machine that is to have the library, and **update all of them together**. An older version does not know all the
+[files of other programs](#files-of-other-programs) that are skipped now, and offers them as new samples.
 
 ## Start
 
@@ -79,8 +85,7 @@ room. On other disks every sample takes twice its space, and `init` and `join` a
 
 A `<change>` is the ID that `log` shows, or at least its first 7 digits.
 
-`machine --archive` marks this machine as one that keeps every version of all audio. A sync brings it whatever another
-machine has of that, and its `check` finds problems if a version is missing.
+`machine --archive` marks this machine as [the one that keeps everything](#one-machine-keeps-everything).
 
 Options for every command:
 
@@ -101,6 +106,16 @@ Write `--` before a name that begins with `-`.
 Edit or add files in the library folder with any program, then run `sample-library record`. Unrecorded edits
 are not overwritten. Move, rename and delete with `sample-library mv` and `rm` rather than the Finder: a file you
 remove by hand stays in the library and is put back by the next change.
+
+`record` ignores missing files. So if you removed a sample by hand, delete it with `sample-library rm` too. If you moved or renamed
+one by hand, settle that before the next `sync`:
+
+```sh
+sample-library rm Drums/hat.wav       # where it was
+sample-library record                 # takes it in where it is now
+```
+
+With `record` alone you get both: the file is a further sample at its new place, and the old one comes back.
 
 The library notes in its data folder what it last wrote to the library folder. If that note is lost or damaged, it is
 made again from the files. A file whose audio its sample never had is then matched with the sample by its place only: it
@@ -202,61 +217,150 @@ that time, also with `--dry-run`: other commands that change it, and the part of
 
 ### Several machines
 
-Machines sync over SSH, directly with each other. Each needs `sample-library`, git and rsync, and `ssh <address>` has to work
-without a question, with a key. Ports, users and keys belong in your SSH config. Make the library with `init` on one machine. Every
-other machine joins it:
+Machines sync over SSH, directly with each other. There is no server in between: any machine can sync with any other that it can
+reach, and one connection serves both directions. Nothing has been tried between real machines yet, so begin with a copy.
+
+#### Set up another machine
+
+1. Install `sample-library` there, in the same version as on the others.
+2. Give the machines names in your SSH config, with the port, user and key if they need any. On the new machine, log in once by hand:
+
+   ```sh
+   ssh studio
+   ```
+
+   The first time, ssh shows the key of the other machine and asks whether to go on. Compare it before you say yes; on the other
+   machine, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` shows it. After that, `ssh studio` has to work without any question, so
+   with a key and not a password. `sample-library` never accepts a key for you, and changes nothing in `~/.ssh`.
+3. Join the library, on the new machine:
+
+   ```sh
+   sample-library join studio --to ~/Audio/Samples
+   ```
+
+4. If the other machine is to start a sync too, tell it where this one is: `sample-library connect laptop`, on `studio`.
+
+**If Node or `sample-library` is not found.** A command that logs in over SSH often finds fewer programs than your terminal does. Then
+`join` and `connect` say so. In a terminal on the other machine, `command -v node` shows where Node is. Give that, and the full path of
+`dist/cli/main.js` in your copy of this repository there:
 
 ```sh
-sample-library join studio --to ~/Audio/Samples
-sample-library sync
+sample-library join studio --to ~/Audio/Samples --program "/opt/node/bin/node /srv/app/dist/cli/main.js"
 ```
 
+It is remembered. To change it, run `connect` again with another `--program`.
+
+**If something is printed at login.** A greeting from a file such as `~/.zshenv` or `~/.bashrc` is in the way, and is quoted in the
+message. Have that file print only in a terminal.
+
+#### join
+
 `join` makes this machine a member, with an ID of its own, the whole history, and the samples in the folder that you name, which
-must be new or empty, except for [files of other programs](#files-of-other-programs). It changes nothing in the library or the samples of the other machine, and remembers that machine for
-`sync`. A sync goes both ways, whichever machine starts it. If the other machine is to start one too, tell it where this one is, with
-`sample-library connect <address>`.
+must be new or empty, except for [files of other programs](#files-of-other-programs). It changes nothing in the library or the samples
+of the other machine, and remembers that machine for `sync`.
 
 If this machine has an older copy of the samples, `--audio-from <folder>` takes the audio from there that is still the same, and only
-the rest is fetched. Names and dates do not matter for that. The older copy is only read, and what else is in it is not taken in. A
-file in it that cannot be read is listed, and links are not followed. It can also be the sample folder of another library.
+the rest is fetched. Names and dates do not matter for that. The older copy is only read, and what else is in it is not taken in: for
+that, use [`import`](#an-older-copy) afterwards. A file in it that cannot be read is listed, and links are not followed. It can also be the
+sample folder of another library.
 
 If `join` is interrupted or ends with exit code 1, run the same command again: it goes on, and audio that has arrived is not fetched
 again. If you name another machine or folder meanwhile, it says so, and gives the command for going on, and what to move away to begin
 anew. If it ends with exit code 4, this machine is a member, but something is not here yet; from then on `sync` goes on.
 
+A machine that is set up for a library already does not join another one. To have the new one take its place, first give the config
+file another name. The old library stays as it is.
+
+#### sync
+
+```sh
+sample-library sync                   # with every machine that this one knows
+sample-library sync studio            # only with that one
+```
+
+`sync` fetches what the other machines have changed, merges it, and brings your sample folder up to date. It also sends them your
+changes and the audio for them. It never touches their sample folders: they show your changes once `sync` is run there. If one
+machine cannot be reached, or something is wrong with it, the others are synced all the same, and the exit code is 4. You can go on
+working meanwhile.
+
+If the connection breaks, run `sync` again. Audio that has arrived is not sent again.
+
 Audio is only moved if at least 1 GiB stays free on the disk that receives it. Where copies cannot share space, that includes the copies
 in the sample folder. For another machine that audio is sent to, this goes by its history: if its folder has not caught up with that,
 it can need more.
 
-A machine that is set up for a library already does not join another one. To have the new one take its place, which is also the way
-for a machine whose history the others refuse, first give the config file another name. The old library stays as it is.
-
-If `sample-library` is not found there, give `join` or `connect` the command that starts it, with full paths:
-`--program "/opt/node/bin/node /srv/app/dist/cli/main.js"`.
-
-`sync` fetches what the other machines have changed, merges it, and brings your sample folder up to date. It also sends them your
-changes and the audio for them. It never touches their sample folders: they show your changes once `sync` is run there. If one
-machine cannot be reached, or something is wrong with it, the others are synced all the same. You can go on working meanwhile.
-
-An ordinary machine gets the audio of the samples as they are now, and an archive every version. `sync --all-versions` fetches
-every version to this machine too. `status` shows when each machine was last reached, which changes no other machine has yet, and
-which samples no archive has whole. It asks nobody for that, so it is as of the last sync.
+**If every sync ends with 4 and says "Left as they were in the folder".** `status` tells why. One reason does not go away by itself: you deleted a
+sample, but its stored audio is lost, so the file in the folder may be the last copy. It is left there until you decide. To keep it, move it
+out of the library folder; to have it as a sample again, add it from there with `sample-library add`. If you do not want it, delete the
+file by hand.
 
 If stored audio on this machine is damaged, `sync` fetches it anew from a connected machine that has it whole, once `check` has found the
 damage or a sample needed that audio and could not be put in the folder. The damaged file stays beside the new one until you delete it. If no
 connected machine has the audio whole, `sync` names the samples, ends with exit code 4, and tries again the next time.
 
 What was found damaged is noted in the file `damaged-audio` of the library data. If that file cannot be read or written, `status`, `sync` and
-`check` say so and go on; the exit code does not change for it. `check` makes a new one.
+`check` say so and go on; the exit code does not change for it. `check` makes a new one, or says that it cannot.
+
+How long a sync takes in a large library is in [Scale measurements](docs/scale-results.md).
+
+#### One machine keeps everything
+
+An ordinary machine gets only the audio of the samples as they are now, and nobody sends it versions that were replaced or deleted. So choose
+one machine with enough space to keep them all, and run this on it:
+
+```sh
+sample-library machine --archive
+```
+
+From then on a sync brings it every version of all audio that the other machine has, and its `check` finds problems if a version is
+missing. The others learn of it with their next `sync`. `sync --all-versions` fetches every version once to an ordinary machine too.
+
+**Back up the archive with its library data**, `Samples.library-data`, and not only the sample folder. Older versions and
+deleted samples may be nowhere else, and without it there is no history. Back up both together. `sample-library` cannot see your backup, so "archived" never means backed up. Run
+`check` on the archive about once a month: it notices damaged or missing audio while the backup still has it.
 
 What each archive has confirmed to have is noted in a file of its own in the folder `archived` of the library data. If one cannot be
 read, `status` and `import` say so and go on, and count nothing on it as confirmed. The next `sync` with that machine makes a new one.
+
+#### What status says
+
+`status` asks no other machine, so it tells what was so at the last sync:
+
+- when each machine was last reached, and what went wrong if the last attempt failed
+- "it had received your changes then, but not taken them in": run `sync` there, and it shows them
+- how many changes no other machine has yet: `sync` sends them
+- which machines have sent changes that are not in this library yet: `sync` takes them in
+- of which samples the audio is not here yet
+- of which samples no archive has confirmed every version. It has confirmed only what it has checked itself after it came
+- that there is no archive, if none is known
+
+#### A machine is lost, wiped, restored or refused
+
+- **Lost or sold:** what it had synced is on the others. What it had not synced is gone. Run `sample-library disconnect <machine>` on each
+  machine that knew it. Its changes stay in the history. If it was the archive, mark another machine with `machine --archive` and sync;
+  versions that only the lost one had are gone.
+- **Wiped or set up again:** `join` again, as on a new machine. It gets a new ID. If it answers at the same address, the others say so at their
+  next sync, and it takes the place of the old one there. An archive has to be marked with `machine --archive` again.
+- **Restored from an older backup**, with its library data: the next sync from another machine says that it lacks changes that it had, sends
+  them, and ends with 4. Then run `sync` on the restored machine, and once more on the other one. If the backup has only the sample folder,
+  there is no library: `join` again into a new folder, with `--audio-from` for the restored one.
+- **Refused:** if the history of a machine is damaged, the others do not take it in, and `sync` gives the reason. Their libraries stay as they
+  were. On the machine that is refused, give the config file another name, and join again into a new folder. Then take what the others had
+  not got yet from the old one:
+
+  ```sh
+  sample-library join studio --to ~/Audio/SamplesNew --audio-from ~/Audio/Samples
+  sample-library import ~/Audio/Samples --dry-run
+  sample-library import ~/Audio/Samples
+  ```
 
 ### Conflicts
 
 When machines change the same thing without knowing of one another, there is a conflict. Every version is kept, every
 machine shows the same result, and you can go on working. `status` lists every conflict and, for the first of each
-kind, the commands that settle it; the others of that kind are settled in the same way.
+kind, the commands that settle it; the others of that kind are settled in the same way. One exception: a sample with a name such as
+`desktop.ini` or `Thumbs.db`. Its conflict copy has an ordinary name and cannot get the old one, so see
+[Files of other programs](#files-of-other-programs) before you delete either.
 
 | What happened | What you see | How to choose otherwise |
 |---|---|---|
@@ -290,6 +394,15 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given, or `import` needs a choice; nothing changed |
 | 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync` or `join`: not everything was done with every machine, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out |
+
+## Tests
+
+`npm test` runs them all. Those for several machines start an SSH server of their own on this computer, which only this computer can
+reach, and need `sshd` and `rsync`. macOS has an rsync of its own, which is not the one that Linux has. The four pairings of the two are
+tested only where both are installed. GitHub's machines, which test each push, do not have both, so there these tests are skipped.
+
+`npm run scale`, `npm run scale:merge` and `npm run scale:sync` measure large libraries of invented files. A small one takes about a
+minute: `npm run scale:sync -- --count 1000`. See [Scale measurements](docs/scale-results.md).
 
 ## For programs
 

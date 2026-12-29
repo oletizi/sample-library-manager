@@ -1,7 +1,21 @@
 # Scale measurements
 
-Measured with `npm run scale` (`test/scale/scale.ts`) on invented files, at 20,000 and at 260,000 samples.
-One run of each, so these show orders of magnitude on one machine, not a spread.
+**Which figures are of which state of the program**
+
+| Part | Measured at commit | Of the present code? |
+| --- | --- | --- |
+| [One library](#one-library) | 860c252 | No. Much was built since, also in the steps that are timed |
+| [Merging](#merging) | 21333e6 | No, for the same reason |
+| [Reading audio once more before it is placed](#reading-audio-once-more-before-it-is-placed) | 5bc3fde and its parent | Yes for that check, at small sizes only |
+| [Syncing](#syncing) | - | Not measured at 20,000 or 260,000 samples yet |
+
+The scripts are up to date, and all their comparisons pass in small runs of 300 to 1,000 samples. The large runs on the present code are still to be done: the
+computer did not have enough free space for them when this was written. Until then, take the older figures as a rough guide only.
+
+# One library
+
+**These figures are of an earlier state of the program, commit 860c252.** Measured with `npm run scale` (`test/scale/scale.ts`) on
+invented files, at 20,000 and at 260,000 samples. One run of each, so these show orders of magnitude on one machine, not a spread.
 
 ## Conditions
 
@@ -54,6 +68,8 @@ given, since the machine was busy with other work. No run of 260,000 has made th
 - Audio files of real sizes. `init`, `restore` and `check` read or copy content, so their times with real
   samples may differ.
 - A real library's folders and names.
+- A folder with files of other programs beside the samples, such as `.asd`. `npm run scale -- --part skipped` measures `status` and
+  `record` with one beside each sample, and without them. It has not been run at a large size.
 - Linux, and disks that cannot share space between copies.
 - Restore to another disk, and network disks.
 - A cold cache, such as right after a restart.
@@ -61,6 +77,9 @@ given, since the machine was busy with other work. No run of 260,000 has made th
 - The space the library's own data takes.
 
 # Merging
+
+**These figures are of an earlier state of the program, commit 21333e6**, before syncing was built. Since 5bc3fde a merge also reads audio
+once more before it places it, see [below](#reading-audio-once-more-before-it-is-placed).
 
 Measured with `npm run scale:merge` (`test/scale/merge-scale.ts`) on invented samples, at 20,000 and at 260,000.
 One run of each, on the same machine as above. Each part ran by itself (`--part`), so its memory is its own. Load
@@ -102,7 +121,7 @@ third machine receives all of that at once.
 | one-way merges: receive | 4.13 | 716 / 17 | 10.46 | 1439 / 99 |
 
 `receive` used to look up every conflict copy at every merge. With 2,000 samples, 500 conflicts and 400 merges it took
-28.6 s then, and takes 3.2 s now. That was not measured with `npm run scale:merge`, which makes only 100 of each for so
+28.6 s then, and 3.2 s after the change, at the commit of these figures. That was not measured with `npm run scale:merge`, which makes only 100 of each for so
 few samples, but with a small script around the same function (`mergeOneWay` in `test/scale/invented-journals.ts`), called
 with these numbers. The script is not kept.
 
@@ -153,8 +172,50 @@ stays as it is.
 
 ## Not measured for merging
 
-- Fetching from another machine: both journals were on one disk. Nor is the audio that has to come with a merge.
+- Fetching from another machine: both journals were on one disk. Nor is the audio that has to come with a merge. See
+  [Syncing](#syncing).
 - A merge after which the folder has to follow a large move of the other machine.
 - More than two machines, more than 1,000 conflicts, or a long history of large changes.
 - A real library's folders and names, Linux, and a cold cache.
 - `undo`, `redo` and `resolve` with conflicts present, and `status` while a change is unfinished.
+
+# Reading audio once more before it is placed
+
+Since commit 5bc3fde, a merge or join reads each stored sound and checks its hash just before it puts it into the sample folder, so that no
+damaged copy gets there. To see what that costs, the same merge was timed at that commit and at the one before it. The merge brings new
+samples whose audio is in the store already, so that nearly all of it is placing files. Three rounds, in each of which both commits took
+turns with three merges, so nine merges for each figure.
+
+| new samples | bytes of each | before: mean (lowest to highest) | with the check | difference |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 4,096 | 1.14 s (1.12 to 1.16) | 1.19 s (1.15 to 1.21) | 0.06 s, 5% |
+| 100 | 1,048,576 | 0.49 s (0.47 to 0.51) | 0.56 s (0.53 to 0.58) | 0.06 s, 13% |
+
+So it was some 0.06 ms for each small file and 0.6 ms for each of 1 MiB. The computer had just written these files, so they were read from
+memory. From a slow disk, or with more audio than fits in memory, it takes at least as long as reading all of it once. No large library and
+no whole join was measured in this way. Same computer as above, load average 2.7 to 4.0.
+
+# Syncing
+
+`npm run scale:sync` (`test/scale/sync-scale.ts`) measures it with invented files of 4,096 bytes and two machines on one computer, which reach
+each other over real SSH on loopback. The other machine runs the compiled program. After each step the script compares what the sync tells,
+the paths and contents of the folders, and the histories of both machines with what it expects. Its parts:
+
+- `sync`: a sync with nothing to do, and `status`, each with an ordinary machine and with an archive known; a sync after the other machine
+  moved 70% of the library; one that sends such a move; and the other machine taking that in.
+- `history`: joining a library of which no machine has the audio.
+- `join`: joining with all files, with and without an older copy that has nine tenths of them (`--audio-from`).
+
+**There are no figures for 20,000 or 260,000 samples yet.** At 1,000 samples, where all of it takes about a minute, all comparisons passed.
+Times at that size say little about a large library, so they are not given.
+
+## Not measured for syncing
+
+- Everything at 20,000 and 260,000 samples, as said. That includes whether a sync with nothing to do stays below 60 s and 4 GiB there.
+- Real machines, a real network, a slow or unsteady one, and a Mac with Linux. Over loopback nothing waits for the network.
+- Audio files of real sizes.
+- More than two machines at a time.
+
+The rsyncs: on this computer the machine that connects ran rsync 3.5.1, and the other one Apple's (`openrsync`), as that is what a command over
+SSH finds. That every pairing of the two works is tested in `test/integration/sync/audio-transfer.test.ts`, but only where both are installed.
+GitHub's machines, which run the tests for each push, do not have both, so those tests are skipped there.

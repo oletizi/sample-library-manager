@@ -170,7 +170,7 @@ describe('join', () => {
         await expectSame({...FILES, [KICK]: 'kick, louder', 'Hats/closed.wav': 'closed', 'Hats/open.wav': 'open'}, studio, laptop)
     })
 
-    it('a machine whose own history the others refuse can join into a new folder', async () => {
+    it('a machine whose own history the others refuse can join into a new folder, and import takes along what they lack', async () => {
         const {studio, laptop} = await lab.pair()
         const git = (...args: string[]) => execFileSync('git', [`--git-dir=${journalOf(laptop)}`, ...args], {encoding: 'utf8'}).trim()
         git('update-ref', 'refs/heads/main',
@@ -191,12 +191,16 @@ describe('join', () => {
         expect(pictureOf(laptop.folder)).toEqual(old.folder)
         expect(machineOf(again)).not.toBe(old.id)
 
+        const taken = await lab.cli(again, 'import', laptop.folder)
+        expect([taken.code, taken.out]).toEqual([0, expect.stringMatching(/New to the library, to be added \(1\):\s+Hats\/closed\.wav/)])
+
         await edit(studio, KICK, 'kick, louder')
         const report = await lab.sync(studio)
         expectDone(report)
         expect(outcomeOf(report, laptop).note).toMatch(/new ID/)
         expect((await lab.cli(again, 'sync')).code).toBe(0)
         expect(fs.readFileSync(path.join(again.folder, KICK), 'utf8')).toBe('kick, louder')
+        expect(studio.read('Hats/closed.wav')).toBe('closed')
     })
 
     it('writes the config last, and refuses if another library is configured', async () => {

@@ -19,7 +19,7 @@ A real `sshd` on loopback, run as an ordinary user, with macOS 15.7, git 2.39 an
 | Apple's `openrsync` and rsync 3.5, each as either end, sending and fetching 1,500 files | All four pairs work with `-rt --ignore-existing --files-from` |
 | A remote folder with spaces, a quote and a `$`, given to rsync as a quoted path | Apple's rsync refuses it |
 | The same folder, with a program on the other side that goes there and starts rsync | Works in all four pairs |
-| A listed file that the sender lacks | The others arrive; rsync exits 23 |
+| A listed file that the sender lacks | Rsync exits 23, whichever is used. If rsync 3 sends, all others arrive. If Apple's rsync sends, nothing arrives that sorts after the missing file: 41 of 89 in a trial (corrected after Task 6; this table said at first that the others always arrive) |
 | A connection cut halfway | Rsync exits non-zero. Whole files that had arrived stay; no partial file was found under a final name |
 | `git fetch`, and `git push` to a ref outside `refs/heads`, with that folder name | Both work, since git quotes the path itself |
 | Programs found by a command run over SSH | On macOS only those in `/usr/bin:/bin:/usr/sbin:/sbin`: git and rsync, but not Node |
@@ -366,7 +366,7 @@ it('is NO_SPACE before anything moves if the disk would keep less than 1 GiB, wi
 it('works with Apple\'s rsync and rsync 3 on either side')     // where both are installed
 ```
 
-- [ ] **Step 2: Implement.** Rsync is run as `rsync -rt --ignore-existing --files-from=<list> -e <ssh> --rsync-path='<program> peer rsync-out <our ID>' <address>:./ <folder>/`, and the other way round with `rsync-in`. What we fetch goes to `incoming/fetched/<their ID>`, what is delivered to `incoming/delivered/<their ID>`. Exit 23 means that some files were not there: adopt what came. Neither rsync's exit code nor what it prints ever counts as delivery. Where copies do not share blocks, a file needs twice its size.
+- [ ] **Step 2: Implement.** Rsync is run as `rsync -rt --ignore-existing --files-from=<list> -e <ssh> --rsync-path='<program> peer rsync-out <our ID>' <address>:./ <folder>/`, and the other way round with `rsync-in`. What we fetch goes to `incoming/fetched/<their ID>`, what is delivered to `incoming/delivered/<their ID>`. No file may be listed that the sender lacks, since Apple's rsync as the sender drops all that sorts after it: ask the other machine what it lacks, or look in our own store, before rsync starts. Exits 23 and 24 mean that some files did not come although rsync went through the list: adopt what came, and go on with the next batch. After any other failure adopt what came, and move no further batch. Neither rsync's exit code nor what it prints ever counts as delivery. Where copies do not share blocks, a file needs twice its size.
 - [ ] **Step 3: Run the suite; commit** `feat: move audio between machines`.
 
 ---
