@@ -3,7 +3,9 @@ import {outcomeOf, add, ALL_DONE, changePeer, createSyncLab, doOn, expectDone, e
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {edit} from "../manager/twin-lab"
 import {hashOf} from "../manager/sample-folder"
+import {stoppingAt} from "../manager/library-lab"
 import {put} from "./audio-lab"
+import {cliWith} from "./join-lab"
 import {NOT_LISTENING} from "./ssh-lab"
 
 jest.setTimeout(120_000)
@@ -43,6 +45,20 @@ describe('an archive', () => {
         expect(outcomeOf(report, studio).audioSent).toBe(4)
         expect(storedOf(studio, [...VERSIONS, 'open'])).toEqual([...VERSIONS, 'open'])
         expect((await (await laptop.open()).status()).sharing.notArchived).toEqual([])
+    })
+
+    it('it has them before anything is merged, so also if the sync fails there', async () => {
+        const {studio, laptop} = await lab.pair()
+        await archive(studio)
+        await lab.connect(laptop, studio)
+        await workOffline(laptop)
+        await add(studio, 'Hats/closed.wav', 'closed')
+        const {code} = await cliWith(machines, laptop, stoppingAt('committed'), 'sync')
+        expect(code).not.toBe(0)
+        expect(laptop.has('Hats/closed.wav')).toBe(false)
+        expect(storedOf(studio, [...VERSIONS, 'open'])).toEqual([...VERSIONS, 'open'])
+        expectDone(await lab.sync(laptop))
+        await expectSame({...FILES, [KICK]: RIGHT, 'Hats/closed.wav': 'closed'}, laptop)
     })
 
     it('an archive that connects gets them too: replaced versions and deleted samples, and its check is ok, though the other never ran sync', async () => {
