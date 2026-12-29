@@ -100,7 +100,7 @@ const NO_ARCHIVE = 'None of these machines is an archive, and neither is this on
     + 'or delete. On the machine that is to keep them all, run: sample-library machine --archive'
 
 /** Little if no other machine has to do with the library. */
-export function sharingLines({unsent, notArchived, missing, unmerged, machines, damagedList}: Sharing): string[] {
+export function sharingLines({unsent, notArchived, missing, unmerged, machines, damagedList, archivedLists}: Sharing): string[] {
     const isShared = machines.length > 0
     return [
         ...isShared ? ['Other machines:', ...machines.map(knownLine)] : [],
@@ -110,6 +110,7 @@ export function sharingLines({unsent, notArchived, missing, unmerged, machines, 
         ...isShared ? group('The audio of these is not on this machine yet; run: sample-library sync', missing, true) : [],
         ...isShared ? group('No archive is known to have a sound copy of every version of these; to exchange them, run: sample-library sync',
             notArchived ?? [], true) : [],
+        ...archivedLists,
         ...noteLines(damagedList),
     ]
 }

@@ -24,16 +24,23 @@ export interface Shown {
     readonly waiting: readonly LibraryPath[]
 }
 
-/** What archives other than this machine have confirmed; null if none is known. */
-export async function heldByOtherArchives(layout: Layout, peers: readonly Peer[]): Promise<ReadonlySet<ContentHash> | null> {
+export interface HeldElsewhere {
+    /** What archives other than this machine have confirmed; null if none is known. */
+    readonly held: ReadonlySet<ContentHash> | null
+    /** What is wrong with the lists of that. What was on such a list does not count as confirmed. */
+    readonly troubles: readonly string[]
+}
+
+export async function heldByOtherArchives(layout: Layout, peers: readonly Peer[]): Promise<HeldElsewhere> {
     const lists = await Promise.all(peers.filter(({machine}) => machine.archive).map(({machine}) => loadArchived(layout, machine.id)))
-    return lists.length === 0 ? null : new Set(lists.flatMap(list => [...list]))
+    return {
+        held: lists.length === 0 ? null : new Set(lists.flatMap(({hashes}) => [...hashes])), troubles: lists.flatMap(({trouble}) => trouble ?? []),
+    }
 }
 
 /** What archives have confirmed, this machine included if it is one, but not with what it has found damaged; null if no archive is known. */
-async function heldByArchives({layout, store}: SharingDeps, peers: readonly Peer[], noted: ReadonlySet<ContentHash>):
+async function heldByArchives({layout, store}: SharingDeps, others: ReadonlySet<ContentHash> | null, noted: ReadonlySet<ContentHash>):
     Promise<ReadonlySet<ContentHash> | null> {
-    const others = await heldByOtherArchives(layout, peers)
     if (!(await loadMachine(layout.machine)).archive) {
         return others
     }
@@ -53,9 +60,9 @@ async function unmergedOf(journal: Journal, head: ChangeId, peers: readonly Peer
 }
 
 /** Samples with a version that no archive has, by where they are or were last; null if no archive is known. */
-async function notArchivedOf(deps: SharingDeps, {head, records}: Shown, peers: readonly Peer[], noted: ReadonlySet<ContentHash>):
+async function notArchivedOf(deps: SharingDeps, {head, records}: Shown, others: ReadonlySet<ContentHash> | null, noted: ReadonlySet<ContentHash>):
     Promise<readonly LibraryPath[] | null> {
-    const held = await heldByArchives(deps, peers, noted)
+    const held = await heldByArchives(deps, others, noted)
     if (held === null) {
         return null
     }
@@ -75,9 +82,10 @@ export async function readSharing(deps: SharingDeps, shown: Shown): Promise<Shar
     const {layout, journal, store} = deps
     const peers = await loadPeers(layout.peers)
     const {hashes: noted, trouble: damagedList} = await loadDamage(layout)
+    const {held: others, troubles: archivedLists} = await heldByOtherArchives(layout, peers)
     const [unsent, notArchived, missing, unmerged] = await Promise.all([
-        journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, peers, noted),
+        journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, others, noted),
         missingOf(store, shown), unmergedOf(journal, shown.head, peers),
     ])
-    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList}
+    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList, archivedLists}
 }

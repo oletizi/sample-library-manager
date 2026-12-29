@@ -4,9 +4,8 @@
  * be used stops nothing. It counts as empty then, and the owner is told.
  */
 import {BlobStore} from "@/manager/blob-store"
-import {ManagerError} from "@/manager/errors"
-import {errorCode, mapLimited} from "@/manager/files"
-import {loadHashes, saveHashes} from "@/manager/hash-list"
+import {mapLimited} from "@/manager/files"
+import {loadHashes, NOT_A_LIST, reasonOf, saveHashes} from "@/manager/hash-list"
 import {Layout} from "@/manager/layout"
 import {ContentHash} from "@/manager/types"
 
@@ -20,22 +19,6 @@ export interface KnownDamage {
 }
 
 const FILES_AT_ONCE = 8
-
-const NOT_A_LIST = 'it is not a list of hashes'
-
-/** What is wrong with the file. Any other error than one of the file is thrown. */
-function reasonOf(e: unknown): string {
-    if (e instanceof ManagerError) {
-        if (e.code === 'BAD_RECORD') {
-            return e.message
-        }
-        throw e
-    }
-    if (errorCode(e) === undefined) {
-        throw e
-    }
-    return String(e).replace(/^Error: /, '')
-}
 
 const unread = (file: string, reason: string): string => `The list of stored audio that was found damaged could not be read: ${file} (${reason}).`
 

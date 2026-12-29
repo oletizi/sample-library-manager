@@ -125,7 +125,7 @@ function archiveLine({allHeld, notArchived, isArchive, notInOtherArchives: other
  * that is so, and never what to do with the older copy.
  */
 export function standingLines(comparison: Comparison, folder: string): string[] {
-    const {files: read, metadataFiles, allHeld, added, besides, unusable, changed} = comparison
+    const {files: read, metadataFiles, allHeld, added, besides, unusable, changed, archivedLists} = comparison
     const skipped = metadataFiles === 0 ? [] : [`${skippedText(metadataFiles)}. They were not taken in, and stay in ${folder}.`]
     if (read + unusable.length + changed.length === 0 && metadataFiles > 0) {
         return [...skipped, `There are no other files in ${folder}.`]
@@ -152,6 +152,7 @@ export function standingLines(comparison: Comparison, folder: string): string[] 
             ...changed.length === 0 ? [] : [`  ${filesOrFolders(changed.length)} that came, went or changed while it was read, as listed; compare it again`],
         ],
         ...read === 0 ? [] : [archiveLine(comparison, lacking.size > 0)],
+        ...archivedLists,
     ]
 }
 

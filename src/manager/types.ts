@@ -114,6 +114,8 @@ export interface Comparison {
   readonly isArchive: boolean
   /** As `notArchived`, but of archives other than this machine: only those have a second copy. Null if none is known. */
   readonly notInOtherArchives: number | null
+  /** Lists of what an archive has confirmed that could not be read, and what to do. What was on them counts as not confirmed. */
+  readonly archivedLists: readonly string[]
 }
 /** What an import is doing: it has listed a folder of the older copy ('' is its top), or read one more file. */
 export type ImportProgress =

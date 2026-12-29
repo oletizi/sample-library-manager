@@ -36,6 +36,8 @@ export interface ImportInput extends PlanInput {
     readonly isArchive: boolean
     /** What other archives have confirmed; null if none is known. */
     readonly inOtherArchives: ReadonlySet<ContentHash> | null
+    /** What is wrong with the lists of that, and what to do. */
+    readonly archivedLists: readonly string[]
 }
 
 const NOTHING_CHOSEN: ReadonlySet<ImportChoice> = new Set()
@@ -207,7 +209,7 @@ function summaryOf(imported: number, moved: number): string {
 }
 
 export function planImport(op: OperationOf<'import'>, input: ImportInput): DraftPlan {
-    const {records, versions, held, changed, metadataFiles, isArchive, inOtherArchives} = input
+    const {records, versions, held, changed, metadataFiles, isArchive, inOtherArchives, archivedLists} = input
     requireSensible(op.choices, input.folders)
     const files = [...input.files].sort((a, b) => comparePaths(a.path, b.path) || comparePaths(a.source, b.source))
     const live = [...records.values()].filter(({deleted}) => !deleted).sort((a, b) => comparePaths(a.path, b.path))
@@ -242,7 +244,7 @@ export function planImport(op: OperationOf<'import'>, input: ImportInput): Draft
     const isElsewhere = ({content}: ReadFile): boolean => inOtherArchives?.has(content.hash) === true
     const isHeld = ({content}: ReadFile): boolean => held.has(content.hash)
     const comparison: Comparison = {
-        files: files.length, metadataFiles, changed, isArchive,
+        files: files.length, metadataFiles, changed, isArchive, archivedLists,
         same, older, added, besides: places.besides, unusable, notHeld: files.filter(file => !isHeld(file)).map(file => file.path),
         elsewhere: groupFiles(elsewhere.map(file => {
             const choice = choiceOf.get(file) ?? null

@@ -45,6 +45,7 @@ const SLOW = new Map([
     ['test/integration/manager/import-killed-2.test.ts', 70],
     ['test/integration/sync/join-trouble.test.ts', 70],
     ['test/integration/sync/audio-transfer.test.ts', 70],
+    ['test/integration/sync/archived-list.test.ts', 60],
     ['test/integration/cli/cli-conflicts.test.ts', 60],
     ['test/integration/manager/state-rebuild.test.ts', 60],
     ['test/integration/sync/sharing.test.ts', 60],

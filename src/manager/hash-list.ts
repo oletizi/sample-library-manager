@@ -29,3 +29,20 @@ export async function loadHashes(file: string, whatIfBad: string): Promise<Reado
 
 export const saveHashes = (file: string, hashes: ReadonlySet<ContentHash>): Promise<void> =>
     replaceFile(file, handle => handle.writeFile([...hashes].sort().map(hash => `${hash}\n`).join('')))
+
+/** For `whatIfBad`, where whoever reads the list says the rest. */
+export const NOT_A_LIST = 'it is not a list of hashes'
+
+/** What is wrong with such a file, from what reading or writing it has thrown. Any other error than one of the file is thrown. */
+export function reasonOf(e: unknown): string {
+    if (e instanceof ManagerError) {
+        if (e.code === 'BAD_RECORD') {
+            return e.message
+        }
+        throw e
+    }
+    if (errorCode(e) === undefined) {
+        throw e
+    }
+    return String(e).replace(/^Error: /, '')
+}

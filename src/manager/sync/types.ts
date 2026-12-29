@@ -74,4 +74,6 @@ export interface Sharing {
     readonly machines: readonly Peer[]
     /** What to know of the list of damaged audio here, if it cannot be read. */
     readonly damagedList: string | null
+    /** The same for the lists of what archives have confirmed. What was on one that cannot be read is in `notArchived`. */
+    readonly archivedLists: readonly string[]
 }

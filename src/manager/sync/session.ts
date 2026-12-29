@@ -156,7 +156,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
 
     async function noteArchived(change: (held: Set<ContentHash>) => void): Promise<void> {
         const {id} = peer.machine
-        const held = new Set(await loadArchived(layout, id))
+        const held = new Set((await loadArchived(layout, id)).hashes)
         change(held)
         await saveArchived(layout, id, held)
     }

@@ -239,6 +239,9 @@ connected machine has the audio whole, `sync` names the samples, ends with exit 
 What was found damaged is noted in the file `damaged-audio` of the library data. If that file cannot be read or written, `status`, `sync` and
 `check` say so and go on; the exit code does not change for it. `check` makes a new one.
 
+What each archive has confirmed to have is noted in a file of its own in the folder `archived` of the library data. If one cannot be
+read, `status` and `import` say so and go on, and count nothing on it as confirmed. The next `sync` with that machine makes a new one.
+
 ### Conflicts
 
 When machines change the same thing without knowing of one another, there is a conflict. Every version is kept, every
