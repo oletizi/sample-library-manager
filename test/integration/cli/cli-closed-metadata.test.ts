@@ -98,7 +98,7 @@ test('init, add and record name them, and count them for no files', async () => 
     lab.write('Samples/kick.wav.asd', 'warp')
     lab.write('Samples/Drums/PAResources/a.png', 'art')
     close(path.join(lab.folder, 'Drums/PAResources'))
-    const made = await lab.ok('init', lab.folder)
+    const made = await lab.ok('init', lab.folder, '--accept-double-space')
     expect(made).toContain(`Skipped 1 file that other programs left (such as .asd).\n${TITLE} (1):\n  Drums/PAResources`)
 
     lab.write('Pack/hat.wav', 'hat')
@@ -131,7 +131,7 @@ test('init and add tell of them with --json, and naming one is refused', async (
     lab.write('Samples/PAResources/a.png', 'art')
     const folder = path.join(lab.folder, 'PAResources')
     close(folder)
-    expect(JSON.parse(await lab.ok('init', lab.folder, '--json')))
+    expect(JSON.parse(await lab.ok('init', lab.folder, '--accept-double-space', '--json')))
         .toMatchObject({metadataFiles: 0, unreadableMetadataFolders: ['PAResources']})
     expect(await lab.cli('record', folder)).toMatchObject({code: 1, err: expect.stringContaining('other programs leave')})
     lab.write('Pack/Empty/PAResources/a.png', 'art')
