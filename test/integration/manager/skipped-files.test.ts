@@ -153,6 +153,16 @@ describe('a skipped file stays, byte for byte', () => {
         expect(await library.status()).toMatchObject({scan: CLEAN, waiting: []})
     })
 
+    it('when it is all that is left in a folder', async () => {
+        lab.write('Bass/sub.wav.asd', 'warp')
+        lab.write('Bass/.DS_Store', 'finder')
+        const {change} = await doing({kind: 'move', from: 'Bass/sub.wav', to: 'sub.wav'})
+        expect(lab.read('Bass/sub.wav.asd')).toBe('warp')
+        await doing({kind: 'undo', change})
+        expect([lab.read('Bass/sub.wav'), lab.read('Bass/sub.wav.asd')]).toEqual(['sub', 'warp'])
+        expectLeft()
+    })
+
     it('when a sample would need its place, which is refused before anything is recorded', async () => {
         const head = (await library.status()).head
         await doing({kind: 'move', from: 'Drums/snare.wav', to: 'snare.wav'})
