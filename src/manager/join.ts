@@ -10,7 +10,6 @@ import {shellWord} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {freeBytesOf, removeCopies} from "@/manager/file-cloner"
 import {deviceOf, flushPath} from "@/manager/files"
-import {isIgnored} from "@/manager/folder-scanner"
 import {saveState} from "@/manager/folder-state"
 import {createJournalFrom} from "@/manager/journal/git-journal"
 import {
@@ -22,6 +21,7 @@ import {openParts} from "@/manager/library-parts"
 import {withLock} from "@/manager/lock"
 import {loadMachine, requireMachineName, saveMachine} from "@/manager/machine-file"
 import {LibraryDeps, openSyncing, SampleLibrary} from "@/manager/sample-library"
+import {isSkipped} from "@/manager/skipped-files"
 import {liveContents} from "@/manager/sync/contents"
 import {GIT_MS} from "@/manager/sync/limits"
 import {Reading, requireOldFolder, TakenAudio, takeOldAudio} from "@/manager/sync/old-audio"
@@ -94,7 +94,7 @@ async function requireNoLibrary(layout: Layout): Promise<void> {
     }
 }
 
-/** Refuses a folder with anything in it, or something else in its place. */
+/** Refuses a folder with anything in it that other programs have not left, or something else in its place. */
 async function requireEmpty({folder}: Layout): Promise<void> {
     const found = await statsIfAny(lstat, folder)
     if (found === null) {
@@ -103,7 +103,7 @@ async function requireEmpty({folder}: Layout): Promise<void> {
     if (!found.isDirectory()) {
         throw new ManagerError('ALREADY_EXISTS', `${folder} is not a folder. Name a new or empty one with --to`, [folder])
     }
-    if (!(await readdir(folder, {withFileTypes: true})).every(isIgnored)) {
+    if (!(await readdir(folder, {withFileTypes: true})).every(isSkipped)) {
         throw new ManagerError('ALREADY_EXISTS', `${folder} is not empty, and a library can only be joined into a new or empty folder. If `
             + 'this is an older copy of the samples, name a new folder with --to, and give this one with --audio-from', [folder])
     }

@@ -5,6 +5,7 @@ import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {ConflictEntry} from "@/manager/merge/types"
 import {findClashes, isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
+import {requireOwnName, skippedToo} from "@/manager/skipped-files"
 import {
     ChangeId, ChangeMeta, Comparison, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip, SourceFile,
 } from "@/manager/types"
@@ -16,6 +17,8 @@ export interface PlanInput {
     readonly records: ReadonlyMap<SampleId, SampleRecord>
     readonly machine: string
     readonly scan: FolderScan
+    /** Names on disk of the files in the sample folder that other programs left. */
+    readonly skipped: readonly string[]
     readonly newId: () => SampleId
 }
 
@@ -34,6 +37,7 @@ export interface PlanParts {
     readonly deltas?: readonly SampleDelta[]
     readonly ingests?: readonly DraftIngest[]
     readonly skipped?: readonly Skip[]
+    readonly metadataFiles?: number
     readonly target?: ChangeId
     readonly path?: LibraryPath
     readonly settles?: readonly Conflict[]
@@ -55,7 +59,7 @@ export function conflictCount(count: number): string {
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
     const {
         kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = [], uncertain = [],
-        comparison = null, sources = [],
+        comparison = null, sources = [], metadataFiles = 0,
     } = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
@@ -64,7 +68,7 @@ export function assemblePlan(operation: Operation, input: PlanInput, parts: Plan
         ...(settles.length === 0 ? {} : {settled: settles}),
     }
     return {
-        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain, comparison, sources,
+        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain, comparison, sources, metadataFiles,
         // Settling cannot be undone, so it asks much sooner. A guess can give every machine the wrong audio.
         needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1 || uncertain.length > 0,
     }
@@ -119,7 +123,7 @@ function requireRoom(input: PlanInput, changed: readonly Position[]): void {
     const result = new Map<SampleId, Position>(input.records)
     changed.forEach(record => result.set(record.id, record))
     const occupancy = occupancyOf(result.values())
-    const unrecorded = new UnrecordedFiles(input.scan)
+    const unrecorded = new UnrecordedFiles(input.scan, input.skipped)
     const moving = new Set(changed.map(r => r.id))
     const isBlocked = ({path: at}: Position): boolean => unrecorded.blocks(at, id => moving.has(id))
     const hidden = changed.filter(r => !r.deleted && isBlocked(r)).flatMap(r => unrecorded.hiddenBy(r.path) ?? [])
@@ -140,6 +144,7 @@ export function planMove(op: OperationOf<'move'>, input: PlanInput): DraftPlan {
     if (isUnder(to, from) && pathKey(to) !== pathKey(from)) {
         throw new ManagerError('BAD_PATH', `${JSON.stringify(from)} cannot be moved into itself`, [from, to])
     }
+    requireOwnName(to, found.length === 1 && pathKey(found[0].path) === pathKey(from), from)
     const deltas = found.map(before => ({before, after: {...before, path: rebase(before.path, from, to)}}))
         .filter(({before, after}) => before.path !== after.path)
     if (deltas.length === 0) {
@@ -163,8 +168,9 @@ function isInside(file: string, folder: string): boolean {
 }
 
 export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string,
-    files: readonly {source: string; relative: string}[]): DraftPlan {
+    files: readonly {source: string; relative: string}[], metadataFiles = 0): DraftPlan {
     const into = op.into === '' ? '' : toLibraryPath(op.into)
+    requireOwnName(into, false)
     const inside = files.filter(({source}) => isInside(source, folder)).map(f => f.source)
     if (inside.length > 0) {
         throw new ManagerError('BAD_PATH',
@@ -172,7 +178,7 @@ export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string
             inside)
     }
     if (files.length === 0) {
-        throw new ManagerError('NOTHING_TO_DO', 'There are no files to add', op.sources)
+        throw new ManagerError('NOTHING_TO_DO', `There are no files to add${skippedToo(metadataFiles)}`, op.sources)
     }
     const ingests = files.map(({source, relative}) => ({
         source,
@@ -180,7 +186,7 @@ export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string
     }))
     requireRoom(input, ingests.map(i => i.record))
     const where = into === '' ? '' : ` into ${into}`
-    return assemblePlan(op, input, {kind: 'add', ingests, summary: `Add ${samples(ingests.length)}${where}`})
+    return assemblePlan(op, input, {kind: 'add', ingests, metadataFiles, summary: `Add ${samples(ingests.length)}${where}`})
 }
 
 /** Accepts what is shown at or below the path. It alters no record, so only its `settles` tells what it does. */

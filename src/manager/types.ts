@@ -84,6 +84,8 @@ export interface ElsewhereGroup {
 export interface Comparison {
   /** How many files were read. */
   readonly files: number
+  /** How many files that other programs left were skipped: not read, and not taken in. They do not count for `allHeld`. */
+  readonly metadataFiles: number
   /** How many have the content that the library has at their path, or that an earlier import put beside it. */
   readonly same: number
   /** An earlier version of the sample at that path: nothing to do. */
@@ -123,6 +125,8 @@ export interface Plan {
   readonly deltas: readonly SampleDelta[]      // changes whose content is already stored
   readonly ingests: readonly Ingest[]          // content to store when applied
   readonly skipped: readonly Skip[]
+  /** How many files that other programs left were skipped by an add, a record or an import, without `.DS_Store`. */
+  readonly metadataFiles: number
   /** Every conflict that a resolve ends, also outside its path. Empty for other operations. */
   readonly settles: readonly Conflict[]
   /**

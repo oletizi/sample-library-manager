@@ -36,6 +36,7 @@ export function inputOf(records: readonly SampleRecord[], scan: Partial<FolderSc
         records: new Map(records.map(record => [record.id, record])),
         machine: 'studio',
         scan: scanOf(scan),
+        skipped: [],
         newId: () => uuid(next++),
     }
 }

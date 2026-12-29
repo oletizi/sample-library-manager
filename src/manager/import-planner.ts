@@ -26,6 +26,8 @@ export interface ImportInput extends PlanInput {
     readonly changed: readonly string[]
     /** What is there that cannot be a sample, or cannot be read. */
     readonly unusable: readonly string[]
+    /** How many files that other programs left were skipped. */
+    readonly metadataFiles: number
     /** Every content that each sample has had. */
     readonly versions: ReadonlyMap<SampleId, ReadonlySet<ContentHash>>
     /** Of the contents of the files, those whose stored copy was read just now and is sound. */
@@ -205,7 +207,7 @@ function summaryOf(imported: number, moved: number): string {
 }
 
 export function planImport(op: OperationOf<'import'>, input: ImportInput): DraftPlan {
-    const {records, versions, held, changed, isArchive, inOtherArchives} = input
+    const {records, versions, held, changed, metadataFiles, isArchive, inOtherArchives} = input
     requireSensible(op.choices, input.folders)
     const files = [...input.files].sort((a, b) => comparePaths(a.path, b.path) || comparePaths(a.source, b.source))
     const live = [...records.values()].filter(({deleted}) => !deleted).sort((a, b) => comparePaths(a.path, b.path))
@@ -217,7 +219,7 @@ export function planImport(op: OperationOf<'import'>, input: ImportInput): Draft
     const chosen = chosenFor(op.choices)
     const choicesOf = new Map(elsewhere.map(file => [file, chosen(folderOf(file.path))]))
     const isChosen = (file: ReadFile, choice: ImportChoice): boolean => choicesOf.get(file)?.has(choice) === true
-    const unrecorded = new UnrecordedFiles(input.scan)
+    const unrecorded = new UnrecordedFiles(input.scan, input.skipped)
     const movesInput = {live, staying, unrecorded}
     const moves = findMoves(elsewhere.filter(file => isChosen(file, 'moved')), movesInput)
     const choiceOf = new Map(elsewhere.map((file): [ReadFile, ImportChoice | null] => [file, moves.sampleOf.has(file) ? 'moved'
@@ -240,7 +242,7 @@ export function planImport(op: OperationOf<'import'>, input: ImportInput): Draft
     const isElsewhere = ({content}: ReadFile): boolean => inOtherArchives?.has(content.hash) === true
     const isHeld = ({content}: ReadFile): boolean => held.has(content.hash)
     const comparison: Comparison = {
-        files: files.length, changed, isArchive,
+        files: files.length, metadataFiles, changed, isArchive,
         same, older, added, besides: places.besides, unusable, notHeld: files.filter(file => !isHeld(file)).map(file => file.path),
         elsewhere: groupFiles(elsewhere.map(file => {
             const choice = choiceOf.get(file) ?? null
@@ -253,7 +255,7 @@ export function planImport(op: OperationOf<'import'>, input: ImportInput): Draft
         notInOtherArchives: inOtherArchives && files.filter(file => !isElsewhere(file)).length,
     }
     return assemblePlan(op, input, {
-        kind: 'add', deltas, ingests: places.ingests, comparison, summary: summaryOf(places.ingests.length, deltas.length),
+        kind: 'add', deltas, ingests: places.ingests, comparison, metadataFiles, summary: summaryOf(places.ingests.length, deltas.length),
         sources: files.map(({path: name, content, seen}) => ({path: name, content, seen})),
     })
 }

@@ -2,8 +2,9 @@ import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {CopyNames} from "@/manager/copy-names"
-import {pathKey, toLibraryPath} from "@/manager/paths"
+import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
+import {nameSkipped, skippedToo} from "@/manager/skipped-files"
 import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {cannotRead, hiddenBy} from "@/manager/unreadable"
 import {UnrecordedFiles} from "@/manager/unrecorded"
@@ -15,6 +16,8 @@ interface Selected {
     readonly edited: readonly Edit[]
     readonly unknown: readonly LibraryPath[]
     readonly skipped: Skip[]
+    /** How many files that other programs left are among what was asked about. */
+    readonly metadataFiles: number
     /** Whether the owner named exactly this file. */
     readonly isNamed: (file: LibraryPath) => boolean
 }
@@ -39,7 +42,7 @@ function refuseUnreadable(names: readonly LibraryPath[], {scan: {unreadable}}: P
 }
 
 /**
- * Refuses a name that matches nothing in the folder or the library. Returns a test for whether a file is
+ * Refuses a name that matches nothing in the folder or the library, or only what is skipped. Returns a test for whether a file is
  * named, or lies in a named folder; without names, all are.
  */
 function matcher(paths: readonly LibraryPath[] | undefined, input: PlanInput): (file: LibraryPath) => boolean {
@@ -57,6 +60,10 @@ function matcher(paths: readonly LibraryPath[] | undefined, input: PlanInput): (
     const hidden = [...unreadable, ...unjudged].map(each => each.path)
     for (const list of [edited.map(e => e.path), hidden, unknown, missing, unsupported, live]) {
         list.forEach(p => namesOf(p).forEach(key => unmatched.delete(key)))
+    }
+    const left = [...named].filter(([key, name]) => input.skipped.some(file => pathKey(file) === key || (unmatched.has(key) && isUnder(file, name))))
+    if (left.length > 0) {
+        throw nameSkipped(left.map(([, name]) => name))
     }
     if (unmatched.size > 0) {
         const lost = [...named].filter(([key]) => unmatched.has(key)).map(([, name]) => name)
@@ -113,7 +120,7 @@ function select(op: OperationOf<'record'>, input: PlanInput, settling: ReadonlyS
     }
     input.scan.unreadable.filter(each => isSelected(each.path))
         .forEach(({path}) => skipped.push({path, reason: 'unreadable'}))
-    return {edited, unknown, skipped, isNamed: file => exactly.has(pathKey(file))}
+    return {edited, unknown, skipped, metadataFiles: input.skipped.filter(isSelected).length, isNamed: file => exactly.has(pathKey(file))}
 }
 
 /** Edits that continue their sample: made from the version it has, one per sample, best the file at its path. */
@@ -144,7 +151,7 @@ class Recording {
     constructor(private readonly input: PlanInput, private readonly selected: Selected,
         private readonly sourceOf: (path: LibraryPath) => string) {
         this.library = occupancyOf(input.records.values())
-        this.disk = new UnrecordedFiles(input.scan)
+        this.disk = new UnrecordedFiles(input.scan, input.skipped)
         this.copies = new CopyNames('edited copy', {
             isBelowFile: (path, file) => this.library.isBelowFile(path) || this.disk.isBelowFile(path, file),
             isFree: (path, file) => this.library.isFree(path) && this.disk.isFree(path, file),
@@ -221,7 +228,7 @@ class Recording {
 export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf: (path: LibraryPath) => string,
     settling: ReadonlySet<LibraryPath>): DraftPlan {
     const selected = select(op, input, settling)
-    const {edited, unknown, skipped} = selected
+    const {edited, unknown, skipped, metadataFiles} = selected
     const recording = new Recording(input, selected, sourceOf)
 
     const continued = continuations(edited, input)
@@ -245,8 +252,8 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
         throw pathTaken(refused)
     }
     if (ingests.length + skipped.length === 0) {
-        throw new ManagerError('NOTHING_TO_DO', 'There is nothing to record', op.paths)
+        throw new ManagerError('NOTHING_TO_DO', `There is nothing to record${skippedToo(metadataFiles)}`, op.paths)
     }
     const kind = ingests.length > newFiles ? 'edit' : 'add'
-    return assemblePlan(op, input, {kind, ingests, skipped, uncertain, summary: `Record ${samples(ingests.length)}`})
+    return assemblePlan(op, input, {kind, ingests, skipped, metadataFiles, uncertain, summary: `Record ${samples(ingests.length)}`})
 }

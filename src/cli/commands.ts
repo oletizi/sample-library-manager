@@ -9,7 +9,7 @@ import {
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
-    changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
+    changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, skippedLines, statusLines, toJson,
 } from "@/cli/output"
 import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
@@ -74,7 +74,13 @@ async function init(context: Context): Promise<Outcome> {
     if (await statsIfAny(lstat, layout.data)) {
         return useExisting(context, layout.folder, current, false)
     }
-    const options = {machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace}
+    let metadataFiles = 0
+    const options = {
+        machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace,
+        onSkipped: (skipped: number): void => {
+            metadataFiles = skipped
+        },
+    }
     io.err(SLOW)
     const library = await askingForSpace(folder, () => initLibrary(folder, options, deps))
     // Last, so that the config never names a library that was not made.
@@ -83,8 +89,8 @@ async function init(context: Context): Promise<Outcome> {
         throw setUpMeanwhile(file, library.folder, other)
     }
     const {samples, scan: {unsupported: leftOut}} = await library.status()
-    return done({folder: library.folder, config: file, samples, existing: false, leftOut},
-        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...leftOutLines(leftOut)])
+    return done({folder: library.folder, config: file, samples, existing: false, leftOut, metadataFiles},
+        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...skippedLines(metadataFiles), ...leftOutLines(leftOut)])
 }
 
 /** What a plan would do, in words. */
@@ -123,7 +129,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
-        return done(plan, [...preview, ...leftOut, ...warnings, `Dry run: nothing was changed. ${total}`])
+        return done(plan, [...preview, ...leftOut, ...skippedLines(plan.metadataFiles), ...warnings, `Dry run: nothing was changed. ${total}`])
     }
     [...preview, ...asks ? leftOut : []].forEach(say)
     if (asks) {
@@ -139,7 +145,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
     // With --json nothing was listed before, so the result tells what cannot be undone.
     const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
-    return done(value, resultLines(result, plan.settles.length), isPartial ? 4 : 0)
+    return done(value, [...resultLines(result, plan.settles.length), ...skippedLines(result.metadataFiles)], isPartial ? 4 : 0)
 }
 
 /** `mv` takes the whole new path; a folder as the target is taken for a slip. */

@@ -24,7 +24,8 @@ function input(records: readonly SampleRecord[], files: Files, options: Options 
         contents.forEach(content => versions.get(uuid(Number(n)))?.add(hash(content)))
     }
     return {
-        ...inputOf(records, scan), versions, unusable, changed, isArchive, inOtherArchives, folders: [...new Set([...folders, 'Empty'])],
+        ...inputOf(records, scan), versions, unusable, changed, isArchive, inOtherArchives, metadataFiles: 0,
+        folders: [...new Set([...folders, 'Empty'])],
         files: files.map(([path, content], index) => ({
             path, source: `/old/${index}`, content: {hash: hash(content), size: content}, seen: {size: content, mtimeMs: 1},
         })),
@@ -48,7 +49,8 @@ const effect = ({deltas, ingests}: DraftPlan): string[] =>
     [...deltas.map(({before, after}) => `${before?.path} -> ${after.path}`), ...ingests.map(({record}) => `+ ${record.path}`)]
 const groupsOf = (found: DraftPlan): string[] => compared(found).elsewhere
     .map(({folder, choice, files}) => `${folder || '.'} ${choice ?? 'open'}: ${files.map(file => file.path).join(', ')}`)
-const nothing = {older: [], added: [], besides: [], elsewhere: [], unusable: [], changed: [], isArchive: false, notInOtherArchives: null}
+const nothing = {older: [], added: [], besides: [], elsewhere: [], unusable: [], changed: [], isArchive: false, notInOtherArchives: null,
+    metadataFiles: 0}
 
 describe('what a file is', () => {
     it('that content live at that path: same', () => {

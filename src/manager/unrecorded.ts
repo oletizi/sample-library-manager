@@ -14,9 +14,10 @@ export class UnrecordedFiles {
     /** What keeps it unknown whether there is a file at a path, or what it holds. */
     readonly hiddenBy: (path: LibraryPath) => Unreadable | undefined
 
-    constructor(scan: FolderScan) {
+    /** `skipped` are the files that other programs left: nothing may take their place either. */
+    constructor(scan: FolderScan, skipped: readonly string[] = []) {
         this.hiddenBy = hiddenBy(scan.unreadable)
-        const names = [...scan.unknown, ...scan.unsupported, ...scan.unreadable.map(each => each.path),
+        const names = [...skipped, ...scan.unknown, ...scan.unsupported, ...scan.unreadable.map(each => each.path),
             ...[...scan.edited, ...scan.unjudged].map(each => each.path)]
         names.forEach(name => this.occupancy.add(name, name))
         this.count = names.length

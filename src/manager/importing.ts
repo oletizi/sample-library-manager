@@ -93,14 +93,16 @@ export function createImporting(deps: ImportDeps): Importing {
 
     async function planFrom(folder: string, operation: ImportOperation, input: PlanInput, reading: SourceReading,
                             onProgress: OnImportProgress): Promise<Plan> {
-        const {files, folders, unusable} = reading
+        const {files, folders, unusable, skipped} = reading
         const held = await confirm([...new Set(files.map(({content}) => content.hash))], onProgress)
         const {archive: isArchive} = await loadMachine(layout.machine)
         const inOtherArchives = await heldByOtherArchives(layout, await loadPeers(layout.peers))
         const versions = await journal.contentsBySample()
         // Last of all, as reading can take hours in which the older copy changes.
         const changed = await changedSince(folder, reading, onProgress)
-        const plan = planImport(operation, {...input, files, folders, unusable, changed, held, isArchive, inOtherArchives, versions})
+        const plan = planImport(operation, {
+            ...input, files, folders, unusable, metadataFiles: skipped.length, changed, held, isArchive, inOtherArchives, versions,
+        })
         return withSeen(plan, new Map(files.map(({source, seen}) => [source, seen])))
     }
 

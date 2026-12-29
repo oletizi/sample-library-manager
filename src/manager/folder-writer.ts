@@ -4,9 +4,9 @@ import path from "node:path"
 import {canHold, isTooLong} from "@/manager/disk-names"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, isDenied, mapLimited, moveWithoutReplacing, PROBE_PREFIX} from "@/manager/files"
-import {isIgnored} from "@/manager/folder-scanner"
 import {statsIfAny} from "@/manager/layout"
 import {NAME_BYTES, nameBytes} from "@/manager/paths"
+import {isOfFinder} from "@/manager/skipped-files"
 
 /**
  * Changes the sample folder without ever replacing a file or following a link. What the system does not allow, as with
@@ -29,8 +29,8 @@ export interface FolderWriter {
      */
     freeNameBeside(name: string): Promise<string>
     /**
-     * Removes those of the folders, and of the folders holding them, that hold nothing but .DS_Store. Returns
-     * those that may not be removed.
+     * Removes those of the folders, and of the folders holding them, that hold nothing but .DS_Store. A folder with
+     * anything else that another program left stays. Returns those that may not be removed.
      */
     removeEmpty(folders: Iterable<string>, except: ReadonlySet<string>): Promise<string[]>
     /** Returns once the names in all changed folders are on the disk. */
@@ -214,7 +214,7 @@ export function createFolderWriter(folder: string): FolderWriter {
             return true
         }
         const entries = await readdir(dir, {withFileTypes: true})
-        if (!entries.every(isIgnored)) {
+        if (!entries.every(isOfFinder)) {
             return true
         }
         for (const entry of entries) {

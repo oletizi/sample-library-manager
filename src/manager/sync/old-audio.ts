@@ -11,6 +11,7 @@ import {listFolder} from "@/manager/folder-scanner"
 import {partialOf} from "@/manager/joining-file"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {lineage} from "@/manager/plan-input"
+import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
 import {DEFAULT_LIMITS, requireRoom, toBatches, TransferDeps, TransferLimits} from "@/manager/sync/audio-transfer"
 import {storedOf} from "@/manager/sync/contents"
 import type {StillToPlace} from "@/manager/sync/placing"
@@ -102,7 +103,7 @@ export async function takeOldAudio(folder: string, contents: readonly Content[],
     // What a join that was killed has left there takes space too.
     await sweepStaging(runner, layout.staging)
     const {lacking} = await storedOf(store, contents)
-    const listing = await listFolder(folder)
+    const listing = await listFolder(folder, NOTHING_FOLLOWED)
     const closed = await findUnreadable(folder, listing.files.map(({name}) => name))
     const unreadable = new Set([...listing.unreadable, ...closed].map(each => each.path))
 

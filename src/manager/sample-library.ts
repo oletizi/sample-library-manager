@@ -182,8 +182,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
 
     async function lookAt({head, state}: Pick<Settled, 'head' | 'state'>): Promise<{view: FolderView; input: PlanInput}> {
         const records = await journal.records(head)
-        const view = await viewFolder(folder, await noteCurrent(state, records), deps.now(), deps.settleMs)
-        return {view, input: {head, records, machine: machine.id, scan: view.scan, newId: randomUUID}}
+        const view = await viewFolder(folder, await noteCurrent(state, records), records, deps.now(), deps.settleMs)
+        return {view, input: {head, records, machine: machine.id, scan: view.scan, skipped: view.skipped, newId: randomUUID}}
     }
 
     async function planFor(operation: Operation, settled: Settled, onProgress?: OnImportProgress): Promise<Plan> {
@@ -197,8 +197,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             case 'delete':
                 return withSeen(planDelete(operation, input), NO_SOURCES)
             case 'add': {
-                const files = await findNewFiles(operation.sources, layout)
-                return withSeen(planAdd(operation, input, folder, files), new Map(files.map(f => [f.source, f.seen])))
+                const {files, metadataFiles} = await findNewFiles(operation.sources, layout)
+                return withSeen(planAdd(operation, input, folder, files, metadataFiles), new Map(files.map(f => [f.source, f.seen])))
             }
             case 'record': {
                 const {scan: {edited, unknown}, fileAt, settling} = view
@@ -282,10 +282,10 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             throw new ManagerError('STALE_PLAN',
                 'The library has changed since the plan was made; plan again', [plan.expectedHead])
         }
-        const {operation, deltas, ingests, skipped, meta} = plan
+        const {operation, deltas, ingests, skipped, metadataFiles, meta} = plan
         const earlier = finished ?? NOTHING_LEFT
         const isEmpty = operation.kind !== 'resolve' && deltas.length + ingests.length === 0
-        const nothing = {change: head, affected: 0, skipped, kept: earlier.kept, missing: earlier.missing}
+        const nothing = {change: head, affected: 0, skipped, metadataFiles, kept: earlier.kept, missing: earlier.missing}
         if (isEmpty && operation.kind !== 'import') {
             return {...nothing, comparison: null, notCompared: null}
         }
@@ -321,7 +321,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const {kept, missing, state: next} = await followHead(change, result, current, recorded,
             new Set([...read, ...added.map(({content}) => content.hash)]))
         return {
-            change, affected: changed.length, skipped,
+            change, affected: changed.length, skipped, metadataFiles,
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
             ...await compareAgain({head: change, state: next}),
         }

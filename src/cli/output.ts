@@ -14,6 +14,7 @@ import {isUnder} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
 import {sizeText} from "@/manager/sizes"
+import {skippedText} from "@/manager/skipped-files"
 import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
 import {hiddenBy, Unreadable} from "@/manager/unreadable"
 
@@ -47,6 +48,9 @@ function shortened(lines: readonly string[], where = ''): string[] {
 
 /** What is only told if there is something to tell. */
 export const noteLines = (note: string | null): string[] => note === null ? [] : [note]
+
+/** How many files that other programs left were skipped. */
+export const skippedLines = (count: number): string[] => count === 0 ? [] : [`${skippedText(count)}.`]
 
 /** A titled list, or nothing at all when it is empty. */
 export function group(title: string, items: readonly string[], isShortened = false): string[] {

@@ -10,6 +10,7 @@ import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {occupancyOf} from "@/manager/planner"
 import {progressOf} from "@/manager/projection-manifest"
+import {followedIn} from "@/manager/skipped-files"
 import {readSharing} from "@/manager/sync/sharing"
 import {Sharing} from "@/manager/sync/types"
 import {ChangeId, Conflict, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -130,7 +131,7 @@ export async function readStatus(layout: Layout, journal: Journal, store: BlobSt
             const records = await journal.records(head)
             const conflicts = describeConflicts({records, conflicts: await journal.conflicts(head)})
             const state = await readState(head, records)
-            const found = await scanFolder(folder, state)
+            const found = await scanFolder(folder, state, {followed: followedIn(state.entries, records)})
             // The file of a deleted sample is not missed.
             const missing = found.missing.filter(name => {
                 const entry = state.entries.get(name)

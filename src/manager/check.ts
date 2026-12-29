@@ -12,6 +12,7 @@ import {Layout} from "@/manager/layout"
 import {findWaiting, Unfollowed} from "@/manager/library-status"
 import {findMisshown} from "@/manager/merge/show"
 import {loadMachine} from "@/manager/machine-file"
+import {followedIn} from "@/manager/skipped-files"
 import {liveOf} from "@/manager/sync/contents"
 import {loadPeers} from "@/manager/sync/peers"
 import {CommandRunner} from "@/manager/process"
@@ -95,11 +96,13 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps): Promi
         const records = await journal.records(head)
         return {records, state: await readState(head, records)}
     }
-    const {state} = await read()
-    const {edited, unjudged, unreadable} = await scanFolder(folder, state, {rehashAll: true, hash: look})
+    const {state, records} = await read()
+    const {edited, unjudged, unreadable} = await scanFolder(folder, state, {
+        rehashAll: true, hash: look, followed: followedIn(state.entries, records),
+    })
     // Reading everything takes long, and the tool may have written some of these files meanwhile.
     const now = await read()
-    const listing = await listFolder(folder)
+    const listing = await listFolder(folder, followedIn(now.state.entries, now.records))
     const files = locate(listing.files, now.state.entries.keys())
     const live = [...now.records.values()].filter(record => !record.deleted)
     const recorded = new Map(live.map(record => [record.path, record.content.hash]))

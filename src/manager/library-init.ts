@@ -5,7 +5,7 @@ import {createBlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {createCloner, FreeBytes, probeBlockSharing, removeCopies} from "@/manager/file-cloner"
 import {flushPath, mapLimited} from "@/manager/files"
-import {DiskFile, listFolder} from "@/manager/folder-scanner"
+import {DiskFile, FolderListing, listFolder} from "@/manager/folder-scanner"
 import {FolderEntry, saveState} from "@/manager/folder-state"
 import {createJournal} from "@/manager/journal/git-journal"
 import {partialOf} from "@/manager/joining-file"
@@ -15,6 +15,7 @@ import {requireMachineName, saveMachine} from "@/manager/machine-file"
 import {findClashes, hasTooLongName} from "@/manager/paths"
 import {samples} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
+import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
 import {LibraryPath, SampleRecord} from "@/manager/types"
 import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
@@ -22,6 +23,8 @@ export interface InitOptions {
     readonly machineName: string
     /** Go on although the disk cannot share blocks, so that everything takes twice its space. */
     readonly acceptDoubleSpace: boolean
+    /** Told once how many files that other programs left were skipped, before anything is made. */
+    readonly onSkipped?: (count: number) => void
 }
 
 const FILES_AT_ONCE = 8
@@ -35,9 +38,9 @@ function alreadyExists({data, folder}: Layout): ManagerError {
 }
 
 /** The files to import, with the size and time they have before anything is copied. */
-async function filesToImport(folder: string): Promise<readonly DiskFile[]> {
-    const listing = await listFolder(folder)
-    const {files} = listing
+async function filesToImport(folder: string): Promise<Pick<FolderListing, 'files' | 'skipped'>> {
+    const listing = await listFolder(folder, NOTHING_FOLLOWED)
+    const {files, skipped} = listing
     // One whose name is too long is ordinary audio, which the owner may not be able to rename at once. It is left out,
     // and status lists it.
     const unsupported = listing.unsupported.filter(name => !hasTooLongName(name))
@@ -55,7 +58,7 @@ async function filesToImport(folder: string): Promise<readonly DiskFile[]> {
         throw new ManagerError('PATH_TAKEN', 'These names count as the same, because macOS treats them so: '
             + clashes.map(group => group.map(name => JSON.stringify(name)).join(' and ')).join('; '), clashes.flat())
     }
-    return files
+    return {files, skipped}
 }
 
 /** Everything git wrote: it does not flush its own settings. */
@@ -139,7 +142,8 @@ export async function makeLibrary(
     if (await exists(layout)) {
         throw alreadyExists(layout)
     }
-    const files = await filesToImport(layout.folder)
+    const {files, skipped} = await filesToImport(layout.folder)
+    options.onSkipped?.(skipped.length)
 
     const lock = makingLock(layout)
     const partial = partialOf(layout)

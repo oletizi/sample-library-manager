@@ -6,6 +6,7 @@ import {errorCode, mapLimited} from "@/manager/files"
 import {FolderEntry, FolderState} from "@/manager/folder-state"
 import {pathKey} from "@/manager/paths"
 import {isRecordablePath} from "@/manager/record"
+import {concernedBy, FollowedPaths, followedIn, isOfFinder, isSkipped} from "@/manager/skipped-files"
 import {ContentHash, LibraryPath} from "@/manager/types"
 import {asUnreadable, findUnreadable, hashIfReadable, hiddenBy, Unreadable} from "@/manager/unreadable"
 
@@ -29,6 +30,11 @@ export interface FolderListing {
     readonly unreadable: readonly Unreadable[]
     /** Names on disk of files and folders that were listed, but were not there any more when they were looked at. */
     readonly gone: readonly string[]
+    /**
+     * Names on disk of the files that other programs left, and of skipped folders that cannot be read. They are in none of the other
+     * lists, nor are the folders that were skipped. `.DS_Store` files are left out here too.
+     */
+    readonly skipped: readonly string[]
 }
 
 export interface EditedFile {
@@ -54,10 +60,6 @@ export interface FolderScan {
 
 const FOLDERS_AT_ONCE = 8
 const FILES_AT_ONCE = 8
-
-export function isIgnored(entry: Dirent): boolean {
-    return entry.name === '.DS_Store' && entry.isFile()
-}
 
 /** Whether an error means that a listed name cannot be found again, either gone or not valid UTF-8. */
 function isGone(error: unknown): boolean {
@@ -93,31 +95,54 @@ async function entriesOf(folder: string, name: string): Promise<Dirent[] | Unrea
     }
 }
 
-async function listOne(folder: string, name: string, onListed: (name: string) => void): Promise<FolderListing> {
+/** A folder to list. */
+interface ToList {
+    readonly name: string
+    /** Whether it is a skipped folder, or in one. Then only what a followed path has to do with is told of. */
+    readonly isSkipped: boolean
+}
+
+interface Listed extends Omit<FolderListing, 'folders'> {
+    readonly folders: readonly ToList[]
+}
+
+async function listOne(folder: string, {name, isSkipped: isInSkipped}: ToList, isConcerned: (name: string) => boolean,
+    onListed: (name: string) => void): Promise<Listed> {
     const entries = await entriesOf(folder, name)
+    if ((entries === null || 'kind' in entries) && isInSkipped && !isConcerned(name)) {
+        return {files: [], folders: [], unsupported: [], unreadable: [], gone: [], skipped: entries === null ? [] : [name]}
+    }
     if (entries === null || 'kind' in entries) {
         const isUnsupported = entries === null && name.includes('\uFFFD')
         return {
             files: [], folders: [], unsupported: isUnsupported ? [name] : [],
-            unreadable: entries === null ? [] : [entries], gone: entries === null && !isUnsupported ? [name] : [],
+            unreadable: entries === null ? [] : [entries], gone: entries === null && !isUnsupported ? [name] : [], skipped: [],
         }
     }
     onListed(name)
     const names: string[] = []
-    const folders: string[] = []
+    const folders: ToList[] = []
     const unsupported: string[] = []
     const unreadable: Unreadable[] = []
+    const skipped: string[] = []
     for (const entry of entries) {
         const child = name === '' ? entry.name : `${name}/${entry.name}`
-        if (isIgnored(entry)) {
+        if (isOfFinder(entry)) {
             continue
         }
-        if (!(entry.isFile() || entry.isDirectory()) || !isRecordablePath(child.normalize('NFC'))) {
+        const isLeft = isInSkipped || isSkipped(entry)
+        if (isLeft && !isConcerned(child)) {
+            if (entry.isDirectory()) {
+                folders.push({name: child, isSkipped: true})
+            } else {
+                skipped.push(child)
+            }
+        } else if (!(entry.isFile() || entry.isDirectory()) || !isRecordablePath(child.normalize('NFC'))) {
             unsupported.push(child)
         } else if (entry.isFile()) {
             names.push(child)
         } else {
-            folders.push(child)
+            folders.push({name: child, isSkipped: isLeft})
         }
     }
     const files: DiskFile[] = []
@@ -134,29 +159,33 @@ async function listOne(folder: string, name: string, onListed: (name: string) =>
             gone.push(names[index])
         }
     })
-    return {files, folders, unsupported, unreadable, gone}
+    return {files, folders, unsupported, unreadable, gone, skipped}
 }
 
 /**
- * Everything in the sample folder, in one walk. Links are never followed. `.DS_Store` files are left out. `onListed` is called
- * with the name of each folder once that is listed, before anything in it is looked at.
+ * Everything in the sample folder, in one walk. Links are never followed. What other programs left is only counted, except for what
+ * is at a followed path. `onListed` is called with the name of each folder once that is listed, before anything in it is looked at.
  */
-export async function listFolder(folder: string, onListed: (name: string) => void = () => undefined): Promise<FolderListing> {
+export async function listFolder(folder: string, followed: FollowedPaths,
+    onListed: (name: string) => void = () => undefined): Promise<FolderListing> {
+    const isConcerned = concernedBy(followed)
     const files: DiskFile[] = []
     const folders: string[] = []
     const unsupported: string[] = []
     const unreadable: Unreadable[] = []
     const gone: string[] = []
-    for (let level = ['']; level.length > 0;) {
-        const next: string[] = []
-        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, name => listOne(folder, name, onListed))) {
+    const skipped: string[] = []
+    for (let level: readonly ToList[] = [{name: '', isSkipped: false}]; level.length > 0;) {
+        const next: ToList[] = []
+        for (const found of await mapLimited(level, FOLDERS_AT_ONCE, each => listOne(folder, each, isConcerned, onListed))) {
             found.files.forEach(file => files.push(file))
-            found.folders.forEach(name => next.push(name))
+            found.folders.forEach(each => next.push(each))
             found.unsupported.forEach(name => unsupported.push(name))
             found.unreadable.forEach(each => unreadable.push(each))
             found.gone.forEach(name => gone.push(name))
+            found.skipped.forEach(name => skipped.push(name))
         }
-        next.forEach(name => folders.push(name))
+        next.filter(each => !each.isSkipped || isConcerned(each.name)).forEach(({name}) => folders.push(name))
         level = next
     }
     const count = new Map<LibraryPath, number>()
@@ -169,7 +198,7 @@ export async function listFolder(folder: string, onListed: (name: string) => voi
             unsupported.push(file.name)
         }
     }
-    return {files: single, folders, unsupported, unreadable, gone}
+    return {files: single, folders, unsupported, unreadable, gone, skipped}
 }
 
 function groupByKey<T>(items: Iterable<T>, pathOf: (item: T) => LibraryPath): Map<string, T[]> {
@@ -229,6 +258,8 @@ export function hashDiskFiles(folder: string, files: readonly DiskFile[],
 
 export interface ScanOptions {
     readonly rehashAll?: boolean
+    /** Those of the state unless others are given. */
+    readonly followed?: FollowedPaths
     /** Gives the hash of a file, or null if it cannot be read, for a caller that goes on past files that are gone. */
     readonly hash?: (file: string) => Promise<ContentHash | null>
 }
@@ -239,7 +270,8 @@ export interface ScanOptions {
  */
 export async function scanFolder(
     folder: string, state: FolderState, options: ScanOptions = {}): Promise<FolderScan> {
-    return scanListing(folder, await listFolder(folder), state, options)
+    const {followed = followedIn(state.entries, new Map())} = options
+    return scanListing(folder, await listFolder(folder, followed), state, options)
 }
 
 /** scanFolder for a folder that has been listed already. */

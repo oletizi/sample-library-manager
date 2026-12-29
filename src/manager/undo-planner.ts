@@ -160,7 +160,7 @@ function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: Plan
         .filter(({current, wanted}) => !current.deleted && wanted.deleted).map(({current}) => current.id)))
     requireReadable(input.scan, new Set([...reversals.values()]
         .filter(({current, wanted}) => !current.deleted && !sameContent(current, wanted)).map(({current}) => current.id)))
-    const unrecorded = new UnrecordedFiles(input.scan)
+    const unrecorded = new UnrecordedFiles(input.scan, input.skipped)
     const stopped = blocked(input.records, reversals, unrecorded)
     const changes: SampleDelta[] = []
     const skipped: Skip[] = []

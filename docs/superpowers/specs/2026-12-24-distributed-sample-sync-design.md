@@ -151,7 +151,14 @@ Each machine keeps a local note of what it wrote: the sample, the content hash, 
 
 Size and date only speed up `status`. Before any file is replaced or removed it is moved aside and rehashed, and if it is not what was expected it is kept and reported. A program holding a file open can still write to it during that step, so the owner should not sync over files an application is saving.
 
-Files still being written are not recorded. `.DS_Store` is ignored. Modification dates and Mac-only attributes are not kept. Links and file names containing line breaks are refused.
+Files still being written are not recorded. Modification dates and Mac-only attributes are not kept. Links and file names containing line breaks are refused.
+
+Metadata that other programs and systems leave beside samples is no part of the library. One list in the program names it, by file or folder name alone and in any letter case: `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, `*.asd`, `*.db-conch`, `.metadata`, `*.reapeaks`, `*.pkf`, `*.sfk`, and the folders `Ableton Project Info`, `Ableton Folder Info` and `PAResources` with everything in them. Presets, kits, racks, clips, sets, documents and pictures are taken in.
+
+- Skipped files are not read, recorded or synced, and stay on the disk unchanged. A folder that holds one stays when its last sample leaves; only `.DS_Store` goes with an emptied folder.
+- `init`, `add`, `record` and `import` say how many were skipped, without `.DS_Store`. Naming one outright, or moving a sample to such a name, is refused.
+- The list is no part of the format. A path that the journal has as a sample is followed whatever its name, and a history with such a name is accepted.
+- A sample never takes the place of a skipped file that is no sample: that is the owner's, as any unrecorded file.
 
 ### Holding part of the library
 
@@ -232,7 +239,7 @@ The first library is created with `init` on the machine with the most complete c
 - **Same content, different path:** the owner chooses, folder by folder, between "this was moved", "this is another copy" and "leave it as the library has it". So too for content that the library has only in its past. Samples that have changed places are two moves. Nothing is collapsed silently.
 - **New content:** added.
 
-`import` shows this as a preview and changes nothing until confirmed. All of it is one change, which `undo` reverses. The older copy is only read.
+`import` shows this as a preview and changes nothing until confirmed. All of it is one change, which `undo` reverses. The older copy is only read. Metadata of other programs in it is not taken in; the closing statement gives the number of such files, and then speaks of every other file.
 
 The journal can know audio that this machine does not have. `import` therefore also stores every sound in the older copy that is not in this machine's store, even where it records nothing. Before the owner retires the copy, `import --dry-run` reads all of it again and tells whether this machine's store has a verified copy of every file's content, and separately how much of that the full machine has not confirmed yet.
 

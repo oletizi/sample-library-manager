@@ -8,6 +8,7 @@ import {foldersAbove} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
 import {Placement} from "@/manager/projection-manifest"
 import {RecordedFiles} from "@/manager/recorded-files"
+import {followedIn} from "@/manager/skipped-files"
 import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {asUnreadable, findUnreadable, hiddenBy} from "@/manager/unreadable"
 
@@ -297,9 +298,11 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
  */
 export async function makePlan(folder: string, records: Iterable<SampleRecord>, before: ReadonlyMap<LibraryPath, FolderEntry>,
     recorded: RecordedFiles, isHeld: HeldCheck): Promise<Plan> {
-    const listing = await listFolder(folder)
+    const all = [...records]
+    // Also where a sample is to go: a file that is there is the owner's, whatever its name.
+    const listing = await listFolder(folder, followedIn(before, all))
     const tracked = locate(listing.files, before.keys())
-    const plan = await classify(folder, records, before, recorded, listing, tracked, isHeld)
+    const plan = await classify(folder, all, before, recorded, listing, tracked, isHeld)
     const {entries, kept, staying, moves, adds} = plan
     if (moves.length + adds.length === 0) {
         return plan

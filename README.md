@@ -127,6 +127,32 @@ the old file is gone, and its audio is in the store. Other machines may have roo
 Names that differ only in letter case or Unicode form count as the same, as they do on a Mac: `straße.wav` and
 `STRASSE.wav` too.
 
+### Files of other programs
+
+Some programs and systems leave files of their own beside samples. They are no part of the library, whatever the letter case of
+their names:
+
+- macOS: `.DS_Store`, and files whose name begins with `._`
+- Windows: `Thumbs.db` and `desktop.ini`
+- Ableton Live: `*.asd`, and the folders `Ableton Project Info` and `Ableton Folder Info`
+- Native Instruments: `*.db-conch`, `.metadata`, and the folder `PAResources`
+- REAPER: `*.reapeaks`; Adobe: `*.pkf`; Sound Forge: `*.sfk`
+
+A folder on this list is skipped with everything in it. Everything else is taken in, also presets, kits, racks, clips, sets,
+documents and pictures.
+
+Skipped files stay on the disk as they are, and are not synced. So settings that a program keeps in them, such as the warp markers in
+an `.asd` file, stay on the machine where they were made. `init`, `add`, `record` and `import` say how many they skipped, without
+`.DS_Store`. To name such a file in `add` or `record`, or to give a sample such a name with `mv`, is refused.
+
+Moving or deleting samples, or a whole folder of them, leaves the skipped files where they were, and the folder with them. Only
+`.DS_Store` goes with a folder that has nothing else left in it.
+
+A sample that is in the history under such a name, for example from a machine with another version of this program, stays a
+sample: it is shown in the folder, and `status`, `record`, `sync` and `check` treat it as any other.
+
+To skip more, add to the lists in `src/manager/skipped-files.ts`.
+
 ### An older copy
 
 If you have an older copy of the samples in some folder, compare it with the library:
@@ -156,7 +182,8 @@ do, no change is recorded and the library folder stays as it is: samples that we
 next `sync` or change.
 
 At the end it says whether the audio of every file in the older copy is in this machine's library, which it has checked by reading
-both, and whether an archive has confirmed that it has it too. If this machine is the archive, it says whether another one has. If a
+both, and whether an archive has confirmed that it has it too. [Files of other programs](#files-of-other-programs) are not read or
+taken in; if there are any, it gives their number and speaks of every other file. If this machine is the archive, it says whether another one has. If a
 file came, went or changed while the older copy was read, it does not say that everything is here, but names what changed: leave the
 folder alone and compare again. Nor does it say so of a folder without files, such as that of a disk that is not connected.
 
@@ -175,7 +202,7 @@ sample-library sync
 ```
 
 `join` makes this machine a member, with an ID of its own, the whole history, and the samples in the folder that you name, which
-must be new or empty. It changes nothing in the library or the samples of the other machine, and remembers that machine for
+must be new or empty, except for [files of other programs](#files-of-other-programs). It changes nothing in the library or the samples of the other machine, and remembers that machine for
 `sync`. A sync goes both ways, whichever machine starts it. If the other machine is to start one too, tell it where this one is, with
 `sample-library connect <address>`.
 

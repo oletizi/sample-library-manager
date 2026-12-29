@@ -10,6 +10,7 @@ import {ReadFile} from "@/manager/import-planner"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {requireOutside} from "@/manager/plan-input"
 import {isRecordablePath} from "@/manager/record"
+import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
 import {LibraryPath, OnImportProgress, Plan, SourceFile} from "@/manager/types"
 import {asUnreadable, cannotRead} from "@/manager/unreadable"
 
@@ -19,6 +20,8 @@ export interface SourceReading {
     readonly folders: readonly string[]
     /** Names on disk of files and folders that were listed, but gone when they were looked at. */
     readonly gone: readonly string[]
+    /** Names on disk of files that other programs left. They are not read, and nothing hangs on whether they change. */
+    readonly skipped: readonly string[]
     /** What the listing alone showed to be unusable. */
     readonly listedUnusable: readonly string[]
     /** Links, special files, files with names that cannot be stored, and whatever cannot be read or changed while it was read. */
@@ -68,13 +71,13 @@ async function namesOf(folder: string, {files, unsupported}: FolderListing): Pro
     }
 }
 
-interface Names extends Pick<SourceReading, 'folders' | 'gone' | 'listedUnusable'> {
+interface Names extends Pick<SourceReading, 'folders' | 'gone' | 'skipped' | 'listedUnusable'> {
     /** Of the ordinary files, on disk. */
     readonly files: readonly string[]
 }
 
 async function listSource(folder: string, onProgress: OnImportProgress): Promise<Names> {
-    const listing = await listFolder(folder, name => onProgress({kind: 'listed', folder: name})).catch(e => {
+    const listing = await listFolder(folder, NOTHING_FOLLOWED, name => onProgress({kind: 'listed', folder: name})).catch(e => {
         // The scanner would speak of the sample folder.
         if (e instanceof ManagerError && e.code === 'FOLDER_UNAVAILABLE') {
             throw goneFrom(folder)
@@ -90,7 +93,8 @@ async function listSource(folder: string, onProgress: OnImportProgress): Promise
         throw cannotRead([{...closedTop, path: folder}], 'name another folder')
     }
     const {names, unusable} = await namesOf(folder, listing)
-    return {files: names, folders: listing.folders, gone: listing.gone, listedUnusable: [...unusable, ...listing.unreadable.map(each => each.path)]}
+    const {folders, gone, skipped, unreadable} = listing
+    return {files: names, folders, gone, skipped, listedUnusable: [...unusable, ...unreadable.map(each => each.path)]}
 }
 
 /**
@@ -98,7 +102,7 @@ async function listSource(folder: string, onProgress: OnImportProgress): Promise
  * One that is gone, cannot be read, or changes meanwhile is unusable, as nobody can tell what it holds.
  */
 export async function readSource(folder: string, onProgress: OnImportProgress, earlier?: SourceReading): Promise<SourceReading> {
-    const {files: names, folders, gone, listedUnusable} = await listSource(folder, onProgress)
+    const {files: names, folders, gone, skipped, listedUnusable} = await listSource(folder, onProgress)
     const known = new Map(earlier?.files.map(file => [file.source, file]))
 
     async function look(name: string): Promise<{file: ReadFile; mark: string} | null> {
@@ -134,7 +138,7 @@ export async function readSource(folder: string, onProgress: OnImportProgress, e
     const read = found.flatMap(each => each ?? [])
     return {
         files: read.map(({file}) => file),
-        folders, gone, listedUnusable,
+        folders, gone, skipped, listedUnusable,
         unusable: [...listedUnusable, ...names.filter((_, index) => found[index] === null)],
         marks: new Map(names.map((name, index) => [name, found[index]?.mark ?? null])),
     }

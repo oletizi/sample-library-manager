@@ -9,7 +9,8 @@ import {FolderState} from "@/manager/folder-state"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {DraftPlan} from "@/manager/planner"
 import {isRecordablePath} from "@/manager/record"
-import {Ingest, LibraryPath, Plan, Seen} from "@/manager/types"
+import {followedIn, isSkippedFile, isSkippedFolder, nameSkipped, NOTHING_FOLLOWED} from "@/manager/skipped-files"
+import {Ingest, LibraryPath, Plan, SampleId, SampleRecord, Seen} from "@/manager/types"
 import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
 const FILES_AT_ONCE = 8
@@ -80,8 +81,14 @@ function requireNone(closed: readonly string[]): void {
     }
 }
 
+export interface NewFiles {
+    readonly files: readonly NewFile[]
+    /** How many files that other programs left were skipped. */
+    readonly metadataFiles: number
+}
+
 /** Finds the files of an `add`. A folder is added under its own name. Links are never followed. */
-export async function findNewFiles(sources: readonly string[], layout: Layout): Promise<readonly NewFile[]> {
+export async function findNewFiles(sources: readonly string[], layout: Layout): Promise<NewFiles> {
     const given = sources.map(source => path.resolve(source))
     const stats = await statsOfAll(given)
     const missing = sources.filter((_, index) => stats[index] === null)
@@ -97,10 +104,16 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
 
     const files: NewFile[] = []
     const closed: string[] = []
+    const refused: string[] = []
+    let metadataFiles = 0
     for (const source of real) {
         const name = path.basename(source)
         const found = await lstat(source)
         if (found.isFile() && name === '.DS_Store') {
+            continue
+        }
+        if (found.isFile() ? isSkippedFile(name) : isSkippedFolder(name)) {
+            refused.push(source)
             continue
         }
         if (!isRecordablePath(name.normalize('NFC'))) {
@@ -108,12 +121,16 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
         } else if (found.isFile()) {
             files.push({source, relative: name, seen: {size: found.size, mtimeMs: found.mtimeMs}})
         } else {
-            const listing = await listFolder(source)
+            const listing = await listFolder(source, NOTHING_FOLLOWED)
+            metadataFiles += listing.skipped.length
             listing.unreadable.forEach(({path: child}) => closed.push(path.join(source, child)))
             listing.unsupported.forEach(child => unsupported.push(path.join(source, child)))
             listing.files.forEach(({name: child, path: relative, size, mtimeMs}) =>
                 files.push({source: path.join(source, child), relative: `${name}/${relative}`, seen: {size, mtimeMs}}))
         }
+    }
+    if (refused.length > 0) {
+        throw nameSkipped(refused)
     }
     if (unsupported.length > 0) {
         throw new ManagerError('UNSUPPORTED_FILE',
@@ -121,7 +138,7 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     }
     const unread = await findUnreadable('/', files.map(({source}) => source))
     requireNone([...closed, ...unread.map(each => each.path)])
-    return files
+    return {files, metadataFiles}
 }
 
 /** The sample folder as a `record` needs to know it. */
@@ -131,6 +148,8 @@ export interface FolderView {
     readonly fileAt: (path: LibraryPath) => DiskFile
     /** Paths of files changed so recently that something may still be writing them. */
     readonly settling: ReadonlySet<LibraryPath>
+    /** Names on disk of the files that other programs left. */
+    readonly skipped: readonly string[]
 }
 
 /** Paths that name the same file in a scan and in the listing it was made from. */
@@ -138,8 +157,9 @@ function filesByPath(listing: FolderListing, state: FolderState): Map<LibraryPat
     return new Map([...listing.files.map(file => [file.path, file] as const), ...locate(listing.files, state.entries.keys())])
 }
 
-export async function viewFolder(folder: string, state: FolderState, now: Date, settleMs: number): Promise<FolderView> {
-    const listing = await listFolder(folder)
+export async function viewFolder(folder: string, state: FolderState, records: ReadonlyMap<SampleId, SampleRecord>, now: Date,
+    settleMs: number): Promise<FolderView> {
+    const listing = await listFolder(folder, followedIn(state.entries, records))
     const scan = await scanListing(folder, listing, state)
     const files = filesByPath(listing, state)
     const fileAt = (name: LibraryPath): DiskFile => {
@@ -155,7 +175,7 @@ export async function viewFolder(folder: string, state: FolderState, now: Date, 
         return age < settleMs && age >= -settleMs
     }
     const settling = new Set([...scan.edited.map(edit => edit.path), ...scan.unknown].filter(isSettling))
-    return {scan, fileAt, settling}
+    return {scan, fileAt, settling, skipped: listing.skipped}
 }
 
 /** Finishes a plan: notes how each source looked, for apply to compare. */

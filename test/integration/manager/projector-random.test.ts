@@ -5,6 +5,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {DiskFile, listFolder, locate, scanFolder} from "@/manager/folder-scanner"
+import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
 import {FolderState} from "@/manager/folder-state"
 import {findClashes, isUnder, pathKey, rebase} from "@/manager/paths"
 import {Projection} from "@/manager/projector"
@@ -108,7 +109,7 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     /** Stores some of the edits and makes each either its sample's content or a sample beside it. */
     async function recordEdits(): Promise<void> {
         const {edited} = await scanFolder(lab.folder, state)
-        const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
+        const located = locate((await listFolder(lab.folder, NOTHING_FOLLOWED)).files, state.entries.keys())
         for (const {path: name, base} of edited) {
             const file = located.get(name)
             const sample = records.get(base.id)
@@ -131,7 +132,7 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
     /** Another program writes the same content over several samples. */
     async function editAlike(): Promise<void> {
         const content = `alike ${++made} of seed ${seed}`
-        const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
+        const located = locate((await listFolder(lab.folder, NOTHING_FOLLOWED)).files, state.entries.keys())
         for (const {name} of located.values()) {
             if (random.chance(0.6)) {
                 await editFile(name, true, content)
@@ -186,7 +187,7 @@ async function live(seed: number, lab: SampleFolder): Promise<void> {
         const old = lab.read(name)
         const content = given ?? (secret ? `${++made}`.padStart(old.length, 'e') : `edit ${++made} of seed ${seed}`)
         if (settled) {
-            const located = locate((await listFolder(lab.folder)).files, state.entries.keys())
+            const located = locate((await listFolder(lab.folder, NOTHING_FOLLOWED)).files, state.entries.keys())
             const tracked = [...located].find(([, file]) => file.name === name)
             const id = tracked && state.entries.get(tracked[0])?.id
             if (id !== undefined) {

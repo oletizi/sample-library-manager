@@ -307,7 +307,8 @@ describe('samples whose file cannot be at its path yet', () => {
         lab.write('Drums/kick.wav', 'mine')
         const {head} = await library.status()
         const nothing: Plan = {operation: {kind: 'record'}, expectedHead: head, deltas: [], ingests: [], skipped: [],
-            settles: [], uncertain: [], comparison: null, sources: [], needsConfirmation: false, meta: {version: 1, kind: 'add', machine: 'm', summary: 'Nothing'}}
+            settles: [], uncertain: [], comparison: null, sources: [], metadataFiles: 0, needsConfirmation: false,
+            meta: {version: 1, kind: 'add', machine: 'm', summary: 'Nothing'}}
         expect(await library.apply(nothing)).toMatchObject({affected: 0, kept: ['Drums/kick.wav'], missing: []})
     })
 })
