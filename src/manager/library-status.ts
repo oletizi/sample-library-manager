@@ -97,6 +97,9 @@ export async function findWaiting(folder: string, records: ReadonlyMap<SampleId,
 }
 
 function findInTheWay(live: readonly SampleRecord[], unknown: readonly LibraryPath[]): readonly FileInTheWay[] {
+    if (unknown.length === 0) {
+        return []
+    }
     // By the rule that `record` has for them.
     const occupancy = occupancyOf(live)
     const pathOf = new Map(live.map(({id, path}) => [id, path]))

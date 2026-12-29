@@ -15,9 +15,14 @@ export const liveOf = (records: ReadonlyMap<SampleId, SampleRecord>): readonly S
 export const liveContents = (records: ReadonlyMap<SampleId, SampleRecord>): readonly Content[] =>
     contentsOf(new Map(liveOf(records).map(({content: {hash, size}}) => [hash, size])))
 
-/** By name and size, without reading them. */
+/**
+ * By name and size, without reading them. Both lists keep the order given. The store is asked in the order of the hashes, which is
+ * that of its folders: at random, a large library has the system look up the same folders again and again.
+ */
 export async function storedOf(store: BlobStore, contents: readonly Content[]):
     Promise<{held: readonly Content[]; lacking: readonly Content[]}> {
-    const isHeld = await mapLimited(contents, FILES_AT_ONCE, content => store.holds(content))
-    return {held: contents.filter((_, index) => isHeld[index]), lacking: contents.filter((_, index) => !isHeld[index])}
+    const ordered = [...contents].sort((a, b) => a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0)
+    const isHeld = await mapLimited(ordered, FILES_AT_ONCE, content => store.holds(content))
+    const found = new Set(ordered.filter((_, index) => isHeld[index]))
+    return {held: contents.filter(content => found.has(content)), lacking: contents.filter(content => !found.has(content))}
 }

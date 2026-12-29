@@ -89,11 +89,13 @@ export function createSyncing(deps: SyncDeps): Syncing {
     /** Merges all that was received, now or earlier, and has the folder follow. */
     const merge = (): Promise<Merged> => withLibrary(async () => {
         const finished = await pending.finish()
-        const before = await journal.records()
+        const from = await journal.head()
+        const before = await journal.records(from)
         const refused = new Map<string, string>()
         const results = await merging.mergeReceivedLocked((sender, {message}) => refused.set(sender, message))
         const head = await journal.head()
-        const records = await journal.records(head)
+        // What one change shows never alters.
+        const records = head === from ? before : await journal.records(head)
         const altered = alteredBetween(before, records)
         const missing = new Set(results.flatMap(result => result.missing))
         // What was kept of these is judged anew, by the merge and by the last look at the folder.
@@ -184,8 +186,9 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const sessions = [...all.filter(each => each.isArchive()), ...all.filter(each => !each.isArchive())]
 
         // Before anything that can take long or fail: what an archive has can no longer be lost here.
-        const ours = contentsOf(await journal.contents())
-        for (const session of sessions.filter(each => each.isArchive())) {
+        const archives = sessions.filter(each => each.isArchive())
+        const ours = archives.length === 0 ? [] : contentsOf(await journal.contents())
+        for (const session of archives) {
             await sendTo(session, ours)
         }
         for (const session of sessions) {
