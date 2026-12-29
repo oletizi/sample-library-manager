@@ -312,8 +312,8 @@ connected machine has the audio whole, `sync` names the samples, ends with exit 
 What was found damaged is noted in the file `damaged-audio` of the library data. If that file cannot be read or written, `status`, `sync` and
 `check` say so and go on; the exit code does not change for it. `check` makes a new one, or says that it cannot.
 
-A sync goes through the whole library each time, also if nothing has changed. With 20,000 small invented files that took 3 s, and with 260,000 a little over
-a minute, or 75 s if the other one is an [archive](#one-machine-keeps-everything). That was between two libraries on one computer; a real network
+A sync goes through the whole library each time, also if nothing has changed. With 20,000 small invented files that took 3 s, and with 260,000 it took
+40 s, or 55 s if the other one is an [archive](#one-machine-keeps-everything). That was between two libraries on one computer; a real network
 adds to it. More figures are in [Scale measurements](docs/scale-results.md).
 
 #### One machine keeps everything
