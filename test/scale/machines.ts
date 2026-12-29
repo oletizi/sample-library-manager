@@ -31,8 +31,8 @@ export interface Machines {
 
 /** What a command is called in the progress: the program, and what it was asked for. */
 function nameOf(command: string, args: readonly string[]): string {
-    const verb = args.map(word => / peer (\S+)/.exec(word)?.[1]).find(found => found !== undefined)
-        ?? args.find(word => !word.startsWith('-')) ?? ''
+    const verb = args.map(word => / '?peer'? '?([a-z-]+)/.exec(word)?.[1]).find(found => found !== undefined)
+        ?? args.find(word => !word.startsWith('-') && !word.includes('=')) ?? ''
     return `${path.basename(command)} ${path.basename(verb)}`
 }
 
