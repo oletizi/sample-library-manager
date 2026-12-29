@@ -2,9 +2,11 @@
 import path from "node:path"
 import {quoted} from "@/cli/args"
 import {plain} from "@/cli/plain"
+import {FolderScan} from "@/manager/folder-scanner"
 import {FileInTheWay} from "@/manager/library-status"
-import {isUnder} from "@/manager/paths"
+import {ancestors, isUnder, pathKey} from "@/manager/paths"
 import {isOnList} from "@/manager/skipped-files"
+import {LibraryPath} from "@/manager/types"
 
 /** One kind of files that are in the way. */
 interface Kind {
@@ -36,11 +38,12 @@ const SKIPPED: Kind = {
     commandsFor: old => [`mv -i ${quoted(old)} ${quoted('<a folder outside the library>')}`, 'sample-library sync'],
 }
 
+/** What has to go: if the sample needs the name of a folder that the file is in, it is that folder. */
+const toMove = ({path: file, samples: [sample]}: FileInTheWay): LibraryPath => file !== sample && isUnder(file, sample) ? sample : file
+
 /** Only absolute paths mean the same to the shell's mv and to us, wherever they are typed. */
-function commandLines(folder: string, {path: file, samples: [sample]}: FileInTheWay, {commandsFor}: Kind): readonly string[] {
-    // If the sample needs the name of a folder that the file is in, it is the folder that has to go.
-    return commandsFor(path.join(folder, file !== sample && isUnder(file, sample) ? sample : file))
-}
+const commandLines = (folder: string, file: FileInTheWay, {commandsFor}: Kind): readonly string[] =>
+    commandsFor(path.join(folder, toMove(file)))
 
 function line({path: file, samples: [sample, ...others]}: FileInTheWay): string {
     const more = others.length === 0 ? '' : ` and ${others.length} more`
@@ -48,20 +51,32 @@ function line({path: file, samples: [sample, ...others]}: FileInTheWay): string 
 }
 
 /** A title, every one of the files, and what to type about the first. */
-function groupOf(folder: string, files: readonly FileInTheWay[], kind: Kind): string[] {
+function groupOf(folder: string, files: readonly FileInTheWay[], kind: Kind, isShared: (file: FileInTheWay) => boolean): string[] {
     if (files.length === 0) {
         return []
     }
     // A name with control characters is not printed as it is, so a command with it would name something else.
-    const example = files.find(file => commandLines(folder, file, kind).every(command => plain(command) === command))
+    const alone = files.filter(file => !isShared(file))
+    const example = alone.find(file => commandLines(folder, file, kind).every(command => plain(command) === command))
+    const [shared] = files.filter(isShared)
     return [
         `${kind.title} (${files.length}):`, ...files.map(line),
-        ...example === undefined ? [`    ${kind.untypable}`]
+        ...example === undefined && alone.length === 0 ? [`    ${plain(toMove(shared))} holds other files too, which are told of apart. `
+            + 'See to those first, and then look at the status again']
+            : example === undefined ? [`    ${kind.untypable}`]
             : [`    For ${example.path}, type`, ...commandLines(folder, example, kind).map(command => `      ${command}`)],
     ]
 }
 
-export function inTheWayGroup(folder: string, files: readonly FileInTheWay[]): string[] {
+export function inTheWayGroup(folder: string, files: readonly FileInTheWay[], scan: FolderScan): string[] {
     const isSkipped = ({path: file}: FileInTheWay): boolean => isOnList(file, true)
-    return [...groupOf(folder, files.filter(file => !isSkipped(file)), OWN), ...groupOf(folder, files.filter(isSkipped), SKIPPED)]
+    const others = [...scan.unknown.filter(name => !isOnList(name, true)), ...scan.unsupported,
+        ...[...scan.edited, ...scan.unjudged, ...scan.unreadable].map(each => each.path)]
+    // A folder that is moved out of the library takes all with it, and what is the owner's own would be out of sight.
+    const holdsOthers = new Set(others.flatMap(name => ancestors(pathKey(name))))
+    const isShared = (file: FileInTheWay): boolean => toMove(file) !== file.path && holdsOthers.has(pathKey(toMove(file)))
+    return [
+        ...groupOf(folder, files.filter(file => !isSkipped(file)), OWN, () => false),
+        ...groupOf(folder, files.filter(isSkipped), SKIPPED, isShared),
+    ]
 }

@@ -1,5 +1,5 @@
 /** What is said about other machines. */
-import {group, localTime, noteLines} from "@/cli/output"
+import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
 import {sizeText} from "@/manager/sizes"
 import {Reading, TakenAudio} from "@/manager/join"
 import {MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
@@ -70,6 +70,7 @@ export function joinedLines({folder, samples, report: {machines, missing, kept, 
         ...machines.flatMap(machineLines),
         ...group(UNREAD, taken?.unreadable ?? []),
         ...group(NOWHERE, missing),
+        ...skippedByImport(missing),
         ...group(KEPT, kept),
         ...noteLines(damagedList),
         isWhole ? 'From now on, this exchanges changes with the other machine: sample-library sync'
@@ -83,6 +84,7 @@ export function syncLines({affected, machines, missing, missingOldVersions, kept
             : ['No other machine is connected. To add one, run: sample-library connect <address>'],
         affected === 0 ? 'Nothing changed here.' : `${some(affected, 'sample')} changed here.`,
         ...group(NOWHERE, missing),
+        ...skippedByImport(missing),
         ...group(OLD_NOWHERE, missingOldVersions, true),
         ...group(KEPT, kept),
         ...noteLines(damagedList),

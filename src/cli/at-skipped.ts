@@ -1,11 +1,12 @@
-/** Where a sample cannot be moved to because of what other programs left, of which neither the scan nor the plan of a move tells more. */
-import {constants} from "node:fs"
-import {access} from "node:fs/promises"
+/** What is on the disk where a sample was moved to elsewhere, and that the scan does not tell of, such as what other programs left. */
+import {constants, Dirent} from "node:fs"
+import {access, readdir} from "node:fs/promises"
 import path from "node:path"
 import {statsIfAllowed} from "@/cli/args"
 import {isUnreadable} from "@/manager/blob-store"
+import {errorCode} from "@/manager/files"
 import {ancestors} from "@/manager/paths"
-import {isOnList} from "@/manager/skipped-files"
+import {isOfFinder, isOnList} from "@/manager/skipped-files"
 import {LibraryPath} from "@/manager/types"
 
 /** Whether the names in it can be listed and looked at. */
@@ -31,4 +32,30 @@ export async function isAtSkipped(folder: string, place: LibraryPath): Promise<b
         }
     }
     return false
+}
+
+/** 'empty' is a folder with nothing in it, 'goes' one that is removed when all its samples are moved away, and 'stays' any other. */
+export type FolderOnDisk = 'empty' | 'goes' | 'stays'
+
+/** What a folder of the library holds. As when folders are removed, .DS_Store counts for nothing. */
+export async function lookInto(folder: string, place: LibraryPath, isSample: (name: LibraryPath) => boolean): Promise<FolderOnDisk> {
+    let entries: Dirent[]
+    try {
+        entries = (await readdir(path.join(folder, place), {withFileTypes: true})).filter(entry => !isOfFinder(entry))
+    } catch (e) {
+        if (errorCode(e) === 'ENOENT') {
+            return 'empty'
+        }
+        if (isUnreadable(e)) {
+            return 'stays'
+        }
+        throw e
+    }
+    for (const entry of entries) {
+        const name = `${place}/${entry.name}`
+        if (entry.isDirectory() ? await lookInto(folder, name, isSample) !== 'goes' : !isSample(name)) {
+            return 'stays'
+        }
+    }
+    return entries.length === 0 ? 'empty' : 'goes'
 }

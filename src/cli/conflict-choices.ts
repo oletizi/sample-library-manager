@@ -2,9 +2,9 @@
  * What the owner can type about a conflict. Each command does what is said of it as long as the library and its folder
  * are as they were when that was worked out. A sample with an edit that is not recorded cannot be deleted, so where that
  * would be needed, recording the edit is offered instead: it changes the conflict, and what can be done is then worked
- * out anew. What a folder holds besides files is not looked at, so one that is to be moved away stays if it has an empty
- * folder in it.
+ * out anew.
  */
+import {FolderOnDisk} from "@/cli/at-skipped"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {isUnder, pathKey} from "@/manager/paths"
@@ -30,8 +30,8 @@ export interface Surroundings {
     /** The live samples. */
     readonly samples: readonly SampleRecord[]
     readonly scan: FolderScan
-    /** Those of the other places of moved samples where a folder is on the disk, whatever it holds. */
-    readonly folders: ReadonlySet<LibraryPath>
+    /** Those of the other places of moved samples where a folder is on the disk, and what that holds. */
+    readonly folders: ReadonlyMap<LibraryPath, FolderOnDisk>
     /** Those of them where a file is that other programs left, or below one, or in a folder of theirs that is closed. The scan is silent about it. */
     readonly skipped: ReadonlySet<LibraryPath>
 }
@@ -104,10 +104,16 @@ function choicesToMove(sample: SampleRecord, to: LibraryPath, around: Surroundin
         case 'skipped':
             return [elsewhere('where a file of another program is in the way, or a folder of one that cannot be read')]
         case 'bare-folder':
-            return [elsewhere('where a folder is that holds no samples, unless you remove that first')]
-        case 'folder':
-            return [elsewhere('which is a folder with samples'),
-                {label: `to move that folder away and use ${to}`, steps: [{command: 'mv', path: to, to: null}, move]}]
+            return [elsewhere(around.folders.get(to) === 'empty' ? 'where a folder is that holds no samples, unless you remove that first'
+                : 'where a folder is that holds no samples, but other files or folders')]
+        case 'folder': {
+            const found = around.folders.get(to)
+            // The samples would leave it, but the folder would still be there.
+            return found === 'stays' ? [elsewhere('which is a folder with samples, and stays there without them, as it holds other files or folders too')]
+                : [elsewhere('which is a folder with samples'), ...found === 'empty' ? [] : [
+                    {label: `to move that folder away and use ${to}`, steps: [{command: 'mv', path: to, to: null}, move]} as const,
+                ]]
+        }
         case 'sample': {
             const {holder} = obstacle
             return [elsewhere(pathKey(holder) === pathKey(to) ? 'where another sample is' : `as ${holder} is a sample and not a folder`),

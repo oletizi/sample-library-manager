@@ -75,3 +75,31 @@ export async function runEveryChoice(lab: LibraryLab, codes: readonly number[] =
     }
     return printed
 }
+
+/** The commands that follow a line with the label in what status printed, each on a line of its own, with the owner's words in them. */
+export function commandsAfter(out: string, label: string, words: Readonly<Record<string, string>>): string[] {
+    const lines = out.split('\n')
+    const at = lines.findIndex(line => line.includes(label))
+    if (at === -1) {
+        throw new Error(`Nothing says ${label}: ${out}`)
+    }
+    const commands: string[] = []
+    for (const line of lines.slice(at + 1)) {
+        if (!/^ +(?:mv -i|sample-library) /.test(line)) {
+            break
+        }
+        commands.push(Object.entries(words).reduce((text, [word, own]) => text.replaceAll(word, own), line.trim()))
+    }
+    return commands
+}
+
+/** Types a command in a shell, in which sample-library is the command line under test. */
+export async function typeOn(lab: LibraryLab, command: string): Promise<void> {
+    const [, own] = /^sample-library (.*)$/.exec(command) ?? []
+    if (own === undefined) {
+        execFileSync('sh', ['-c', command], {stdio: ['ignore', 'pipe', 'pipe']})
+        return
+    }
+    const {code, err} = await cliOn(lab, ...wordsOf(own, 0))
+    expect({command, code, err}).toEqual({command, code: 0, err: ''})
+}

@@ -105,7 +105,8 @@ remove by hand stays in the library and is put back by the next change.
 The library notes in its data folder what it last wrote to the library folder. If that note is lost or damaged, it is
 made again from the files. A file whose audio its sample never had is then matched with the sample by its place only: it
 may be an edit of that sample, but also of another one, or a file of your own. `status` lists such files apart, with what
-to type if one is something else, and `record` asks before it takes one for an edit.
+to type if one is something else, and `record` asks before it takes one for an edit. One with a name that
+[other programs use](#files-of-other-programs) can only be taken in from outside the library folder, under another name.
 
 If a new file of yours has the name of a sample that is in the library, such as one that came from another machine, `record`
 leaves it alone and the sample is not in the folder. `status` shows how to give your file another name; once that is
@@ -155,7 +156,8 @@ Moving or deleting samples, or a whole folder of them, leaves the skipped files 
 
 A sample that is in the history under such a name, for example from a machine with another version of this program, stays a
 sample: it is shown in the folder, and `status`, `record`, `sync` and `check` treat it as any other. `mv` can give it, or a folder
-on this list, another name of this kind.
+on this list, another name of this kind. A sample with an ordinary name cannot get one, not even a conflict copy such as
+`desktop (conflict 1a2b3c4d).ini`, so listen to both before you delete `desktop.ini`.
 
 To skip more, add to the lists in `src/manager/skipped-files.ts`.
 
@@ -190,7 +192,8 @@ next `sync` or change.
 At the end it says whether the audio of every file in the older copy is in this machine's library, which it has checked by reading
 both, and whether an archive has confirmed that it has it too. [Files of other programs](#files-of-other-programs) are not read or
 taken in; if there are any, it gives their number and speaks of every other file. If a folder of theirs cannot be read, it names that,
-and says that what is in it is not known. If this machine is the archive, it says whether another one has. If a
+and says that what is in it is not known. That goes for your own files with such names too: to have one taken in, or its audio for a
+sample that lacks it, give it another name in the older copy first. If this machine is the archive, it says whether another one has. If a
 file came, went or changed while the older copy was read, it does not say that everything is here, but names what changed: leave the
 folder alone and compare again. Nor does it say so of a folder without files, such as that of a disk that is not connected.
 
@@ -258,7 +261,7 @@ kind, the commands that settle it; the others of that kind are settled in the sa
 | What happened | What you see | How to choose otherwise |
 |---|---|---|
 | A sample was edited on both machines | One version keeps the name, the other is beside it: `kick.wav` and `kick (conflict 1a2b3c4d).wav` | `rm` the version you do not want; `mv` the other to the name you want |
-| A sample was moved to different places | It is in one of them | `mv` it to the other. If another sample or a folder is there by now, `mv` or `rm` that first, or choose a new place |
+| A sample was moved to different places | It is in one of them | `mv` it to the other. If another sample or a folder is there by now, `mv` or `rm` that first, or choose a new place, as you must where files of other programs keep the folder |
 | Two different samples got the same name, or one got the name of a folder | One keeps the name, the other is renamed: `new (conflict 5e6f7a8b).wav` | `mv` it to a name of your choice |
 | The same audio got the same name on both | It is kept once | Nothing to choose |
 | A sample was edited, or settled with `resolve`, on one machine and deleted on another | The sample is kept, with the edit if there was one | `rm` it |

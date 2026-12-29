@@ -6,7 +6,7 @@ import {
     helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
     requireChangeForm, statsIfAllowed, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
-import {isAtSkipped} from "@/cli/at-skipped"
+import {FolderOnDisk, isAtSkipped, lookInto} from "@/cli/at-skipped"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
@@ -24,7 +24,7 @@ import {findFolder, layoutFor, LibraryConfig, loadConfig, statsIfAny} from "@/ma
 import {isUnder, pathKey} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
-import {NO_METADATA} from "@/manager/skipped-files"
+import {NO_METADATA, requireOwnName} from "@/manager/skipped-files"
 import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId, SkippedMetadata} from "@/manager/types"
 
 export type {CliIo} from "@/cli/context"
@@ -155,8 +155,8 @@ async function requireNewPath({args}: Context, library: SampleLibrary, from: Lib
     Promise<void> {
     const [typedFrom, typedTo] = args.positionals
     // A slash at the end asks for the sample to go into a folder of that name, even one that is not there yet.
-    const isIntoNew = typedTo.endsWith('/')
-        && (await library.list(from)).some(record => pathKey(record.path) === pathKey(from))
+    const isSample = (await library.list(from)).some(record => pathKey(record.path) === pathKey(from))
+    const isIntoNew = typedTo.endsWith('/') && isSample
     // Only the letter case changes, or a folder would go into itself, which the plan refuses.
     if (!isIntoNew && to !== '' && isUnder(to, from)) {
         return
@@ -170,6 +170,8 @@ async function requireNewPath({args}: Context, library: SampleLibrary, from: Lib
         if (target === from) {
             throw new ManagerError('NOTHING_TO_DO', `${JSON.stringify(from)} is there already`, [from])
         }
+        // What it would suggest is refused.
+        requireOwnName(target, isSample, from)
         const marker = typedFrom.startsWith('-') || meant.startsWith('-') ? ['--'] : []
         throw new ManagerError('PATH_TAKEN', `${JSON.stringify(typedTo)} names a folder, and mv takes the whole new path. `
             + `Did you mean: ${['sample-library mv', ...marker, quoted(typedFrom), quoted(meant)].join(' ')}`, [to])
@@ -245,24 +247,25 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
     return done(changes, changes.flatMap(changeLines))
 }
 
-const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Set(), skipped: new Set()}
-
+const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Map(), skipped: new Set()}
 
 /** What decides what can be typed about conflicts, which is all that it is for. */
 async function surroundings(library: SampleLibrary, conflicts: readonly Conflict[]): Promise<Omit<Surroundings, 'scan'>> {
     if (conflicts.length === 0) {
         return NOTHING_AROUND
     }
-    const [folders, skipped] = [new Set<LibraryPath>(), new Set<LibraryPath>()]
+    const samples = await library.list()
+    const isThere = new Set(samples.map(sample => pathKey(sample.path)))
+    const [folders, skipped] = [new Map<LibraryPath, FolderOnDisk>(), new Set<LibraryPath>()]
     for (const place of conflicts.flatMap(conflict => conflict.kind === 'moved-twice' ? conflict.others : [])) {
         if ((await statsIfAllowed(path.join(library.folder, place)))?.isDirectory()) {
-            folders.add(place)
+            folders.set(place, await lookInto(library.folder, place, name => isThere.has(pathKey(name))))
         }
         if (await isAtSkipped(library.folder, place)) {
             skipped.add(place)
         }
     }
-    return {samples: await library.list(), folders, skipped}
+    return {samples, folders, skipped}
 }
 
 /** Shows who this machine is, after setting its role if one was asked for. */

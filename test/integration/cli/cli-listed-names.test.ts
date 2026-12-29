@@ -6,7 +6,7 @@ import {LibraryPath} from "@/manager/types"
 import {carryOut, createLibraryLab, LibraryLab, listed} from "../manager/library-lab"
 import {recordAs} from "../manager/skipped-lab"
 import {copyName, createTwin, edit, expectBoth, inHashOrder, pull} from "../manager/twin-lab"
-import {cliOn, conflictsOf, Printed, runEveryChoice} from "./printed-commands"
+import {cliOn, conflictsOf, Printed, printedIn, runEveryChoice} from "./printed-commands"
 
 jest.setTimeout(120_000)
 
@@ -133,6 +133,56 @@ describe('moved twice', () => {
         expect(commandsOf(await runEveryChoice(ours))).toEqual([[`resolve ${at}`], [`mv ${at} ${to}`]])
     })
 
+    /** The other place is a folder with a sample of ours. */
+    async function moveToFolder(): Promise<{at: LibraryPath; to: LibraryPath}> {
+        const places = await moveBoth('p', 'q')
+        await carryOut(await ours.open(), {kind: 'add', sources: [ours.writeOutside('x.wav', 'x')], into: `${places.to}/Deep`})
+        return places
+    }
+
+    it.each(['Deep/x.wav.asd', 'Thumbs.db', 'Deep/PAResources/a.png', 'Ableton Project Info/a.cfg'])(
+        'and the other is a folder with samples and with %s, which keeps it there: another place is offered', async left => {
+            const {at, to} = await moveToFolder()
+            ours.write(`${to}/${left}`, 'of another program')
+            const printed = await runEveryChoice(ours)
+            expect(commandsOf(printed)).toEqual([[`resolve ${at}`], [`mv ${at} <new path>`]])
+            expect(printed[1].label).toContain(`${to}, which is a folder with samples, and stays there without them, as it holds other files`)
+            expect(ours.read(`${to}/${left}`)).toBe('of another program')
+        })
+
+    it('and the other is a folder with samples and an empty or a closed skipped folder: another place is offered', async () => {
+        const {at, to} = await moveToFolder()
+        const folder = path.join(ours.folder, to, 'PAResources')
+        fs.mkdirSync(folder)
+        const wanted = [[`resolve ${at}`], [`mv ${at} <new path>`]]
+        expect(commandsOf(await runEveryChoice(ours))).toEqual(wanted)
+        ours.write(`${to}/PAResources/a.png`, 'art')
+        fs.chmodSync(folder, 0)
+        try {
+            expect(commandsOf(printedIn((await cliOn(ours, 'status')).out))).toEqual(wanted)
+        } finally {
+            fs.chmodSync(folder, 0o755)
+        }
+    })
+
+    it('and the other is a folder with nothing but samples and .DS_Store: it can be moved away', async () => {
+        const {at, to} = await moveToFolder()
+        ours.write(`${to}/.DS_Store`, 'finder')
+        ours.write(`${to}/Deep/.DS_Store`, 'finder')
+        expect(commandsOf(await runEveryChoice(ours))).toEqual([
+            [`resolve ${at}`], [`mv ${at} <new path>`], [`mv ${to} <new path>`, `mv ${at} ${to}`],
+        ])
+    })
+
+    it('and the other is a folder with nothing but skipped files: it is not said to remove that', async () => {
+        const {at, to} = await moveBoth('p', 'q')
+        ours.write(`${to}/x.asd`, 'warp')
+        const printed = await runEveryChoice(ours)
+        expect(commandsOf(printed)).toEqual([[`resolve ${at}`], [`mv ${at} <new path>`]])
+        expect(printed[1].label).toContain('where a folder is that holds no samples, but other files')
+        expect(printed[1].label).not.toContain('remove')
+    })
+
     it('to a name on the list and another one: only a sample with such a name can get another', async () => {
         const seen = new Set<string>()
         for (const [one, other] of [['a.asd', 'z.wav'], ['z.asd', 'a.wav']]) {
@@ -152,6 +202,25 @@ describe('moved twice', () => {
         }
         expect(seen).toEqual(new Set(['.asd', '.wav']))
     })
+})
+
+it('two samples with one such name, one deleted where the other machine edited it, and one that came twice: all that is offered works', async () => {
+    await put(ours, 'Drums/a.asd')
+    await recordAs(theirs, 'pad.wav', 'Drums/a.asd')
+    await exchange()
+    expect(await conflictsOf(ours)).toMatchObject([{kind: 'name-taken'}])
+    expect(commandsOf(await runEveryChoice(ours))).toHaveLength(2)
+    await carryOut(await ours.open(), {kind: 'resolve', path: ''})
+    await pull(theirs, ours)
+    await edit(ours, 'Drums/a.asd', 'edited')
+    await carryOut(await theirs.open(), {kind: 'delete', path: 'Drums/a.asd'})
+    for (const lab of [ours, theirs]) {
+        await carryOut(await lab.open(), {kind: 'add', sources: [lab.writeOutside('same.wav', 'alike')], into: ''})
+        await recordAs(lab, 'same.wav', 'PAResources/same.wav')
+    }
+    await exchange()
+    expect((await conflictsOf(ours)).map(({kind}) => kind).sort()).toEqual(['edited-and-deleted', 'same-sample'])
+    expect(commandsOf(await runEveryChoice(ours))).toHaveLength(3)
 })
 
 describe('a skipped file is where the library has a sample', () => {

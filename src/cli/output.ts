@@ -149,7 +149,7 @@ const ABSENT = 'Missing from the folder; they are still in the library, and the 
 const LOST = 'Missing from the folder, and cannot be put back, as their stored audio is missing or damaged; they are still in the '
     + 'library, without their audio'
 
-const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
+const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it; one that another program left can only be moved), the file is locked or '
     + 'its folder read-only (unlock it), its file cannot be read, or the audio is missing (run: sample-library check). The next change '
     + 'tries again'
 const BEHIND = 'Not up to date in the folder, as there is a file or folder that cannot be read at their path or above it. The '
@@ -219,7 +219,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain)),
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
             + 'use sample-library mv, not the Finder)', unknown.filter(name => !isInTheWay.has(name)), true),
-        ...inTheWayGroup(folder, inTheWay),
+        ...inTheWayGroup(folder, inTheWay, scan),
         ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files, or names that are too long or unusable); rename or remove them',
             unsupported, true),
@@ -249,6 +249,13 @@ const OLD_AWAY = 'Only for your information: audio of older versions or deleted 
 const OLD_LOST = 'Audio of older versions or deleted samples that is not on this machine, so undo and restore cannot bring it back. If '
     + 'another machine has it, connect that and run: sample-library sync --all-versions'
 
+/** What else it takes to get the audio of these samples with `import`, which goes by content and not by name. */
+export function skippedByImport(samples: readonly LibraryPath[]): string[] {
+    const example = samples.find(name => isOnList(name, true))
+    return example === undefined ? [] : [`  An import skips files with names that other programs use, such as ${example}. To take the audio of one from an `
+        + 'older copy, first give the file there another name, such as one that ends in .wav, in a folder with another name too if need be. Only the audio counts']
+}
+
 const DAMAGED = 'Stored audio that is damaged or unreadable; to fetch it from a connected machine that has it, run: sample-library sync; to '
     + 'take it from an older copy of the samples instead, run: sample-library import <old folder>'
 
@@ -273,6 +280,7 @@ export function checkLines(report: CheckReport): string[] {
         ...group('Stored audio that is missing', missing),
         ...group(DAMAGED, damaged),
         ...group('Samples affected by that', affected),
+        ...skippedByImport(damaged.length === 0 ? [] : affected),
         ...group(needsEveryVersion ? OLD_LOST : OLD_AWAY, oldVersions, !needsEveryVersion),
         ...group('Problems in the history', journal),
         ...group('Problems with the list of other machines', machines),

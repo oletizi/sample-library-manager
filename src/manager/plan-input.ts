@@ -7,9 +7,10 @@ import {identity, mapLimited} from "@/manager/files"
 import {DiskFile, FolderListing, FolderScan, listFolder, locate, scanListing} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Layout, statsIfAny} from "@/manager/layout"
+import {isUnder} from "@/manager/paths"
 import {DraftPlan} from "@/manager/planner"
 import {isRecordablePath} from "@/manager/record"
-import {followedIn, isSkippedFile, isSkippedFolder, metadataOf, nameSkipped, NOTHING_FOLLOWED, SkippedNames} from "@/manager/skipped-files"
+import {followedIn, isOnList, isSkippedFile, isSkippedFolder, metadataOf, nameSkipped, NOTHING_FOLLOWED, SkippedNames} from "@/manager/skipped-files"
 import {Ingest, LibraryPath, Plan, SampleId, SampleRecord, Seen, SkippedMetadata} from "@/manager/types"
 import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
@@ -100,7 +101,9 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     const usable = given.filter(source => !unsupported.includes(source))
     // A link above a source is fine. The real name also has the letter case that is on the disk.
     const real = await mapLimited(usable, FILES_AT_ONCE, source => realpath(source))
-    await requireOutside(real, layout, 'Only files outside the library can be added; use record for those in its folder')
+    const isSkippedInside = real.some(source => isUnder(source, layout.folder) && [true, false].some(isFile => isOnList(path.relative(layout.folder, source), isFile)))
+    await requireOutside(real, layout, 'Only files outside the library can be added; use record for those in its folder'
+        + (isSkippedInside ? ' (record skips files with names that other programs use, unless they are samples already)' : ''))
 
     const files: NewFile[] = []
     const closed: string[] = []

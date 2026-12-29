@@ -250,7 +250,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
                 + `this on ${address}: sample-library sync. Then run it here again. (${error.message})`
             : `${address} refuses the history of this machine: ${error.message}. If this machine cannot be put in order, have it join `
                 + 'the library again, into a new folder, through a machine whose history is in order: sample-library join <address> --to '
-                + '<new folder>. Then take over what was not sent yet from the old folder with: sample-library import <old folder>'
+                + '<new folder>. Then take over what was not sent yet from the old folder with: sample-library import <old folder>. That skips files with names '
+                + 'that other programs use, such as .asd, also if they are samples: give those another name in the old folder first'
     }
 
     return {

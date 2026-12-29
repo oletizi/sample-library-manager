@@ -1,6 +1,7 @@
 /** What status says while another command moves files in the folder: it takes no lock, so its two looks can differ. */
 import fs from "node:fs"
 import path from "node:path"
+import {FolderOnDisk} from "@/cli/at-skipped"
 import {statusLines} from "@/cli/output"
 import {LibraryStatus} from "@/manager/library-status"
 import {createLibraryLab, carryOut, filesIn, LibraryLab, stoppingAt, stopped} from "./library-lab"
@@ -40,7 +41,7 @@ jest.mock('node:fs/promises', () => {
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub', 'old.wav': 'old'}
 const AFTER = {'Kit/kick.wav': 'kick 2', 'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub', 'hat.wav': 'hat'}
 
-const NOTHING_AROUND = {samples: [], folders: new Set<string>(), skipped: new Set<string>()}
+const NOTHING_AROUND = {samples: [], folders: new Map<string, FolderOnDisk>(), skipped: new Set<string>()}
 
 let committed: LibraryLab
 let theirs: LibraryLab
