@@ -192,7 +192,7 @@ machine open too. It has also made the move before the seventh row, and the undo
 rows seven to nine is an upper bound for such a sync, not what it needs by itself.
 
 | step | 20,000: seconds | 20,000: program / git / other machine MiB | 260,000: seconds | 260,000: program / git / other machine MiB |
-| --- | ---: | ---: / ---: / ---: | ---: | ---: / ---: / ---: |
+| --- | ---: | ---: | ---: | ---: |
 | first sync, both alike | 4.40 | 332 / 12 / 84 | 56.04 | 1698 / 115 / 940 |
 | sync with nothing to do | 3.19 | 334 / 12 / 46 | 49.90 | 1716 / 115 / 142 |
 | status, another machine known | 0.62 | 354 / 12 / 0 | 10.06 | 1716 / 114 / 0 |
@@ -201,7 +201,7 @@ rows seven to nine is an upper bound for such a sync, not what it needs by itsel
 | status, an archive known | 2.47 | 463 / 14 / 0 | 13.53 | 1916 / 115 / 0 |
 | sync after the other machine moved 70% | 18.90 | 463 / 21 / 125 | 223.99 | 2352 / 203 / 942 |
 | sync that sends such a move | 9.00 | 523 / 31 / 167 | 95.92 | 2352 / 249 / 1125 |
-| the other machine takes that in with its own sync | 12.45 | 661 / 14 / 2 | 172.45 | 2595 / 179 / 2 |
+| the other machine takes that in with its own sync | 14.50 | 523 / 16 / 2 | 189.08 | 2352 / 186 / 2 |
 | join without audio: no machine has any | 7.64 | 402 / 13 / 118 | 96.34 | 1575 / 172 / 729 |
 | join, all audio fetched (19,000 files) | 101.15 | 482 / 19 / 143 | not measured | |
 | join with `--audio-from`: 17,092 files from the older copy, 1,908 fetched | 88.72 | 482 / 18 / 126 | not measured | |
@@ -244,7 +244,8 @@ About 6 s of either is looking at the folder.
 
 After that a sync began to tell how many files of the folder are not recorded, for which it looks at the whole folder and reads the records once more.
 Run again at 260,000 with that (0b017a5), once, a sync with nothing to do took 49.90 s, which is about 10 s
-more, and 64.81 s with an archive. So the latter is over the 60 s again. At 20,000 it took 3.19 s, and 4.89 s with an archive.
+more, and 64.81 s with an archive. So the latter is over the 60 s again. At 20,000 it took 3.19 s, and 4.89 s
+with an archive; that run began under a higher load, of 6 to 12.
 
 ## Not measured for syncing
 
