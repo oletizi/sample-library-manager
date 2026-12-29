@@ -350,10 +350,10 @@ Then about the other machines. `status` asks none of them, so it tells what was 
 - of which samples no archive has confirmed every version. It has confirmed only what it has checked itself after it came
 - that there is no archive, if none is known
 
-#### A machine is lost, wiped, restored or refused
+#### Before you wipe or sell a machine
 
-**Before you wipe, sell or give away a machine**, bring all that is recorded on it, older versions included, to one that stays. Here that is
-`studio`. If you have an archive that stays and is in reach, take that one.
+Bring all that is recorded on it, older versions included, to one that stays. Here that is `studio`. If you have an archive that stays and is in
+reach, take that one.
 
 1. On `studio`: `sample-library machine --archive`, if it is not the archive yet. It needs space for every version.
 2. On the machine that goes: `sample-library machine --no-archive`. From then on its `status` counts only what others have.
@@ -363,18 +363,26 @@ Then about the other machines. `status` asks none of them, so it tells what was 
 4. There: `sample-library sync studio`. It has to end with 0, so not with "Not everything was done" or files left as they were.
 5. There: `sample-library status` again. It has to say "Nothing unrecorded.", show `studio` as an archive, and list no changes that no other machine
    has, and no samples of which no archive has every version.
-6. On `studio`: `sample-library sync`, then `sample-library check`. The sync has to end with 0, and `check` has to say that everything is in order, or
-   name only files in the folder of `studio` that are not recorded.
+6. On `studio`: `sample-library sync`, then `sample-library check`. The sync may end with 4 only because another machine was not reached. `check` has to
+   end with 0.
+7. Wipe the machine. Then run `sample-library disconnect <machine>` on each machine that knew it, and connect those that knew only that one to another.
 
-If another machine is out of reach, or an older version is lost, steps 5 and 6 can still name older versions; in step 6, `sync` then ends with 4 and
-`check` with 1. If step 4 ended with 0, the machine that goes had no whole copy of these either, so wiping it does not lose them. To get them, sync `studio` with the machine that has them.
+**Do not wipe it as long as one of these steps does not end as it should.** What `check` names may be whole only on the machine that goes, even if
+step 4 ended with 0. Do this first:
 
-These are not covered, so copy them yourself if you want them:
+- Do steps 4 to 6 again. If a stored copy on `studio` was damaged, only its `check` found that out, and the next sync brings a whole one.
+- Sync `studio` with the other machines, also with those that were out of reach.
+- If present samples are affected, their files in the sample folder of the machine that goes may still be whole. Copy that folder to `studio`, and
+  [`import`](#an-older-copy) it there.
 
-- [files of other programs](#files-of-other-programs), such as `.asd` files with warp markers
-- files outside the library folder, also a [last copy](#sync) that you moved out of it
+If something is still named, keep the machine, or accept that this audio may be lost.
 
-Machines that were connected only to the one that goes have to be connected to another one.
+Files of [other programs](#files-of-other-programs), such as `.asd` files with warp markers, and files outside the library folder, such as a
+[last copy](#sync) that you moved out of it, are not covered. Copy them yourself.
+
+If you keep the machine after all, and it is to be an archive again, run `sample-library machine --archive` on it, and then `sync`.
+
+#### A machine is lost, wiped, restored or refused
 
 - **Lost or sold:** what was recorded and synced there is on the others, but older versions only on an archive; the rest is gone.
   If you have a backup of the machine with its library data, restore that, as below. If not, run `sample-library disconnect <machine>` on each
