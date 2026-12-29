@@ -8,7 +8,7 @@ import {flushPath, mapLimited} from "@/manager/files"
 import {DiskFile, FolderListing, listFolder, requireNoneGone} from "@/manager/folder-scanner"
 import {FolderEntry, saveState} from "@/manager/folder-state"
 import {createJournal} from "@/manager/journal/git-journal"
-import {partialOf} from "@/manager/joining-file"
+import {aboutUnfinished, partialOf, unfinishedJoin} from "@/manager/joining-file"
 import {dataLayout, findFolder, Layout, onOtherDisk, statsIfAny} from "@/manager/layout"
 import {withLock} from "@/manager/lock"
 import {requireMachineName, saveMachine} from "@/manager/machine-file"
@@ -37,10 +37,19 @@ function alreadyExists({data, folder}: Layout): ManagerError {
     return new ManagerError('ALREADY_EXISTS', `${folder} is a library already: ${data} exists`, [data])
 }
 
+/** Refuses where a join was begun and not finished: what that has fetched would be lost, and it could not go on. */
+async function requireNoJoin(layout: Layout): Promise<void> {
+    const left = await unfinishedJoin(layout)
+    if (left !== null) {
+        throw new ManagerError('ALREADY_EXISTS', aboutUnfinished(layout, left, 'Now a new library was to be made there'), [left.dir])
+    }
+}
+
 /** The files to import, with the size and time they have before anything is copied. */
 async function filesToImport(folder: string): Promise<Pick<FolderListing, 'files' | 'skipped'>> {
     const listing = await listFolder(folder, NOTHING_FOLLOWED)
     const {files, skipped} = listing
+    requireNoneGone(listing.gone, folder)
     // One whose name is too long is ordinary audio, which the owner may not be able to rename at once. It is left out,
     // and status lists it.
     const unsupported = listing.unsupported.filter(name => !hasTooLongName(name))
@@ -49,7 +58,6 @@ async function filesToImport(folder: string): Promise<Pick<FolderListing, 'files
             + `removed or renamed first: ${unsupported.map(name => JSON.stringify(name)).join(', ')}`, unsupported)
     }
     const unreadable = [...listing.unreadable, ...await findUnreadable(folder, files.map(({name}) => name))]
-    requireNoneGone(listing.gone, folder)
     if (unreadable.length > 0) {
         throw cannotRead(unreadable, 'move it out of this folder')
     }
@@ -143,6 +151,7 @@ export async function makeLibrary(
     if (await exists(layout)) {
         throw alreadyExists(layout)
     }
+    await requireNoJoin(layout)
     const {files, skipped} = await filesToImport(layout.folder)
     options.onSkipped?.(metadataOf(skipped))
 
@@ -155,6 +164,8 @@ export async function makeLibrary(
             await rm(lock, {force: true})
             throw alreadyExists(layout)
         }
+        // Again, as one can have begun and stopped meanwhile.
+        await requireNoJoin(layout)
         await removeCopies(runner, partial)
         await mkdir(partial)
         try {

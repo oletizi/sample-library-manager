@@ -4,10 +4,11 @@ import fs from "node:fs"
 import path from "node:path"
 import {CommandRunner} from "@/manager/process"
 import {Ran} from "../cli/cli-lab"
-import {runner, stoppingAt} from "../manager/library-lab"
+import {initLibrary} from "@/manager/sample-library"
+import {depsWith, refusal, runner, stoppingAt} from "../manager/library-lab"
 import {edit} from "../manager/twin-lab"
 import {timesAsked, withProgram} from "./audio-lab"
-import {cliWith, HALFWAY, idOfUnfinished, joinCli, joinWords, leftBeside, memberNames, noFetch, oldCopy} from "./join-lab"
+import {cliWith, HALFWAY, idOfUnfinished, joinCli, joinWords, leftBeside, memberNames, noFetch, oldCopy, pictureOf} from "./join-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {createSyncLab, expectSame, FILES, KICK, SyncLab} from "./sync-lab"
 
@@ -150,6 +151,41 @@ describe('the command for going on', () => {
         await cliWith(machines, laptop, deps, ...joinWords(laptop, studio))
         expect((await lab.cli(laptop, ...joinWords(laptop, studio).filter(word => !['--name', 'laptop'].includes(word)))).code).toBe(0)
         expect(await (await laptop.open()).machine()).toMatchObject({name: 'laptop'})
+    })
+})
+
+describe('init where a join was stopped before the library was there', () => {
+    const lookAt = ({root}: LabMachine): object => pictureOf(root)
+
+    it('is refused and removes nothing, and says how to go on with the join, which works', async () => {
+        const laptop = lab.newcomer('laptop')
+        await cliWith(machines, laptop, {runner: noFetch}, ...joinWords(laptop, studio))
+        const id = idOfUnfinished(laptop)
+        expect(id).not.toBeNull()
+        fs.mkdirSync(laptop.folder, {recursive: true})
+        const before = lookAt(laptop)
+        const {code, err} = await lab.cli(laptop, 'init', laptop.folder, '--accept-double-space')
+        expect(code).toBe(1)
+        expect(err).toContain(`There is an unfinished join in ${laptop.data}.partial`)
+        expect(lookAt(laptop)).toEqual(before)
+        expect((await lab.cli(laptop, ...commandIn(err))).code).toBe(0)
+        expect(laptop.id).toBe(id)
+        await expectSame(FILES, studio, laptop)
+    })
+
+    it('is refused too if the join began while init read the folder', async () => {
+        const laptop = lab.newcomer('laptop')
+        await cliWith(machines, laptop, {runner: noFetch}, ...joinWords(laptop, studio))
+        const [partial, away] = [`${laptop.data}.partial`, path.join(laptop.root, 'away')]
+        fs.mkdirSync(laptop.folder, {recursive: true})
+        const before = pictureOf(partial)
+        fs.renameSync(partial, away)
+        const making = initLibrary(laptop.folder, {
+            machineName: 'laptop', acceptDoubleSpace: true, onSkipped: () => fs.renameSync(away, partial),
+        }, depsWith())
+        expect(await refusal(making)).toMatchObject({code: 'ALREADY_EXISTS', details: [partial]})
+        expect(pictureOf(partial)).toEqual(before)
+        expect((await joinCli(lab, laptop, studio)).code).toBe(0)
     })
 })
 

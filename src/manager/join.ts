@@ -6,14 +6,14 @@
 import {randomUUID} from "node:crypto"
 import {lstat, mkdir, readdir, realpath, rename, rm, stat} from "node:fs/promises"
 import path from "node:path"
-import {shellWord} from "@/manager/addresses"
+
 import {ManagerError} from "@/manager/errors"
 import {freeBytesOf, removeCopies} from "@/manager/file-cloner"
 import {deviceOf, flushPath} from "@/manager/files"
 import {saveState} from "@/manager/folder-state"
 import {createJournalFrom} from "@/manager/journal/git-journal"
 import {
-    dropJoining, Joining, partialOf, saveJoining, unfinishedJoin, UnfinishedJoin,
+    aboutUnfinished, dropJoining, Joining, partialOf, saveJoining, unfinishedJoin, UnfinishedJoin,
 } from "@/manager/joining-file"
 import {dataLayout, Layout, layoutFor, onOtherDisk, statsIfAny} from "@/manager/layout"
 import {exists, flushTree, makingLock, probeDisk, requireAccepted, requireOneDisk} from "@/manager/library-init"
@@ -109,18 +109,6 @@ async function requireEmpty({folder}: Layout): Promise<void> {
     }
 }
 
-/** What to do about an unfinished join that is in the way of another one, and why it is. The command is last, to be copied. */
-export function aboutUnfinished({folder}: Layout, left: UnfinishedJoin, why: string): string {
-    const {dir, isMember, machine, address, program, name, audioFrom, acceptDoubleSpace} = left
-    // In one piece with its option, a value can begin with a hyphen.
-    const again = [
-        `sample-library join ${address} --program=${shellWord(program)} --to=${shellWord(folder)} --name=${shellWord(name)}`,
-        ...audioFrom === null ? [] : [`--audio-from=${shellWord(audioFrom)}`],
-        ...acceptDoubleSpace ? ['--accept-double-space'] : [],
-    ].join(' ')
-    return `There is an unfinished join in ${dir}, of the library on ${JSON.stringify(machine.name)} (${address}). ${why}. To give that join `
-        + `up, move ${dir}${isMember ? ` and ${folder}` : ''} away first. To go on with it, run: ${again}`
-}
 
 /** Refuses to go on with a join through another machine than the one that it was begun with. */
 function requireSame(layout: Layout, left: UnfinishedJoin, {address}: PeerAddress, {library, machine}: Hello): void {

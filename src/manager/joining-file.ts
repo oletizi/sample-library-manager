@@ -1,6 +1,7 @@
 /** What a join leaves of itself until it is finished, by which it is known again when it is run once more. */
 import {lstat, readFile, rm} from "node:fs/promises"
 import path from "node:path"
+import {shellWord} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, replaceFile} from "@/manager/files"
 import {CHANGE_ID} from "@/manager/journal/change-meta"
@@ -31,6 +32,19 @@ export interface UnfinishedJoin extends Joining {
     readonly dir: string
     /** Whether the library is there already under its name, and only its audio and folder have to be completed. */
     readonly isMember: boolean
+}
+
+/** What to do about an unfinished join that is in the way of what was asked for, and why it is. The command is last, to be copied. */
+export function aboutUnfinished({folder}: Pick<Layout, 'folder'>, left: UnfinishedJoin, why: string): string {
+    const {dir, isMember, machine, address, program, name, audioFrom, acceptDoubleSpace} = left
+    // In one piece with its option, a value can begin with a hyphen.
+    const again = [
+        `sample-library join ${address} --program=${shellWord(program)} --to=${shellWord(folder)} --name=${shellWord(name)}`,
+        ...audioFrom === null ? [] : [`--audio-from=${shellWord(audioFrom)}`],
+        ...acceptDoubleSpace ? ['--accept-double-space'] : [],
+    ].join(' ')
+    return `There is an unfinished join in ${dir}, of the library on ${JSON.stringify(machine.name)} (${address}). ${why}. To give that join `
+        + `up, move ${dir}${isMember ? ` and ${folder}` : ''} away first. To go on with it, run: ${again}`
 }
 
 /** Where the library data is made. It gets its name only when it is whole. */
