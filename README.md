@@ -222,8 +222,9 @@ that time, also with `--dry-run`: other commands that change it, and the part of
 Machines sync over SSH, directly with each other. There is no server in between: any machine can sync with any other that it can
 reach, and one connection serves both directions. Nothing has been tried between real machines yet, so begin with a copy.
 
-Do not copy `Samples.library-data` to a second computer as a short cut: such a copy is refused when it syncs. Use `join`, which can take
-the audio from a copy of the samples.
+Do not copy `Samples.library-data` to a second computer as a short cut: such a copy is refused when it syncs with the first. Use `join`, which can
+take the audio from a copy of the samples. Only if the first computer is no longer in use may another one
+[take its place](#a-machine-is-lost-wiped-restored-or-refused) with its library data.
 
 #### Set up another machine
 
@@ -351,22 +352,45 @@ Then about the other machines. `status` asks none of them, so it tells what was 
 
 #### A machine is lost, wiped, restored or refused
 
-**Before you wipe, sell or give away a machine**, run `sample-library status` on it. Only what is recorded and synced is on the others, so run
-`record` and `sync` until `status` shows nothing unrecorded and no change that no other machine has, and `sync` ends with 0. If it is the archive,
-mark another machine with `machine --archive` and run `sync` there first, so that it gets the older versions.
+**Before you wipe, sell or give away a machine**, bring all that is recorded on it, older versions included, to one that stays. Here that is
+`studio`. If you have an archive that stays and is in reach, take that one.
 
-- **Lost or sold:** what was recorded and synced there is on the others; the rest is gone. If you have a backup of the machine with its library
-  data, restore that, as below. If not, run `sample-library disconnect <machine>` on each machine that knew it. Its changes stay in the history.
-  If it was the archive, mark another machine with `machine --archive` and sync; versions that only the lost one had are gone.
+1. On `studio`: `sample-library machine --archive`, if it is not the archive yet. It needs space for every version.
+2. On the machine that goes: `sample-library machine --no-archive`. From then on its `status` counts only what others have.
+3. There: `sample-library status`. If it does not list `studio` under "Other machines", run `sample-library connect studio`, for which
+   `ssh studio` has to [work from here](#set-up-another-machine). If no machine is connected, nothing is sent, and `status` does not warn of it.
+   If it lists unrecorded files, run `sample-library record`.
+4. There: `sample-library sync studio`. It has to end with 0, so not with "Not everything was done" or files left as they were.
+5. There: `sample-library status` again. It has to say "Nothing unrecorded.", show `studio` as an archive, and list no changes that no other machine
+   has, and no samples of which no archive has every version.
+6. On `studio`: `sample-library sync`, then `sample-library check`. The sync has to end with 0, and `check` has to say that everything is in order, or
+   name only files in the folder of `studio` that are not recorded.
+
+If another machine is out of reach, or an older version is lost, steps 5 and 6 can still name older versions, and end with 4 and 1. If step 4 ended with 0,
+the machine that goes had no whole copy of these either, so wiping it does not lose them. To get them, sync `studio` with the machine that has them.
+
+These are not covered, so copy them yourself if you want them:
+
+- [files of other programs](#files-of-other-programs), such as `.asd` files with warp markers
+- files outside the library folder, also a [last copy](#sync) that you moved out of it
+
+Machines that were connected only to the one that goes have to be connected to another one.
+
+- **Lost or sold:** what was recorded and synced there is on the others, but older versions only on an archive; the rest is gone.
+  If you have a backup of the machine with its library data, restore that, as below. If not, run `sample-library disconnect <machine>` on each
+  machine that knew it. Its changes stay in the history. If it was the archive, mark another machine with `machine --archive` and sync; versions that only the lost one had are gone.
 - **Wiped or set up again, without a backup:** `join` again, as on a new machine. It gets a new ID. It often has a new host key too: the others then
   refuse to connect until you have replaced the old key by hand, as the message says. After that, if it answers at the same address, they say so at
   their next sync, and it takes the place of the old one there. An archive has to be marked with `machine --archive` again.
-- **Restored from a backup with its library data:** do not `join`, as that makes a new library without the older versions in the backup.
+- **Restored from a backup with its library data:** do not `join`. That makes a new member, without the older versions in the backup. If you did, give
+  the config file another name, and go on here. The computer that had this library data before must not be in use any more.
   1. Put the sample folder and its `.library-data` folder side by side again. The place may be another one than before. On a new computer, set up
-     SSH as for [another machine](#set-up-another-machine), steps 1 and 2.
+     SSH as for [another machine](#set-up-another-machine), steps 1 and 2. The machines that connect to it need step 2 in their direction again,
+     and have to replace its old host key.
   2. If the config file is gone or the place is another one, run `sample-library init <the restored sample folder>`. It connects to the library and
      changes nothing else.
-  3. Run `sync` on another machine. It says that the restored one lacks changes that it had, sends them, and ends with 4.
+  3. Run `sync` on another machine that is connected to this one. It says that the restored one lacks changes that it had, sends them, and ends
+     with 4. If no machine is connected to this one, leave this step out.
   4. Run `sync` on the restored machine, and once more on the other one.
 - **Restored from a backup of only the sample folder:** there is no library in it. `join` again into a new folder, with `--audio-from` for the
   restored one.
