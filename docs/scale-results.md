@@ -3,14 +3,13 @@
 How long the program takes, and how much memory, with 20,000 and with 260,000 invented samples: with [one library](#one-library), when
 [merging](#merging), and when [syncing](#syncing) two machines.
 
-**In short, at 260,000 samples:** a sync with nothing to do took 40 s, or 55 s with an archive, `status` about 9 to 14 s, a
+**In short, at 260,000 samples:** a sync with nothing to do took 50 s, or 65 s with an archive, `status` about 9 to 14 s, a
 change to one sample about 17 to 23 s, and `init` a quarter of an hour. No process of the program had more than 2.6 GiB.
 
-**Two limits were passed** from which the plan wants a figure looked at: 10 s for `status` once another machine is known (10.2 and 14 s), and 15 s for
-moving one sample (17 s). A third, 60 s for a sync with nothing to do, was passed until syncing was
-[made faster](#where-the-time-of-a-sync-with-nothing-to-do-goes).
+**Three limits were passed** from which the plan wants a figure looked at: 10 s for `status` once another machine is known (10.1 and 14 s), 15 s for
+moving one sample (17 s), and 60 s for a sync with nothing to do, but [only with an archive](#where-the-time-of-a-sync-with-nothing-to-do-goes) (65 s).
 
-The tables are of the program as at commit 56366c7, and the first nine rows under [syncing](#syncing) as at bd9609e, except where a line says that a
+The tables are of the program as at commit 56366c7, and the first nine rows under [syncing](#syncing) as at 0b017a5, except where a line says that a
 figure is of an earlier state. One run of each unless said otherwise, so they show orders of magnitude on one computer, not a spread.
 
 ## Conditions
@@ -193,15 +192,15 @@ machine open too. It has also made the move before the seventh row, and the undo
 rows seven to nine is an upper bound for such a sync, not what it needs by itself.
 
 | step | 20,000: seconds | 20,000: program / git / other machine MiB | 260,000: seconds | 260,000: program / git / other machine MiB |
-| --- | ---: | ---: | ---: | ---: |
-| first sync, both alike | 3.63 | 447 / 12 / 95 | 46.73 | 1407 / 115 / 940 |
-| sync with nothing to do | 2.59 | 454 / 13 / 2 | 40.07 | 1456 / 115 / 136 |
-| status, another machine known | 0.64 | 454 / 0 / 0 | 10.20 | 1456 / 115 / 0 |
-| first sync with an archive, both alike | 3.12 | 463 / 13 / 69 | 55.43 | 1593 / 115 / 136 |
-| sync with nothing to do, with an archive | 3.09 | 475 / 12 / 50 | 55.13 | 1689 / 115 / 134 |
-| status, an archive known | 0.86 | 482 / 12 / 0 | 13.60 | 1689 / 115 / 0 |
-| sync after the other machine moved 70% | 15.13 | 569 / 18 / 107 | 206.16 | 2126 / 203 / 963 |
-| sync that sends such a move | 5.15 | 649 / 22 / 166 | 82.99 | 2595 / 244 / 960 |
+| --- | ---: | ---: / ---: / ---: | ---: | ---: / ---: / ---: |
+| first sync, both alike | 4.40 | 332 / 12 / 84 | 56.04 | 1698 / 115 / 940 |
+| sync with nothing to do | 3.19 | 334 / 12 / 46 | 49.90 | 1716 / 115 / 142 |
+| status, another machine known | 0.62 | 354 / 12 / 0 | 10.06 | 1716 / 114 / 0 |
+| first sync with an archive, both alike | 3.81 | 374 / 13 / 52 | 64.87 | 1916 / 115 / 137 |
+| sync with nothing to do, with an archive | 4.89 | 457 / 12 / 79 | 64.81 | 1916 / 114 / 136 |
+| status, an archive known | 2.47 | 463 / 14 / 0 | 13.53 | 1916 / 115 / 0 |
+| sync after the other machine moved 70% | 18.90 | 463 / 21 / 125 | 223.99 | 2352 / 203 / 942 |
+| sync that sends such a move | 9.00 | 523 / 31 / 167 | 95.92 | 2352 / 249 / 1125 |
 | the other machine takes that in with its own sync | 12.45 | 661 / 14 / 2 | 172.45 | 2595 / 179 / 2 |
 | join without audio: no machine has any | 7.64 | 402 / 13 / 118 | 96.34 | 1575 / 172 / 729 |
 | join, all audio fetched (19,000 files) | 101.15 | 482 / 19 / 143 | not measured | |
@@ -242,6 +241,10 @@ once each, with a load average of 2 to 7.4, and for nine tenths of the time of 3
 `status` is still above its limit of 10 s, with 10.20 s, and 13.60 s with an archive known. That it was a little faster can be chance. At 56366c7 it
 took 10.6 to 10.9 s in three further runs, and 13.4 to 13.7 s with an archive in four. The difference is reading every version of every record, to tell which samples the archive has not confirmed.
 About 6 s of either is looking at the folder.
+
+After that a sync began to tell how many files of the folder are not recorded, for which it looks at the whole folder and reads the records once more.
+Run again at 260,000 with that (0b017a5), once, a sync with nothing to do took 49.90 s, which is about 10 s
+more, and 64.81 s with an archive. So the latter is over the 60 s again. At 20,000 it took 3.19 s, and 4.89 s with an archive.
 
 ## Not measured for syncing
 
