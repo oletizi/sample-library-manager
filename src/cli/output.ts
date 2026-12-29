@@ -192,7 +192,7 @@ function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) 
 const PENDING = 'A change is not finished in the folder yet. Files that are on their way are in none of the lists below, and '
     + 'their samples may be told as not up to date. To finish the change without recording anything, type: '
     + 'sample-library record --dry-run (it may say that there is nothing to record). Then look at the status again. The next '
-    + 'add, mv, rm, record, undo, redo or resolve finishes it too'
+    + 'add, mv, rm, record, import, undo, redo, resolve or sync finishes it too'
 
 const UPDATING = 'Another command is changing the folder right now, so the lists below can name its files as new, edited, missing '
     + 'or not up to date though they are only on their way. Look at the status again when that command is done'

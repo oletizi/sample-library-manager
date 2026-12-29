@@ -156,7 +156,8 @@ describe('asking another machine', () => {
         const program = lab.script('empty', `SAMPLE_LIBRARY_CONFIG=/nowhere/config.json exec '${process.execPath}' '${main}' "$@"`)
         const error = await refusal(asking({address: 'attic', program}).hello())
         expect(error.code).toBe('NO_LIBRARY')
-        expectNamed(error, 'attic', '/nowhere/config.json')
+        // It can also have been restored, and then it must not join.
+        expectNamed(error, 'attic', '/nowhere/config.json', 'join one first or, if its library data was restored', 'sample-library init <')
     })
 
     it('another protocol or journal format says on which machine to update the program', async () => {

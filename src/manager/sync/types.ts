@@ -23,6 +23,10 @@ export interface Peer extends PeerAddress {
     readonly applied: boolean                // whether its own head contained that when last asked
     readonly problem: string | null          // why the last attempt failed
 }
+/** A machine that was connected just now. */
+export interface Connected extends Peer {
+    readonly note: string | null             // which machine it took the place of, and whether an archive was lost with that
+}
 export interface MachineOutcome {
     readonly name: string; readonly address: string
     readonly reached: boolean

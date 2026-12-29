@@ -13,7 +13,7 @@ import {chooseMachines, connectLocked, disconnectLocked, KnownMachinesDeps} from
 import {placingHere, StillToPlace} from "@/manager/sync/placing"
 import {loadPeers, savePeers} from "@/manager/sync/peers"
 import {createSession, Session} from "@/manager/sync/session"
-import {MachineOutcome, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
+import {Connected, MachineOutcome, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
 import {ChangeId, Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 export interface SyncDeps extends KnownMachinesDeps {
@@ -31,10 +31,10 @@ export interface SyncDeps extends KnownMachinesDeps {
 /** The same that a library offers, and for whoever holds `sync.lock` already, the work without taking that. */
 export interface Syncing {
     sync(options?: SyncOptions): Promise<SyncReport>
-    connect(peer: PeerAddress): Promise<Peer>
+    connect(peer: PeerAddress): Promise<Connected>
     disconnect(name: string): Promise<void>
     syncLocked(options?: SyncOptions): Promise<SyncReport>
-    connectLocked(peer: PeerAddress): Promise<Peer>
+    connectLocked(peer: PeerAddress): Promise<Connected>
     /** What the sample folder of this machine still needs. */
     readonly stillToPlace: StillToPlace
 }

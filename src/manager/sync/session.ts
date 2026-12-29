@@ -7,7 +7,7 @@ import {fetchedFrom} from "@/manager/sync/adoption"
 import {loadArchived, saveArchived} from "@/manager/sync/archived"
 import {fetchAudio, sendAudio, TransferDeps, Trouble} from "@/manager/sync/audio-transfer"
 import {storedOf} from "@/manager/sync/contents"
-import {requireSameLibrary} from "@/manager/sync/known-machines"
+import {archiveLost, replacedNote, requireSameLibrary} from "@/manager/sync/known-machines"
 import {placingThere} from "@/manager/sync/placing"
 import type {PeerLink} from "@/manager/sync/peer-link"
 import {historyFailure, isToldBy} from "@/manager/sync/ssh"
@@ -138,10 +138,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             throw new ManagerError('PEER_FAILED', `At ${peer.address} the machine ${JSON.stringify(machine.name)} answers, which is known `
                 + `here at ${same.address} already. Forget one of the two with: sample-library disconnect <address>`)
         }
-        const lost = !peer.machine.archive || machine.archive ? '' : `There is no longer an archive at ${peer.address}, so nothing there `
-            + 'keeps the versions that are replaced or deleted. If that machine is to keep them all, run this on it: '
-            + 'sample-library machine --archive'
         if (machine.id === peer.machine.id) {
+            const lost = archiveLost(peer, machine)
             const {delivered: earlier} = peer
             // It was restored from a backup, for example. What it has not got any more was not sent.
             const isThere = earlier !== null && received !== null && await hasAll(received, earlier)
@@ -149,8 +147,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             note = lost || null
             return
         }
-        note = `Another machine answers at ${peer.address} than before: it is now ${JSON.stringify(machine.name)}, with a new ID. It was `
-            + `taken for ${JSON.stringify(peer.machine.name)} set up again, and takes its place${lost && `. ${lost}`}`
+        note = replacedNote(peer, machine)
         peer = {...peer, machine, delivered: null, applied: false}
     }
 

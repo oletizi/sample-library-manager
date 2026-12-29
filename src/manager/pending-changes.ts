@@ -114,8 +114,8 @@ export async function recording<T>(work: (onRecorded: (change: ChangeId) => void
         }
         const cause = e instanceof Error ? e.message : String(e)
         throw new ManagerError('RECORDED_NOT_APPLIED', `Change ${change.slice(0, 10)} is recorded, but the sample `
-            + `folder may not be up to date with it yet, because of this: ${cause}. The next add, mv, rm, record, undo, redo `
-            + 'or resolve finishes that. If the cause is still there, those fail too, so remove it first',
+            + `folder may not be up to date with it yet, because of this: ${cause}. The next add, mv, rm, record, import, undo, redo, `
+            + 'resolve or sync finishes that. If the cause is still there, those fail too, so remove it first',
             [cause, ...e instanceof ManagerError ? e.details : []], change)
     }
 }

@@ -2,7 +2,7 @@
 import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
 import {sizeText} from "@/manager/sizes"
 import {Reading, TakenAudio} from "@/manager/join"
-import {MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
+import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
 
 const nameOf = (name: string, address: string): string => address === '' || address === name ? name : `${name} (${address})`
 
@@ -16,9 +16,10 @@ export function progressLine({machine, direction, files, ofFiles, bytes, ofBytes
 export const readingLine = ({files, bytes}: Reading): string =>
     `Reading ${some(files, 'file')} (${sizeText(bytes)}) of the older copy that can be of use; this can take a long time for many.`
 
-export function connectedLines({address, machine: {name, archive}}: Peer): string[] {
+export function connectedLines({address, machine: {name, archive}, note}: Connected): string[] {
     return [
         `Connected to ${nameOf(name, address)}${archive ? ', which keeps every version of all audio' : ''}.`,
+        ...noteLines(note),
         'Nothing was exchanged yet. To do that, run: sample-library sync',
     ]
 }

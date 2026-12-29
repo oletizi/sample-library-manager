@@ -22,7 +22,7 @@ import {
     ApplyResult, ApplyStep, createPendingChanges, Followed, NOTHING_LEFT, recording, Settled, union,
 } from "@/manager/pending-changes"
 import {findNewFiles, FolderView, requireAllSeen, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
-import {planAdd, planDelete, PlanInput, planMove, planResolve, requireNoClashes} from "@/manager/planner"
+import {planAdd, planDelete, PlanInput, planMove, planResolve, requireNoClashes, samples} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {checkOnce, createProjector, Projector} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
@@ -35,7 +35,7 @@ import {
 import {GIT_MS, LOCK_MS, SyncLimits} from "@/manager/sync/limits"
 import {createPeerLink} from "@/manager/sync/peer-link"
 import {createSyncing, Syncing} from "@/manager/sync/sync"
-import {MachineIdentity, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
+import {Connected, MachineIdentity, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
 import {planRedo, planUndo} from "@/manager/undo-planner"
 
 export type {LogFilter} from "@/manager/history-log"
@@ -118,8 +118,11 @@ export interface SampleLibrary {
      * writing to the folder, so other commands work meanwhile.
      */
     sync(options?: SyncOptions): Promise<SyncReport>
-    /** Asks a machine who it is and remembers it. JOURNAL_REFUSED if it has another library. LOCKED while a sync runs. */
-    connect(peer: PeerAddress): Promise<Peer>
+    /**
+     * Asks a machine who it is and remembers it. Another one that was known at just that address is forgotten, which the `note`
+     * tells. JOURNAL_REFUSED if it has another library. LOCKED while a sync runs.
+     */
+    connect(peer: PeerAddress): Promise<Connected>
     /** Forgets a machine, by its name, address or ID. What came from it stays. LOCKED while a sync runs. */
     disconnect(name: string): Promise<void>
 }
@@ -151,6 +154,20 @@ interface Parts extends LibraryParts {
 
 function byPath(a: SampleRecord, b: SampleRecord): number {
     return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+}
+
+/** Refuses a change that needs audio of these samples. On most machines the audio of older versions was never there, which is no fault. */
+function requireAudio(missing: readonly LibraryPath[], damaged: readonly LibraryPath[]): void {
+    const of = (names: readonly LibraryPath[]): string => `${samples(names.length)}, such as ${JSON.stringify(names[0])}`
+    const reasons = [
+        ...missing.length === 0 ? [] : [`This needs audio that is not on this machine, of ${of(missing)}`],
+        ...damaged.length === 0 ? [] : [`This needs stored audio that is damaged, of ${of(damaged)}. First have all damage found with: `
+            + 'sample-library check'],
+    ]
+    if (reasons.length > 0) {
+        throw new ManagerError('MISSING_CONTENT', `${reasons.join('. ')}. If another machine has it, this fetches it: sample-library sync `
+            + '--all-versions. Then type the command again', [...missing, ...damaged])
+    }
 }
 
 function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary; syncing: Syncing} {
@@ -201,6 +218,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
                 return withSeen(planAdd(operation, input, folder, files, metadata), new Map(files.map(f => [f.source, f.seen])))
             }
             case 'record': {
+                requireAllSeen(operation.paths, view)
                 const {scan: {edited, unknown}, fileAt, settling} = view
                 const sourceOf = (name: LibraryPath): string => path.join(folder, fileAt(name).name)
                 const seen = [...edited.map(edit => edit.path), ...unknown].map(name => [sourceOf(name), fileAt(name)] as const)
@@ -218,7 +236,6 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
                 }
                 if (kind === 'resolve') {
                     throw new ManagerError('NOTHING_TO_DO', 'Settling conflicts altered no sample, so there is nothing to '
-                requireAllSeen(operation.paths, view)
                         + 'undo, and the conflict cannot be reopened. To choose another version, name or place, use rm and mv', [id])
                 }
                 return withSeen(planUndo(operation, input, await journal.deltas(id)), NO_SOURCES)
@@ -242,13 +259,11 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             return !current || current.content.hash !== content.hash || (current.deleted && !deleted)
         })
         const isSound = checkOnce(store)
-        const stored = await mapLimited(needed, FILES_AT_ONCE,
-            async ({content}) => await store.holds(content) && isSound(content.hash))
-        const lacking = needed.filter((_, index) => !stored[index]).map(record => record.path)
-        if (lacking.length > 0) {
-            throw new ManagerError('MISSING_CONTENT', `The store lacks the audio of ${lacking.length} samples, such as `
-                + JSON.stringify(lacking[0]), lacking)
-        }
+        const found = await mapLimited(needed, FILES_AT_ONCE, async ({content}) =>
+            !await store.holds(content) ? 'missing' : await isSound(content.hash) ? 'sound' : 'damaged')
+        const pathsOf = (what: typeof found[number]): readonly LibraryPath[] =>
+            needed.filter((_, index) => found[index] === what).map(record => record.path)
+        requireAudio(pathsOf('missing'), pathsOf('damaged'))
         return needed.map(({content}) => content.hash)
     }
 

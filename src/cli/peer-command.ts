@@ -39,7 +39,8 @@ async function openService({io, deps}: Call): Promise<PeerService> {
     const file = configPath(io)
     const config = await loadConfig(file)
     if (!config) {
-        throw new ManagerError('NO_LIBRARY', `This machine has no library yet: there is no ${file}. It has to join one first`, [file])
+        throw new ManagerError('NO_LIBRARY', `This machine is not set up for a library: there is no ${file}. It has to join one first or, if `
+            + 'its library data was restored, be set up for that: sample-library init <the restored sample folder>', [file])
     }
     return openPeerService(config.folder, deps)
 }

@@ -39,8 +39,8 @@ export async function syncMachines({args: {positionals, allVersions}, io, json}:
 
 export async function connectMachine({args: {positionals: [address], program = PROGRAM}}: Context, library: SampleLibrary):
     Promise<Outcome> {
-    const peer = await library.connect({address, program})
-    return done(peer, connectedLines(peer))
+    const connected = await library.connect({address, program})
+    return done(connected, connectedLines(connected))
 }
 
 export async function disconnectMachine({args: {positionals}}: Context, library: SampleLibrary): Promise<Outcome> {
