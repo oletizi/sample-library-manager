@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {Conflict, Operation} from "@/manager/types"
 import {carryOut, createLibraryLab, LibraryLab} from "../manager/library-lab"
+import {hashOf} from "../manager/sample-folder"
 import {createTwin, edit, inHashOrder, pull} from "../manager/twin-lab"
 import {cliOn, conflictsOf, Printed, printedIn, runEveryChoice, wordsOf} from "./printed-commands"
 
@@ -167,6 +168,53 @@ describe('a sample moved to two places, of which the other is', () => {
         await moved('A.wav', 'a.wav')
         await exchange()
         expect((await runAll()).map(({commands}) => commands)).toContainEqual(['mv A.wav a.wav'])
+    })
+})
+
+describe('a folder is on the disk where a sample should be, whose file is gone', () => {
+    const inside = (name: string, ...parts: string[]): string => path.join(ours.folder, name, ...parts)
+    /** What a command may end with: 4 as the missing file cannot be put back where the folder is. One that is refused ends with 1. */
+    const DONE = [0, 4]
+    /** What the folder holds. */
+    const FOLDERS: readonly (readonly [string, (name: string) => unknown])[] = [
+        ['nothing', name => fs.mkdirSync(inside(name))],
+        ['only empty folders', name => fs.mkdirSync(inside(name, 'Deep/Deeper'), {recursive: true})],
+        ['a file of another program', name => ours.write(`${name}/x.asd`, 'warp')],
+        ['a file of the owner\'s', name => ours.write(`${name}/mine.wav`, 'mine')],
+    ]
+    const commandsOf = (printed: readonly Printed[]): readonly (readonly string[])[] => printed.map(({commands}) => commands)
+
+    it.each(FOLDERS)('it was edited twice, and the folder holds %s: nothing is deleted for a move that is refused', async (_, make) => {
+        await move(ours, 's.wav', 'Hats')
+        await pull(theirs, ours)
+        await edit(ours, 'Hats', FIRST)
+        await edit(theirs, 'Hats', SECOND)
+        await exchange()
+        const copy = `Hats (conflict ${hashOf(SECOND).slice(0, 8)})`
+        const asUsual = [['resolve Hats'], [`rm '${copy}'`], ['rm Hats', `mv '${copy}' Hats`]]
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        ours.remove('Hats')
+        // Its file being gone is no obstacle by itself.
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        make('Hats')
+        const printed = await runEveryChoice(ours, DONE)
+        expect(commandsOf(printed)).toEqual([...asUsual.slice(0, 2), ['rm Hats', `mv '${copy}' <new path>`]])
+        expect(printed[2].label).toContain(`${copy} cannot go to Hats, where a f`)
+    })
+
+    it.each(FOLDERS)('another sample moved to both places, and the folder holds %s: only a new place is offered', async (_, make) => {
+        await move(ours, 's.wav', 'p')
+        await move(theirs, 's.wav', 'q')
+        await add(ours, 'q', 'another')
+        await exchange()
+        const asUsual = [['resolve p'], ['mv p <new path>'], ['mv q <new path>', 'mv p q'], ['rm q', 'mv p q']]
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        ours.remove('q')
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        make('q')
+        const printed = await runEveryChoice(ours, DONE)
+        expect(commandsOf(printed)).toEqual(asUsual.slice(0, 2))
+        expect(printed[1].label).toContain('it cannot go to q, where')
     })
 })
 

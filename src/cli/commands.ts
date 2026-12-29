@@ -249,6 +249,11 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
 
 const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Map(), skipped: new Set()}
 
+/** Where a command about a conflict would put a sample. */
+function placesOf(conflict: Conflict): readonly LibraryPath[] {
+    return conflict.kind === 'moved-twice' ? conflict.others : conflict.kind === 'edited-twice' ? [conflict.path] : []
+}
+
 /** What decides what can be typed about conflicts, which is all that it is for. */
 async function surroundings(library: SampleLibrary, conflicts: readonly Conflict[]): Promise<Omit<Surroundings, 'scan'>> {
     if (conflicts.length === 0) {
@@ -257,7 +262,7 @@ async function surroundings(library: SampleLibrary, conflicts: readonly Conflict
     const samples = await library.list()
     const isThere = new Set(samples.map(sample => pathKey(sample.path)))
     const [folders, skipped] = [new Map<LibraryPath, FolderOnDisk>(), new Set<LibraryPath>()]
-    for (const place of conflicts.flatMap(conflict => conflict.kind === 'moved-twice' ? conflict.others : [])) {
+    for (const place of conflicts.flatMap(placesOf)) {
         if ((await statsIfAllowed(path.join(library.folder, place)))?.isDirectory()) {
             folders.set(place, await lookInto(library.folder, place, name => isThere.has(pathKey(name))))
         }

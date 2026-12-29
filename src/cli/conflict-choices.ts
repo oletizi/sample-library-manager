@@ -1,8 +1,10 @@
 /**
- * What the owner can type about a conflict. Each command does what is said of it as long as the library and its folder
- * are as they were when that was worked out. A sample with an edit that is not recorded cannot be deleted, so where that
- * would be needed, recording the edit is offered instead: it changes the conflict, and what can be done is then worked
- * out anew.
+ * What the owner can type about a conflict. As long as the library and its folder are as they were when that was worked
+ * out, no command is refused for what is in them. Nor is a later one of several: nothing is deleted or moved away for a move
+ * that is then refused. So a path where any folder is on the disk is never the target of a move, whatever is in that folder,
+ * unless its samples are moved away first and it goes with them. A sample with an edit that is not recorded cannot be
+ * deleted, so where that would be needed, recording the edit is offered instead: it changes the conflict, and what can be
+ * done is then worked out anew.
  */
 import {FolderOnDisk} from "@/cli/at-skipped"
 import {FolderScan} from "@/manager/folder-scanner"
@@ -30,7 +32,7 @@ export interface Surroundings {
     /** The live samples. */
     readonly samples: readonly SampleRecord[]
     readonly scan: FolderScan
-    /** Those of the other places of moved samples where a folder is on the disk, and what that holds. */
+    /** Those of the paths of samples that were edited twice, and of the other places of moved ones, where a folder is on the disk, and what that holds. */
     readonly folders: ReadonlyMap<LibraryPath, FolderOnDisk>
     /** Those of them where a file is that other programs left, or below one, or in a folder of theirs that is closed. The scan is silent about it. */
     readonly skipped: ReadonlySet<LibraryPath>
@@ -67,13 +69,20 @@ function findObstacle(moving: SampleRecord, to: LibraryPath, {samples, scan, fol
 const LISTED = 'a name that other programs give to files of their own'
 const UNRECORDED = 'where a file is that is not recorded'
 
+const bareFolder = (found: FolderOnDisk | undefined): string => found === 'empty'
+    ? 'where a folder is that holds no samples, unless you remove that first' : 'where a folder is that holds no samples, but other files or folders'
+
 /** Why the copy cannot take the name of its sample once that is deleted, if so. */
-function obstacleToReplace(path: LibraryPath, copy: LibraryPath, {samples, scan}: Surroundings): string | null {
+function obstacleToReplace(path: LibraryPath, copy: LibraryPath, {samples, scan, folders}: Surroundings): string | null {
     if (isRefusedName(path, true, copy)) {
         return LISTED
     }
     const own = new Set(samples.filter(record => record.path === path || record.path === copy).map(({id}) => id))
-    return new UnrecordedFiles(scan).blocks(path, id => own.has(id)) ? UNRECORDED : null
+    if (new UnrecordedFiles(scan).blocks(path, id => own.has(id))) {
+        return UNRECORDED
+    }
+    // It is not the sample's, so it is still there once that is deleted.
+    return folders.has(path) ? bareFolder(folders.get(path)) : null
 }
 
 /** Nothing is to be deleted for a move that would then be refused. */
@@ -104,8 +113,7 @@ function choicesToMove(sample: SampleRecord, to: LibraryPath, around: Surroundin
         case 'skipped':
             return [elsewhere('where a file of another program is in the way, or a folder of one that cannot be read')]
         case 'bare-folder':
-            return [elsewhere(around.folders.get(to) === 'empty' ? 'where a folder is that holds no samples, unless you remove that first'
-                : 'where a folder is that holds no samples, but other files or folders')]
+            return [elsewhere(bareFolder(around.folders.get(to)))]
         case 'folder': {
             const found = around.folders.get(to)
             // The samples would leave it, but the folder would still be there.
@@ -116,7 +124,9 @@ function choicesToMove(sample: SampleRecord, to: LibraryPath, around: Surroundin
         }
         case 'sample': {
             const {holder} = obstacle
-            return [elsewhere(pathKey(holder) === pathKey(to) ? 'where another sample is' : `as ${holder} is a sample and not a folder`),
+            const reason = pathKey(holder) === pathKey(to) ? 'where another sample is' : `as ${holder} is a sample and not a folder`
+            // It is not that sample's, whose file is missing then, so it would still be there without that.
+            return around.folders.has(to) ? [elsewhere(`${reason}, and where a folder is on the disk`)] : [elsewhere(reason),
                 {label: `to move ${holder} away and use ${to}`, steps: [{command: 'mv', path: holder, to: null}, move]},
                 {label: `to delete ${holder} and use ${to}`, steps: [{command: 'rm', path: holder}, move]}]
         }
