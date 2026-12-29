@@ -68,7 +68,7 @@ export interface SyncReport {
 export interface Unrecorded {
     readonly files: readonly LibraryPath[]        // new ones, and those that are edited or may be
     readonly unreadable: readonly LibraryPath[]   // files and folders of which nobody can tell
-    readonly unsupported: readonly string[]       // what cannot be recorded, such as links
+    readonly unsupported: readonly string[]       // what cannot be recorded, such as links and folders with unusable names
     readonly problem: string | null               // why the folder could not be looked at; then the lists are empty
 }
 /** How far the audio is that moves between this machine and another. */

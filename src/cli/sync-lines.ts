@@ -89,7 +89,7 @@ function unrecordedLines({files, unreadable, unsupported, problem}: Unrecorded):
             : 'are not recorded, so they were'} not sent.`],
         ...unreadable.length === 0 ? [] : [`${some(unreadable.length, 'file or folder', 'files or folders')} in the folder cannot be read, so nobody `
             + 'can tell whether something there is not recorded.'],
-        ...unsupported.length === 0 ? [] : [`${some(unsupported.length, 'file or link', 'files or links')} in the folder cannot be recorded, `
+        ...unsupported.length === 0 ? [] : [`${some(unsupported.length, 'file, folder or link', 'files, folders or links')} in the folder cannot be recorded, `
             + 'and so not sent either.'],
     ]
     return [

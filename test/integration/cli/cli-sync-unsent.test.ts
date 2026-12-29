@@ -66,7 +66,7 @@ describe('files that are not recorded', () => {
         const {code, out} = await lab.cli(laptop, 'sync')
         expect(code).toBe(0)
         expect(out).toMatch(/1 file or folder in the folder cannot be read/)
-        expect(out).toMatch(/1 file or link in the folder cannot be recorded/)
+        expect(out).toMatch(/1 file, folder or link in the folder cannot be recorded/)
         expect(out).toContain('sample-library status')
     })
 
