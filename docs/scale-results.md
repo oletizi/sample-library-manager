@@ -185,7 +185,8 @@ no whole join was measured in this way.
 # Syncing
 
 `npm run scale:sync` (`test/scale/sync-scale.ts`). Two machines on one computer, which reach each other over real SSH on loopback; the other
-machine runs the compiled program. Each part ran by itself. 
+machine runs the compiled program. Each part ran by itself.
+
 "Program" is the measuring process: the script, the `init` before, and the machine that syncs. In the first nine rows it has the library of the other
 machine open too. It has also made the move before the seventh row, and the undo of it before the eighth, which are not timed. So the memory in
 rows seven to nine is an upper bound for such a sync, not what it needs by itself.
