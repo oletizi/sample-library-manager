@@ -366,8 +366,8 @@ Then about the other machines. `status` asks none of them, so it tells what was 
 6. On `studio`: `sample-library sync`, then `sample-library check`. The sync has to end with 0, and `check` has to say that everything is in order, or
    name only files in the folder of `studio` that are not recorded.
 
-If another machine is out of reach, or an older version is lost, steps 5 and 6 can still name older versions, and end with 4 and 1. If step 4 ended with 0,
-the machine that goes had no whole copy of these either, so wiping it does not lose them. To get them, sync `studio` with the machine that has them.
+If another machine is out of reach, or an older version is lost, steps 5 and 6 can still name older versions; in step 6, `sync` then ends with 4 and
+`check` with 1. If step 4 ended with 0, the machine that goes had no whole copy of these either, so wiping it does not lose them. To get them, sync `studio` with the machine that has them.
 
 These are not covered, so copy them yourself if you want them:
 
@@ -378,7 +378,8 @@ Machines that were connected only to the one that goes have to be connected to a
 
 - **Lost or sold:** what was recorded and synced there is on the others, but older versions only on an archive; the rest is gone.
   If you have a backup of the machine with its library data, restore that, as below. If not, run `sample-library disconnect <machine>` on each
-  machine that knew it. Its changes stay in the history. If it was the archive, mark another machine with `machine --archive` and sync; versions that only the lost one had are gone.
+  machine that knew it. Its changes stay in the history. If it was the archive, mark another machine with `machine --archive` and sync;
+  versions that only the lost one had are gone.
 - **Wiped or set up again, without a backup:** `join` again, as on a new machine. It gets a new ID. It often has a new host key too: the others then
   refuse to connect until you have replaced the old key by hand, as the message says. After that, if it answers at the same address, they say so at
   their next sync, and it takes the place of the old one there. An archive has to be marked with `machine --archive` again.
