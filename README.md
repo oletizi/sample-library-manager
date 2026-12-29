@@ -363,8 +363,8 @@ reach, take that one.
 4. There: `sample-library sync studio`. It has to end with 0, so not with "Not everything was done" or files left as they were.
 5. There: `sample-library status` again. It has to say "Nothing unrecorded.", show `studio` as an archive, and list no changes that no other machine
    has, and no samples of which no archive has every version.
-6. On `studio`: `sample-library sync`, then `sample-library check`. The sync may end with 4 only because another machine was not reached. `check` has to
-   end with 0.
+6. On `studio`: `sample-library sync`, then `sample-library check`. The sync may end with 4 only because another machine was not reached, and not because
+   what was received from one cannot be merged: that can stand in the same line. `check` has to end with 0.
 7. Wipe the machine. Then run `sample-library disconnect <machine>` on each machine that knew it, and connect those that knew only that one to another.
 
 **Do not wipe it as long as one of these steps does not end as it should.** What `check` names may be whole only on the machine that goes, even if
@@ -372,8 +372,9 @@ step 4 ended with 0. Do this first:
 
 - Do steps 4 to 6 again. If a stored copy on `studio` was damaged, only its `check` found that out, and the next sync brings a whole one.
 - Sync `studio` with the other machines, also with those that were out of reach.
-- If present samples are affected, their files in the sample folder of the machine that goes may still be whole. Copy that folder to `studio`, and
-  [`import`](#an-older-copy) it there.
+- If present samples are affected, their files in the sample folder of the machine that goes may still be whole. Copy that folder to `studio`, beside
+  the library folder and not into it, and [`import`](#an-older-copy) it there. If that asks what to do with some folders, `--leave .` is enough: it
+  stores the audio that is missing there and leaves the library as it is. Then run `sync` and `check` on `studio` again: only then do the samples have their files.
 
 If something is still named, keep the machine, or accept that this audio may be lost.
 
@@ -384,13 +385,14 @@ If you keep the machine after all, and it is to be an archive again, run `sample
 
 #### A machine is lost, wiped, restored or refused
 
-- **Lost or sold:** what was recorded and synced there is on the others, but older versions only on an archive; the rest is gone.
+- **Lost or sold:** if you still have the machine, first [bring all that is on it to another one](#before-you-wipe-or-sell-a-machine). Otherwise
+  what was recorded and synced there is on the others, but older versions only on an archive; the rest is gone.
   If you have a backup of the machine with its library data, restore that, as below. If not, run `sample-library disconnect <machine>` on each
   machine that knew it. Its changes stay in the history. If it was the archive, mark another machine with `machine --archive` and sync;
   versions that only the lost one had are gone.
 - **Wiped or set up again, without a backup:** `join` again, as on a new machine. It gets a new ID. It often has a new host key too: the others then
   refuse to connect until you have replaced the old key by hand, as the message says. After that, if it answers at the same address, they say so at
-  their next sync, and it takes the place of the old one there. An archive has to be marked with `machine --archive` again.
+  their next `sync` or `connect`, and it takes the place of the old one there. An archive has to be marked with `machine --archive` again.
 - **Restored from a backup with its library data:** do not `join`. That makes a new member, without the older versions in the backup. If you did, give
   the config file another name, and go on here. The computer that had this library data before must not be in use any more.
   1. Put the sample folder and its `.library-data` folder side by side again. The place may be another one than before. On a new computer, set up
@@ -455,7 +457,7 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive; a damaged list of other machines does) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given, or `import` needs a choice; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change finishes it. After `sync` or `join`: not everything was done with every machine, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change or `sync` finishes it. After `sync` or `join`: not everything was done with every machine, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out. `import --dry-run` ends with 0 whatever it finds: go by its closing words, or by `comparison.allHeld` with `--json` |
 
 ## Tests
 
