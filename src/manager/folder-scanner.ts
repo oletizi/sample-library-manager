@@ -122,7 +122,7 @@ async function listOne(folder: string, {name, isSkipped: isInSkipped, isTold}: T
         }
     }
     onListed(name)
-    const isConcerned = isInSkipped || entries.some(isSkipped) ? await concerned() : null
+    const isConcerned = isInSkipped || entries.some(entry => isSkipped(entry) && !isOfFinder(entry)) ? await concerned() : null
     const names: string[] = []
     const folders: ToList[] = []
     const unsupported: string[] = []
