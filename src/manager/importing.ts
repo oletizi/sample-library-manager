@@ -13,6 +13,7 @@ import {withSeen} from "@/manager/plan-input"
 import {OperationOf, PlanInput} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {DEFAULT_LIMITS, toBatches, TransferLimits} from "@/manager/sync/audio-transfer"
+import {metadataOf} from "@/manager/skipped-files"
 import {requireRoomToTake, ToTake} from "@/manager/sync/old-audio"
 import {loadPeers} from "@/manager/sync/peers"
 import type {StillToPlace} from "@/manager/sync/placing"
@@ -101,7 +102,7 @@ export function createImporting(deps: ImportDeps): Importing {
         // Last of all, as reading can take hours in which the older copy changes.
         const changed = await changedSince(folder, reading, onProgress)
         const plan = planImport(operation, {
-            ...input, files, folders, unusable, metadataFiles: skipped.length, changed, held, isArchive, inOtherArchives, archivedLists, versions,
+            ...input, files, folders, unusable, metadata: metadataOf(skipped), changed, held, isArchive, inOtherArchives, archivedLists, versions,
         })
         return withSeen(plan, new Map(files.map(({source, seen}) => [source, seen])))
     }

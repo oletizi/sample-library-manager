@@ -2,10 +2,10 @@ import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {CopyNames} from "@/manager/copy-names"
-import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
+import {pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
-import {nameSkipped, skippedToo} from "@/manager/skipped-files"
-import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {isOnList, metadataOf, nameSkipped, skippedToo} from "@/manager/skipped-files"
+import {LibraryPath, SampleId, SampleRecord, Skip, SkippedMetadata} from "@/manager/types"
 import {cannotRead, hiddenBy} from "@/manager/unreadable"
 import {UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -16,8 +16,8 @@ interface Selected {
     readonly edited: readonly Edit[]
     readonly unknown: readonly LibraryPath[]
     readonly skipped: Skip[]
-    /** How many files that other programs left are among what was asked about. */
-    readonly metadataFiles: number
+    /** What other programs left among what was asked about. */
+    readonly metadata: SkippedMetadata
     /** Whether the owner named exactly this file. */
     readonly isNamed: (file: LibraryPath) => boolean
 }
@@ -61,9 +61,14 @@ function matcher(paths: readonly LibraryPath[] | undefined, input: PlanInput): (
     for (const list of [edited.map(e => e.path), hidden, unknown, missing, unsupported, live]) {
         list.forEach(p => namesOf(p).forEach(key => unmatched.delete(key)))
     }
-    const left = [...named].filter(([key, name]) => input.skipped.some(file => pathKey(file) === key || (unmatched.has(key) && isUnder(file, name))))
-    if (left.length > 0) {
-        throw nameSkipped(left.map(([, name]) => name))
+    // Named outright, or a folder with nothing else in it. There can be very many files and names, so each file looks its names up.
+    const refused = new Set<string>()
+    for (const file of [...input.skipped.files, ...input.skipped.closedFolders]) {
+        const key = pathKey(file)
+        namesOf(file).filter(name => name === key || unmatched.has(name)).forEach(name => refused.add(name))
+    }
+    if (refused.size > 0) {
+        throw nameSkipped([...named].filter(([key]) => refused.has(key)).map(([, name]) => name))
     }
     if (unmatched.size > 0) {
         const lost = [...named].filter(([key]) => unmatched.has(key)).map(([, name]) => name)
@@ -120,7 +125,8 @@ function select(op: OperationOf<'record'>, input: PlanInput, settling: ReadonlyS
     }
     input.scan.unreadable.filter(each => isSelected(each.path))
         .forEach(({path}) => skipped.push({path, reason: 'unreadable'}))
-    return {edited, unknown, skipped, metadataFiles: input.skipped.filter(isSelected).length, isNamed: file => exactly.has(pathKey(file))}
+    const metadata = metadataOf({files: input.skipped.files.filter(isSelected), closedFolders: input.skipped.closedFolders.filter(isSelected)})
+    return {edited, unknown, skipped, metadata, isNamed: file => exactly.has(pathKey(file))}
 }
 
 /** Edits that continue their sample: made from the version it has, one per sample, best the file at its path. */
@@ -228,7 +234,7 @@ class Recording {
 export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf: (path: LibraryPath) => string,
     settling: ReadonlySet<LibraryPath>): DraftPlan {
     const selected = select(op, input, settling)
-    const {edited, unknown, skipped, metadataFiles} = selected
+    const {edited, unknown, skipped, metadata} = selected
     const recording = new Recording(input, selected, sourceOf)
 
     const continued = continuations(edited, input)
@@ -244,6 +250,12 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     edited.filter(e => !continued.has(e.path)).forEach(edit => recording.branch(edit))
 
     const {ingests, refused, ofOthers, uncertain} = recording
+    const skippedThere = ofOthers.filter(file => isOnList(file, true))
+    if (skippedThere.length > 0) {
+        throw new ManagerError('PATH_TAKEN', `The library has a sample at ${skippedThere.map(p => JSON.stringify(p)).join(', ')}, and does not take in `
+            + 'files with such names, which other programs leave. To have the sample in its place, move it elsewhere, and then sync or make a change',
+        skippedThere)
+    }
     if (ofOthers.length > 0) {
         throw new ManagerError('PATH_TAKEN', `The library has a sample of its own at ${ofOthers.map(p => JSON.stringify(p)).join(', ')}. `
             + 'Give your file another name and record it under that; then the sample is put in its place', ofOthers)
@@ -252,8 +264,8 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
         throw pathTaken(refused)
     }
     if (ingests.length + skipped.length === 0) {
-        throw new ManagerError('NOTHING_TO_DO', `There is nothing to record${skippedToo(metadataFiles)}`, op.paths)
+        throw new ManagerError('NOTHING_TO_DO', `There is nothing to record${skippedToo(metadata)}`, op.paths)
     }
     const kind = ingests.length > newFiles ? 'edit' : 'add'
-    return assemblePlan(op, input, {kind, ingests, skipped, metadataFiles, uncertain, summary: `Record ${samples(ingests.length)}`})
+    return assemblePlan(op, input, {kind, ingests, skipped, metadata, uncertain, summary: `Record ${samples(ingests.length)}`})
 }

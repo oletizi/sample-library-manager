@@ -80,12 +80,20 @@ export interface ElsewhereGroup {
   readonly choice: ImportChoice | null
   readonly files: readonly ElsewhereFile[]
 }
-/** How an older copy of the samples stands to the library. */
-export interface Comparison {
+/** What was skipped, as other programs left it. */
+export interface SkippedMetadata {
+  /** How many files, without `.DS_Store`. */
+  readonly metadataFiles: number
+  /**
+   * Paths of skipped folders that could not be read. Nobody knows how many files are in them, or whether there are samples among those, so
+   * none of them is counted, and whoever is told the number is to be told of these too.
+   */
+  readonly unreadableMetadataFolders: readonly string[]
+}
+/** How an older copy of the samples stands to the library. What was skipped was not read or taken in, and does not count for `allHeld`. */
+export interface Comparison extends SkippedMetadata {
   /** How many files were read. */
   readonly files: number
-  /** How many files that other programs left were skipped: not read, and not taken in. They do not count for `allHeld`. */
-  readonly metadataFiles: number
   /** How many have the content that the library has at their path, or that an earlier import put beside it. */
   readonly same: number
   /** An earlier version of the sample at that path: nothing to do. */
@@ -122,13 +130,12 @@ export type ImportProgress =
   | { readonly kind: 'listed'; readonly folder: string }
   | { readonly kind: 'read'; readonly what: 'older copy' | 'stored audio'; readonly files: number; readonly ofFiles: number }
 export type OnImportProgress = (step: ImportProgress) => void
-export interface Plan {
+/** An add, a record or an import tells what it skipped; for a record with paths, only what is under those. */
+export interface Plan extends SkippedMetadata {
   readonly operation: Operation; readonly expectedHead: ChangeId; readonly meta: ChangeMeta
   readonly deltas: readonly SampleDelta[]      // changes whose content is already stored
   readonly ingests: readonly Ingest[]          // content to store when applied
   readonly skipped: readonly Skip[]
-  /** How many files that other programs left were skipped by an add, a record or an import, without `.DS_Store`. */
-  readonly metadataFiles: number
   /** Every conflict that a resolve ends, also outside its path. Empty for other operations. */
   readonly settles: readonly Conflict[]
   /**

@@ -109,7 +109,8 @@ to type if one is something else, and `record` asks before it takes one for an e
 
 If a new file of yours has the name of a sample that is in the library, such as one that came from another machine, `record`
 leaves it alone and the sample is not in the folder. `status` shows how to give your file another name; once that is
-recorded, the sample is put in its place.
+recorded, the sample is put in its place. If it is a [file of another program](#files-of-other-programs), move it out of the way
+instead: the next sync or change puts the sample there.
 
 A file that is locked, or in a read-only folder, stays where it is when the library would move or delete it. The
 rest of the change is carried out, `status` lists the file as not up to date, and the next change tries it again.
@@ -145,11 +146,16 @@ Skipped files stay on the disk as they are, and are not synced. So settings that
 an `.asd` file, stay on the machine where they were made. `init`, `add`, `record` and `import` say how many they skipped, without
 `.DS_Store`. To name such a file in `add` or `record`, or to give a sample such a name with `mv`, is refused.
 
+If a folder on this list cannot be read, nobody knows how many files are in it, or whether some are samples of yours. It is then
+not in that number, but named beside it. With `--json` the number is `metadataFiles`, and these folders are
+`unreadableMetadataFolders`.
+
 Moving or deleting samples, or a whole folder of them, leaves the skipped files where they were, and the folder with them. Only
 `.DS_Store` goes with a folder that has nothing else left in it.
 
 A sample that is in the history under such a name, for example from a machine with another version of this program, stays a
-sample: it is shown in the folder, and `status`, `record`, `sync` and `check` treat it as any other.
+sample: it is shown in the folder, and `status`, `record`, `sync` and `check` treat it as any other. `mv` can give it, or a folder
+on this list, another name of this kind.
 
 To skip more, add to the lists in `src/manager/skipped-files.ts`.
 
@@ -183,7 +189,8 @@ next `sync` or change.
 
 At the end it says whether the audio of every file in the older copy is in this machine's library, which it has checked by reading
 both, and whether an archive has confirmed that it has it too. [Files of other programs](#files-of-other-programs) are not read or
-taken in; if there are any, it gives their number and speaks of every other file. If this machine is the archive, it says whether another one has. If a
+taken in; if there are any, it gives their number and speaks of every other file. If a folder of theirs cannot be read, it names that,
+and says that what is in it is not known. If this machine is the archive, it says whether another one has. If a
 file came, went or changed while the older copy was read, it does not say that everything is here, but names what changed: leave the
 folder alone and compare again. Nor does it say so of a folder without files, such as that of a disk that is not connected.
 

@@ -1,6 +1,7 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
+import {NONE_SKIPPED, SkippedNames} from "@/manager/skipped-files"
 import {LibraryPath, SampleId} from "@/manager/types"
 import {cannotRead, hiddenBy, Unreadable} from "@/manager/unreadable"
 
@@ -14,10 +15,10 @@ export class UnrecordedFiles {
     /** What keeps it unknown whether there is a file at a path, or what it holds. */
     readonly hiddenBy: (path: LibraryPath) => Unreadable | undefined
 
-    /** `skipped` are the files that other programs left: nothing may take their place either. */
-    constructor(scan: FolderScan, skipped: readonly string[] = []) {
+    /** `skipped` is what other programs left: nothing may take its place either, or go into a folder of it that is closed. */
+    constructor(scan: FolderScan, skipped: SkippedNames = NONE_SKIPPED) {
         this.hiddenBy = hiddenBy(scan.unreadable)
-        const names = [...skipped, ...scan.unknown, ...scan.unsupported, ...scan.unreadable.map(each => each.path),
+        const names = [...skipped.files, ...skipped.closedFolders, ...scan.unknown, ...scan.unsupported, ...scan.unreadable.map(each => each.path),
             ...[...scan.edited, ...scan.unjudged].map(each => each.path)]
         names.forEach(name => this.occupancy.add(name, name))
         this.count = names.length

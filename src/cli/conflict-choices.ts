@@ -9,6 +9,7 @@ import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {isUnder, pathKey} from "@/manager/paths"
 import {canGoTo, occupancyOf} from "@/manager/planner"
+import {isRefusedName} from "@/manager/skipped-files"
 import {Conflict, LibraryPath, SampleRecord} from "@/manager/types"
 import {UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -31,16 +32,21 @@ export interface Surroundings {
     readonly scan: FolderScan
     /** Those of the other places of moved samples where a folder is on the disk, whatever it holds. */
     readonly folders: ReadonlySet<LibraryPath>
+    /** Those of them where a file is that other programs left, or below one, or in a folder of theirs that is closed. The scan is silent about it. */
+    readonly skipped: ReadonlySet<LibraryPath>
 }
 
 /** Why a sample cannot be moved to a path as things are. */
 type Obstacle =
-    | {readonly kind: 'nested' | 'folder' | 'bare-folder' | 'unrecorded'}
+    | {readonly kind: 'listed' | 'nested' | 'folder' | 'bare-folder' | 'unrecorded' | 'skipped'}
     | {readonly kind: 'sample'; readonly holder: LibraryPath}
 
-function findObstacle(moving: SampleRecord, to: LibraryPath, {samples, scan, folders}: Surroundings,
+function findObstacle(moving: SampleRecord, to: LibraryPath, {samples, scan, folders, skipped}: Surroundings,
     occupancy: Occupancy): Obstacle | null {
     const {id: self, path: from} = moving
+    if (isRefusedName(to, true, from)) {
+        return {kind: 'listed'}
+    }
     if (pathKey(from) !== pathKey(to) && (isUnder(from, to) || isUnder(to, from))) {
         return {kind: 'nested'}
     }
@@ -52,7 +58,32 @@ function findObstacle(moving: SampleRecord, to: LibraryPath, {samples, scan, fol
     if (!canGoTo(to, self, occupancy)) {
         return holder === undefined ? {kind: 'folder'} : {kind: 'sample', holder: holder.path}
     }
+    if (skipped.has(to) && holder === undefined && pathKey(from) !== pathKey(to)) {
+        return {kind: 'skipped'}
+    }
     return folders.has(to) ? {kind: 'bare-folder'} : null
+}
+
+const LISTED = 'a name that other programs give to files of their own'
+const UNRECORDED = 'where a file is that is not recorded'
+
+/** Why the copy cannot take the name of its sample once that is deleted, if so. */
+function obstacleToReplace(path: LibraryPath, copy: LibraryPath, {samples, scan}: Surroundings): string | null {
+    if (isRefusedName(path, true, copy)) {
+        return LISTED
+    }
+    const own = new Set(samples.filter(record => record.path === path || record.path === copy).map(({id}) => id))
+    return new UnrecordedFiles(scan).blocks(path, id => own.has(id)) ? UNRECORDED : null
+}
+
+/** Nothing is to be deleted for a move that would then be refused. */
+function choiceToReplace(path: LibraryPath, copy: LibraryPath, around: Surroundings): Choice {
+    const obstacle = obstacleToReplace(path, copy, around)
+    return {
+        label: obstacle === null ? `to put ${copy} in place of ${path}`
+            : `${copy} cannot go to ${path}, ${obstacle}; to delete ${path} and move ${copy} to another place`,
+        steps: [{command: 'rm', path}, {command: 'mv', path: copy, to: obstacle === null ? path : null}],
+    }
 }
 
 function choicesToMove(sample: SampleRecord, to: LibraryPath, around: Surroundings, occupancy: Occupancy): readonly Choice[] {
@@ -64,10 +95,14 @@ function choicesToMove(sample: SampleRecord, to: LibraryPath, around: Surroundin
     switch (obstacle?.kind) {
         case undefined:
             return [{label: `to move it to ${to}`, steps: [move]}]
+        case 'listed':
+            return [elsewhere(LISTED)]
         case 'nested':
             return [elsewhere('as one of the two places is inside the other')]
         case 'unrecorded':
-            return [elsewhere('where a file is that is not recorded')]
+            return [elsewhere(UNRECORDED)]
+        case 'skipped':
+            return [elsewhere('where a file of another program is in the way, or a folder of one that cannot be read')]
         case 'bare-folder':
             return [elsewhere('where a folder is that holds no samples, unless you remove that first')]
         case 'folder':
@@ -91,7 +126,7 @@ function allChoices(conflict: Conflict, around: Surroundings): readonly Choice[]
         case 'edited-twice':
             return [accept('to keep every version'), ...conflict.copies.flatMap((copy): Choice[] => [
                 {label: `to delete ${copy}`, steps: [{command: 'rm', path: copy}]},
-                {label: `to put ${copy} in place of ${path}`, steps: [{command: 'rm', path}, {command: 'mv', path: copy, to: path}]},
+                choiceToReplace(path, copy, around),
             ])]
         case 'moved-twice': {
             const occupancy = occupancyOf(around.samples)

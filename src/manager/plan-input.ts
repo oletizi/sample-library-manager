@@ -9,8 +9,8 @@ import {FolderState} from "@/manager/folder-state"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {DraftPlan} from "@/manager/planner"
 import {isRecordablePath} from "@/manager/record"
-import {followedIn, isSkippedFile, isSkippedFolder, nameSkipped, NOTHING_FOLLOWED} from "@/manager/skipped-files"
-import {Ingest, LibraryPath, Plan, SampleId, SampleRecord, Seen} from "@/manager/types"
+import {followedIn, isSkippedFile, isSkippedFolder, metadataOf, nameSkipped, NOTHING_FOLLOWED, SkippedNames} from "@/manager/skipped-files"
+import {Ingest, LibraryPath, Plan, SampleId, SampleRecord, Seen, SkippedMetadata} from "@/manager/types"
 import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
 const FILES_AT_ONCE = 8
@@ -83,8 +83,8 @@ function requireNone(closed: readonly string[]): void {
 
 export interface NewFiles {
     readonly files: readonly NewFile[]
-    /** How many files that other programs left were skipped. */
-    readonly metadataFiles: number
+    /** Paths of closed folders are absolute, as those of the sources. */
+    readonly metadata: SkippedMetadata
 }
 
 /** Finds the files of an `add`. A folder is added under its own name. Links are never followed. */
@@ -105,7 +105,8 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     const files: NewFile[] = []
     const closed: string[] = []
     const refused: string[] = []
-    let metadataFiles = 0
+    const skipped: string[] = []
+    const closedFolders: string[] = []
     for (const source of real) {
         const name = path.basename(source)
         const found = await lstat(source)
@@ -122,7 +123,8 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
             files.push({source, relative: name, seen: {size: found.size, mtimeMs: found.mtimeMs}})
         } else {
             const listing = await listFolder(source, NOTHING_FOLLOWED)
-            metadataFiles += listing.skipped.length
+            listing.skipped.files.forEach(child => skipped.push(path.join(source, child)))
+            listing.skipped.closedFolders.forEach(child => closedFolders.push(path.join(source, child)))
             listing.unreadable.forEach(({path: child}) => closed.push(path.join(source, child)))
             listing.unsupported.forEach(child => unsupported.push(path.join(source, child)))
             listing.files.forEach(({name: child, path: relative, size, mtimeMs}) =>
@@ -138,7 +140,7 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     }
     const unread = await findUnreadable('/', files.map(({source}) => source))
     requireNone([...closed, ...unread.map(each => each.path)])
-    return {files, metadataFiles}
+    return {files, metadata: metadataOf({files: skipped, closedFolders})}
 }
 
 /** The sample folder as a `record` needs to know it. */
@@ -148,8 +150,7 @@ export interface FolderView {
     readonly fileAt: (path: LibraryPath) => DiskFile
     /** Paths of files changed so recently that something may still be writing them. */
     readonly settling: ReadonlySet<LibraryPath>
-    /** Names on disk of the files that other programs left. */
-    readonly skipped: readonly string[]
+    readonly skipped: SkippedNames
 }
 
 /** Paths that name the same file in a scan and in the listing it was made from. */

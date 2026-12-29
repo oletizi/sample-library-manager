@@ -1,6 +1,7 @@
 import {ImportInput, planImport} from "@/manager/import-planner"
 import {FolderScan} from "@/manager/folder-scanner"
 import {DraftPlan} from "@/manager/planner"
+import {NO_METADATA} from "@/manager/skipped-files"
 import {Comparison, FolderChoice, ImportChoice, LibraryPath, SampleRecord} from "@/manager/types"
 import {edit, hash, inputOf, sample, thrown, uuid} from "./plan-fixtures"
 
@@ -24,7 +25,7 @@ function input(records: readonly SampleRecord[], files: Files, options: Options 
         contents.forEach(content => versions.get(uuid(Number(n)))?.add(hash(content)))
     }
     return {
-        ...inputOf(records, scan), versions, unusable, changed, isArchive, inOtherArchives, archivedLists: [], metadataFiles: 0,
+        ...inputOf(records, scan), versions, unusable, changed, isArchive, inOtherArchives, archivedLists: [], metadata: NO_METADATA,
         folders: [...new Set([...folders, 'Empty'])],
         files: files.map(([path, content], index) => ({
             path, source: `/old/${index}`, content: {hash: hash(content), size: content}, seen: {size: content, mtimeMs: 1},
@@ -50,7 +51,7 @@ const effect = ({deltas, ingests}: DraftPlan): string[] =>
 const groupsOf = (found: DraftPlan): string[] => compared(found).elsewhere
     .map(({folder, choice, files}) => `${folder || '.'} ${choice ?? 'open'}: ${files.map(file => file.path).join(', ')}`)
 const nothing = {older: [], added: [], besides: [], elsewhere: [], unusable: [], changed: [], isArchive: false, notInOtherArchives: null,
-    metadataFiles: 0, archivedLists: []}
+    ...NO_METADATA, archivedLists: []}
 
 describe('what a file is', () => {
     it('that content live at that path: same', () => {

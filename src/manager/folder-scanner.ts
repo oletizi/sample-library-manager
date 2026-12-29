@@ -6,7 +6,7 @@ import {errorCode, mapLimited} from "@/manager/files"
 import {FolderEntry, FolderState} from "@/manager/folder-state"
 import {pathKey} from "@/manager/paths"
 import {isRecordablePath} from "@/manager/record"
-import {concernedBy, FollowedPaths, followedIn, IsConcerned, isOfFinder, isSkipped} from "@/manager/skipped-files"
+import {concernedBy, FollowedPaths, followedIn, IsConcerned, isOfFinder, isSkipped, NONE_SKIPPED, SkippedNames} from "@/manager/skipped-files"
 import {ContentHash, LibraryPath} from "@/manager/types"
 import {asUnreadable, findUnreadable, hashIfReadable, hiddenBy, Unreadable} from "@/manager/unreadable"
 
@@ -30,11 +30,8 @@ export interface FolderListing {
     readonly unreadable: readonly Unreadable[]
     /** Names on disk of files and folders that were listed, but were not there any more when they were looked at. */
     readonly gone: readonly string[]
-    /**
-     * Names on disk of the files that other programs left, and of skipped folders that cannot be read. They are in none of the other
-     * lists, nor are the folders that were skipped. `.DS_Store` files are left out here too.
-     */
-    readonly skipped: readonly string[]
+    /** What other programs left. It is in none of the other lists, nor are the skipped folders that could be read. */
+    readonly skipped: SkippedNames
 }
 
 export interface EditedFile {
@@ -112,13 +109,13 @@ async function listOne(folder: string, {name, isSkipped: isInSkipped, isTold}: T
     onListed: (name: string) => void): Promise<Listed> {
     const entries = await entriesOf(folder, name)
     if ((entries === null || 'kind' in entries) && !isTold) {
-        return {files: [], folders: [], unsupported: [], unreadable: [], gone: [], skipped: entries === null ? [] : [name]}
+        return {files: [], folders: [], unsupported: [], unreadable: [], gone: [], skipped: {files: [], closedFolders: entries === null ? [] : [name]}}
     }
     if (entries === null || 'kind' in entries) {
         const isUnsupported = entries === null && name.includes('\uFFFD')
         return {
             files: [], folders: [], unsupported: isUnsupported ? [name] : [],
-            unreadable: entries === null ? [] : [entries], gone: entries === null && !isUnsupported ? [name] : [], skipped: [],
+            unreadable: entries === null ? [] : [entries], gone: entries === null && !isUnsupported ? [name] : [], skipped: NONE_SKIPPED,
         }
     }
     onListed(name)
@@ -162,7 +159,7 @@ async function listOne(folder: string, {name, isSkipped: isInSkipped, isTold}: T
             gone.push(names[index])
         }
     })
-    return {files, folders, unsupported, unreadable, gone, skipped}
+    return {files, folders, unsupported, unreadable, gone, skipped: {files: skipped, closedFolders: []}}
 }
 
 /**
@@ -178,6 +175,7 @@ export async function listFolder(folder: string, followed: FollowedPaths,
     const unreadable: Unreadable[] = []
     const gone: string[] = []
     const skipped: string[] = []
+    const closedFolders: string[] = []
     for (let level: readonly ToList[] = [{name: '', isSkipped: false, isTold: true}]; level.length > 0;) {
         const next: ToList[] = []
         for (const found of await mapLimited(level, FOLDERS_AT_ONCE, each => listOne(folder, each, concerned, onListed))) {
@@ -186,7 +184,8 @@ export async function listFolder(folder: string, followed: FollowedPaths,
             found.unsupported.forEach(name => unsupported.push(name))
             found.unreadable.forEach(each => unreadable.push(each))
             found.gone.forEach(name => gone.push(name))
-            found.skipped.forEach(name => skipped.push(name))
+            found.skipped.files.forEach(name => skipped.push(name))
+            found.skipped.closedFolders.forEach(name => closedFolders.push(name))
         }
         next.filter(({isTold}) => isTold).forEach(({name}) => folders.push(name))
         level = next
@@ -201,7 +200,7 @@ export async function listFolder(folder: string, followed: FollowedPaths,
             unsupported.push(file.name)
         }
     }
-    return {files: single, folders, unsupported, unreadable, gone, skipped}
+    return {files: single, folders, unsupported, unreadable, gone, skipped: {files: skipped, closedFolders}}
 }
 
 function groupByKey<T>(items: Iterable<T>, pathOf: (item: T) => LibraryPath): Map<string, T[]> {

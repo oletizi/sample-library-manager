@@ -14,8 +14,8 @@ import {isUnder} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
 import {sizeText} from "@/manager/sizes"
-import {skippedText} from "@/manager/skipped-files"
-import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
+import {isOnList, skippedText} from "@/manager/skipped-files"
+import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip, SkippedMetadata} from "@/manager/types"
 import {hiddenBy, Unreadable} from "@/manager/unreadable"
 
 const PREVIEWED = 20
@@ -49,14 +49,18 @@ function shortened(lines: readonly string[], where = ''): string[] {
 /** What is only told if there is something to tell. */
 export const noteLines = (note: string | null): string[] => note === null ? [] : [note]
 
-/** How many files that other programs left were skipped. */
-export const skippedLines = (count: number): string[] => count === 0 ? [] : [`${skippedText(count)}.`]
 
 /** A titled list, or nothing at all when it is empty. */
 export function group(title: string, items: readonly string[], isShortened = false): string[] {
     return items.length === 0 ? []
         : [`${title} (${items.length}):`, ...(isShortened ? shortened(items) : items).map(item => `  ${item}`)]
 }
+
+/** What of other programs was skipped. `more` follows the number of files. */
+export const skippedLines = ({metadataFiles, unreadableMetadataFolders}: SkippedMetadata, more = ''): string[] => [
+    ...metadataFiles === 0 ? [] : [`${skippedText(metadataFiles)}.${more}`],
+    ...group('Folders of other programs that were skipped, but cannot be read, so it is not known what is in them', unreadableMetadataFolders),
+]
 
 const PATHS = new Intl.Collator('en', {numeric: true})
 
@@ -113,8 +117,13 @@ const REASONS: Record<Skip['reason'], string> = {
     'still-changing': 'it was written moments ago and may still be being written; try again shortly',
 }
 
+/** Recording such a file under another name is only offered where that is not refused. */
+const SKIPPED_THERE = 'the library has a sample there, and does not take in files with such names, which other programs leave; move it '
+    + 'elsewhere, and the sample is put in its place by the next sync or change'
+
 function skipLines(skipped: readonly Skip[]): string[] {
-    return sorted(skipped, skip => skip.path).map(({path: name, reason}) => `${name}: ${REASONS[reason]}`)
+    return sorted(skipped, skip => skip.path).map(({path: name, reason}) =>
+        `${name}: ${reason === 'sample-there' && isOnList(name, true) ? SKIPPED_THERE : REASONS[reason]}`)
 }
 
 export function previewLines(lines: readonly string[], skipped: readonly Skip[]): string[] {

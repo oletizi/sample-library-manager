@@ -45,7 +45,7 @@ it('everything offered can be done, and ends the conflict that it is offered for
         const all = describeConflicts(shown)
         for (const conflict of all) {
             const count = (now: Shown): number => describeConflicts(now).filter(({kind}) => kind === conflict.kind).length
-            const choices: readonly Choice[] = choicesFor(conflict, {samples: live(shown), scan: scanOf(), folders: new Set()})
+            const choices: readonly Choice[] = choicesFor(conflict, {samples: live(shown), scan: scanOf(), folders: new Set(), skipped: new Set()})
             for (const {label, steps} of choices) {
                 try {
                     const after = steps.reduce((now, step, n) => carryOut(now, step, `unused ${n}`), shown)
@@ -69,7 +69,7 @@ it('names an obstacle that is not recorded, but not an edit of the sample itself
     const id = '00000000-0000-4000-8000-000000000001'
     const samples = [{id, path: 'a.wav', content: {hash: '1', size: 1}, deleted: false}]
     const labels = (scan: Parameters<typeof scanOf>[0]): string =>
-        choicesFor(conflict, {samples, scan: scanOf(scan), folders: new Set()}).map(({label}) => label).join('\n')
+        choicesFor(conflict, {samples, scan: scanOf(scan), folders: new Set(), skipped: new Set()}).map(({label}) => label).join('\n')
     expect(labels({unknown: ['b.wav']})).toContain('not recorded')
     expect(labels({edited: [{path: 'b.wav', base: {id, hash: '1', size: 1, mtimeMs: 1}}]})).toContain('to move it to b.wav')
 })

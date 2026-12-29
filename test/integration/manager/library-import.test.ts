@@ -75,7 +75,7 @@ describe('running it again', () => {
         const head = await headOf()
         expect(await compare(library, old)).toEqual({
             files: 5, same: 5, older: [], added: [], besides: [], elsewhere: [], unusable: [], changed: [], notHeld: [], allHeld: true,
-            notArchived: null, isArchive: false, notInOtherArchives: null, metadataFiles: 0, archivedLists: [],
+            notArchived: null, isArchive: false, notInOtherArchives: null, metadataFiles: 0, unreadableMetadataFolders: [], archivedLists: [],
         })
         expect(await bringIn(library, old)).toMatchObject({affected: 0, change: head, comparison: {allHeld: true}})
         expect(await headOf()).toBe(head)

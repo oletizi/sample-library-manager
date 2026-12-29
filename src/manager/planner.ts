@@ -5,9 +5,10 @@ import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
 import {ConflictEntry} from "@/manager/merge/types"
 import {findClashes, isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
-import {requireOwnName, skippedToo} from "@/manager/skipped-files"
+import {NO_METADATA, requireOwnName, SkippedNames, skippedToo} from "@/manager/skipped-files"
 import {
-    ChangeId, ChangeMeta, Comparison, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip, SourceFile,
+    ChangeId, ChangeMeta, Comparison, Conflict, Ingest, LibraryPath, Operation, Plan, SampleDelta, SampleId, SampleRecord, Skip,
+    SkippedMetadata, SourceFile,
 } from "@/manager/types"
 import {cannotRead} from "@/manager/unreadable"
 import {requireNoEdits, UnrecordedFiles} from "@/manager/unrecorded"
@@ -17,8 +18,8 @@ export interface PlanInput {
     readonly records: ReadonlyMap<SampleId, SampleRecord>
     readonly machine: string
     readonly scan: FolderScan
-    /** Names on disk of the files in the sample folder that other programs left. */
-    readonly skipped: readonly string[]
+    /** What other programs left in the sample folder. */
+    readonly skipped: SkippedNames
     readonly newId: () => SampleId
 }
 
@@ -37,7 +38,7 @@ export interface PlanParts {
     readonly deltas?: readonly SampleDelta[]
     readonly ingests?: readonly DraftIngest[]
     readonly skipped?: readonly Skip[]
-    readonly metadataFiles?: number
+    readonly metadata?: SkippedMetadata
     readonly target?: ChangeId
     readonly path?: LibraryPath
     readonly settles?: readonly Conflict[]
@@ -59,7 +60,7 @@ export function conflictCount(count: number): string {
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
     const {
         kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = [], uncertain = [],
-        comparison = null, sources = [], metadataFiles = 0,
+        comparison = null, sources = [], metadata = NO_METADATA,
     } = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
@@ -68,7 +69,7 @@ export function assemblePlan(operation: Operation, input: PlanInput, parts: Plan
         ...(settles.length === 0 ? {} : {settled: settles}),
     }
     return {
-        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain, comparison, sources, metadataFiles,
+        operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain, comparison, sources, ...metadata,
         // Settling cannot be undone, so it asks much sooner. A guess can give every machine the wrong audio.
         needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1 || uncertain.length > 0,
     }
@@ -168,7 +169,7 @@ function isInside(file: string, folder: string): boolean {
 }
 
 export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string,
-    files: readonly {source: string; relative: string}[], metadataFiles = 0): DraftPlan {
+    files: readonly {source: string; relative: string}[], metadata = NO_METADATA): DraftPlan {
     const into = op.into === '' ? '' : toLibraryPath(op.into)
     requireOwnName(into, false)
     const inside = files.filter(({source}) => isInside(source, folder)).map(f => f.source)
@@ -178,7 +179,7 @@ export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string
             inside)
     }
     if (files.length === 0) {
-        throw new ManagerError('NOTHING_TO_DO', `There are no files to add${skippedToo(metadataFiles)}`, op.sources)
+        throw new ManagerError('NOTHING_TO_DO', `There are no files to add${skippedToo(metadata)}`, op.sources)
     }
     const ingests = files.map(({source, relative}) => ({
         source,
@@ -186,7 +187,7 @@ export function planAdd(op: OperationOf<'add'>, input: PlanInput, folder: string
     }))
     requireRoom(input, ingests.map(i => i.record))
     const where = into === '' ? '' : ` into ${into}`
-    return assemblePlan(op, input, {kind: 'add', ingests, metadataFiles, summary: `Add ${samples(ingests.length)}${where}`})
+    return assemblePlan(op, input, {kind: 'add', ingests, metadata, summary: `Add ${samples(ingests.length)}${where}`})
 }
 
 /** Accepts what is shown at or below the path. It alters no record, so only its `settles` tells what it does. */

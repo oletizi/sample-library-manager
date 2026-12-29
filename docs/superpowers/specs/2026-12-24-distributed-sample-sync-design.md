@@ -156,9 +156,10 @@ Files still being written are not recorded. Modification dates and Mac-only attr
 Metadata that other programs and systems leave beside samples is no part of the library. One list in the program names it, by file or folder name alone and in any letter case: `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, `*.asd`, `*.db-conch`, `.metadata`, `*.reapeaks`, `*.pkf`, `*.sfk`, and the folders `Ableton Project Info`, `Ableton Folder Info` and `PAResources` with everything in them. Presets, kits, racks, clips, sets, documents and pictures are taken in.
 
 - Skipped files are not read, recorded or synced, and stay on the disk unchanged. A folder that holds one stays when its last sample leaves; only `.DS_Store` goes with an emptied folder.
-- `init`, `add`, `record` and `import` say how many were skipped, without `.DS_Store`. Naming one outright, or moving a sample to such a name, is refused.
+- `init`, `add`, `record` and `import` say how many were skipped, without `.DS_Store`. Naming one outright, or moving a sample to such a name, is refused, unless what is moved is on the list already.
+- A skipped folder that cannot be read is not in that number. It is named beside it, also where `import` says how the older copy stands, since what is in it is not known.
 - The list is no part of the format. A path that the journal has as a sample is followed whatever its name, and a history with such a name is accepted.
-- A sample never takes the place of a skipped file that is no sample: that is the owner's, as any unrecorded file.
+- A sample never takes the place of a skipped file that is no sample: that is the owner's, as any unrecorded file. It cannot be recorded under another name, so `status` says to move it elsewhere; the next sync or change then puts the sample there.
 
 ### Holding part of the library
 

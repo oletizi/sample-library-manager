@@ -40,7 +40,7 @@ jest.mock('node:fs/promises', () => {
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub', 'old.wav': 'old'}
 const AFTER = {'Kit/kick.wav': 'kick 2', 'Kit/snare.wav': 'snare', 'Bass/sub.wav': 'sub', 'hat.wav': 'hat'}
 
-const NOTHING_AROUND = {samples: [], folders: new Set<string>()}
+const NOTHING_AROUND = {samples: [], folders: new Set<string>(), skipped: new Set<string>()}
 
 let committed: LibraryLab
 let theirs: LibraryLab

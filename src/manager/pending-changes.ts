@@ -18,7 +18,7 @@ import {peekFolder} from "@/manager/projection-recovery"
 import {Projection, Projector} from "@/manager/projector"
 import {dropNote, NOTHING_RECORDED, readNote, RecordedFiles} from "@/manager/recorded-files"
 import {abandonLostNotes, peekRemains, rebuildState, recoverRemains} from "@/manager/state-rebuild"
-import {Change, ChangeId, Comparison, ContentHash, LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {Change, ChangeId, Comparison, ContentHash, LibraryPath, SampleId, SampleRecord, Skip, SkippedMetadata} from "@/manager/types"
 
 type Records = ReadonlyMap<SampleId, SampleRecord>
 
@@ -40,9 +40,8 @@ export interface Followed {
     readonly missing: readonly LibraryPath[]
 }
 
-export interface ApplyResult extends Followed {
-    /** As in the plan. */
-    readonly metadataFiles: number
+/** What was skipped is as in the plan. */
+export interface ApplyResult extends Followed, SkippedMetadata {
     /** For an import, how the older copy stands after it, read anew. Null if it could not be read any more, and for other changes. */
     readonly comparison: Comparison | null
     /** For an import, why there is no comparison although the import itself is done; else null. */

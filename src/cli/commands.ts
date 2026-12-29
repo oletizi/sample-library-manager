@@ -6,6 +6,7 @@ import {
     helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
     requireChangeForm, statsIfAllowed, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
+import {isAtSkipped} from "@/cli/at-skipped"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
@@ -23,7 +24,8 @@ import {findFolder, layoutFor, LibraryConfig, loadConfig, statsIfAny} from "@/ma
 import {isUnder, pathKey} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
-import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
+import {NO_METADATA} from "@/manager/skipped-files"
+import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId, SkippedMetadata} from "@/manager/types"
 
 export type {CliIo} from "@/cli/context"
 
@@ -74,11 +76,11 @@ async function init(context: Context): Promise<Outcome> {
     if (await statsIfAny(lstat, layout.data)) {
         return useExisting(context, layout.folder, current, false)
     }
-    let metadataFiles = 0
+    let metadata = NO_METADATA
     const options = {
         machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace,
-        onSkipped: (skipped: number): void => {
-            metadataFiles = skipped
+        onSkipped: (skipped: SkippedMetadata): void => {
+            metadata = skipped
         },
     }
     io.err(SLOW)
@@ -89,8 +91,8 @@ async function init(context: Context): Promise<Outcome> {
         throw setUpMeanwhile(file, library.folder, other)
     }
     const {samples, scan: {unsupported: leftOut}} = await library.status()
-    return done({folder: library.folder, config: file, samples, existing: false, leftOut, metadataFiles},
-        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...skippedLines(metadataFiles), ...leftOutLines(leftOut)])
+    return done({folder: library.folder, config: file, samples, existing: false, leftOut, ...metadata},
+        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...skippedLines(metadata), ...leftOutLines(leftOut)])
 }
 
 /** What a plan would do, in words. */
@@ -129,7 +131,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
-        return done(plan, [...preview, ...leftOut, ...skippedLines(plan.metadataFiles), ...warnings, `Dry run: nothing was changed. ${total}`])
+        return done(plan, [...preview, ...leftOut, ...skippedLines(plan), ...warnings, `Dry run: nothing was changed. ${total}`])
     }
     [...preview, ...asks ? leftOut : []].forEach(say)
     if (asks) {
@@ -145,7 +147,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
     // With --json nothing was listed before, so the result tells what cannot be undone.
     const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
-    return done(value, [...resultLines(result, plan.settles.length), ...skippedLines(result.metadataFiles)], isPartial ? 4 : 0)
+    return done(value, [...resultLines(result, plan.settles.length), ...skippedLines(result)], isPartial ? 4 : 0)
 }
 
 /** `mv` takes the whole new path; a folder as the target is taken for a slip. */
@@ -243,20 +245,24 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
     return done(changes, changes.flatMap(changeLines))
 }
 
-const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Set()}
+const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Set(), skipped: new Set()}
+
 
 /** What decides what can be typed about conflicts, which is all that it is for. */
 async function surroundings(library: SampleLibrary, conflicts: readonly Conflict[]): Promise<Omit<Surroundings, 'scan'>> {
     if (conflicts.length === 0) {
         return NOTHING_AROUND
     }
-    const folders = new Set<LibraryPath>()
+    const [folders, skipped] = [new Set<LibraryPath>(), new Set<LibraryPath>()]
     for (const place of conflicts.flatMap(conflict => conflict.kind === 'moved-twice' ? conflict.others : [])) {
         if ((await statsIfAllowed(path.join(library.folder, place)))?.isDirectory()) {
             folders.add(place)
         }
+        if (await isAtSkipped(library.folder, place)) {
+            skipped.add(place)
+        }
     }
-    return {samples: await library.list(), folders}
+    return {samples: await library.list(), folders, skipped}
 }
 
 /** Shows who this machine is, after setting its role if one was asked for. */

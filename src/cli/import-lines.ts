@@ -4,7 +4,7 @@ import {group, resultLines, skippedLines} from "@/cli/output"
 import {plain} from "@/cli/plain"
 import {chosenFor} from "@/manager/import-planner"
 import {ApplyResult} from "@/manager/sample-library"
-import {skippedText} from "@/manager/skipped-files"
+import {unknownText} from "@/manager/skipped-files"
 import {Comparison, ElsewhereGroup, FolderChoice, ImportChoice, ImportProgress, LibraryPath, Plan} from "@/manager/types"
 
 const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`
@@ -125,10 +125,12 @@ function archiveLine({allHeld, notArchived, isArchive, notInOtherArchives: other
  * that is so, and never what to do with the older copy.
  */
 export function standingLines(comparison: Comparison, folder: string): string[] {
-    const {files: read, metadataFiles, allHeld, added, besides, unusable, changed, archivedLists} = comparison
-    const skipped = metadataFiles === 0 ? [] : [`${skippedText(metadataFiles)}. They were not taken in, and stay in ${folder}.`]
-    if (read + unusable.length + changed.length === 0 && metadataFiles > 0) {
-        return [...skipped, `There are no other files in ${folder}.`]
+    const {files: read, allHeld, added, besides, unusable, changed, archivedLists} = comparison
+    const skipped = skippedLines(comparison, ` They were not taken in, and stay in ${folder}.`)
+    // They do not count for `allHeld`, so whatever is said of all other files says that they are not known.
+    const unknownFolders = unknownText(comparison)
+    if (read + unusable.length + changed.length === 0 && skipped.length > 0) {
+        return [...skipped, `There are no other files in ${folder}.${unknownFolders && ` ${unknownFolders}`}`]
     }
     if (read + unusable.length + changed.length === 0) {
         return [`No files were found in ${folder}. If it is on another disk, that may not be connected.`]
@@ -140,16 +142,17 @@ export function standingLines(comparison: Comparison, folder: string): string[] 
     const notHeld = usable(comparison.notHeld)
     const unknown = usable([...added, ...besides.map(({path}) => path).filter(name => !copies.has(name))])
     const lacking = new Set([...notHeld, ...unknown])
-    const every = metadataFiles === 0 ? 'every file' : 'every other file'
+    const every = skipped.length === 0 ? 'every file' : 'every other file'
     return [
         ...skipped,
-        ...allHeld ? [`The audio of ${every} in ${folder} is in this machine's library.`] : [
+        ...allHeld ? [`The audio of ${every} in ${folder} is in this machine's library.${unknownFolders && ` ${unknownFolders}`}`] : [
             lacking.size + unusable.length > 0 ? `Not ${every} in ${folder} has its audio in this machine's library:`
                 : `It is not certain that the audio of ${every} in ${folder} is in this machine's library:`,
             ...lacking.size === 0 ? [] : [`  ${files(lacking.size)} not taken in yet: ${notHeld.length} without a sound stored copy here, `
                 + `${unknown.length} not in the history`],
             ...unusable.length === 0 ? [] : [`  ${filesOrFolders(unusable.length)} that cannot be taken in, as listed`],
             ...changed.length === 0 ? [] : [`  ${filesOrFolders(changed.length)} that came, went or changed while it was read, as listed; compare it again`],
+            ...unknownFolders === '' ? [] : [unknownFolders],
         ],
         ...read === 0 ? [] : [archiveLine(comparison, lacking.size > 0)],
         ...archivedLists,
@@ -168,7 +171,7 @@ export function laterLines({placed, broughtBack}: Later, isDone: boolean): strin
 
 /** `stored` is how many files had no sound stored copy of their audio before. */
 export function importedLines(result: ApplyResult, stored: number, later: Later, folder: string): string[] {
-    const {affected, metadataFiles, comparison, notCompared, kept, missing} = result
+    const {affected, comparison, notCompared, kept, missing} = result
     const [first, ...others] = resultLines(result)
     return [
         affected > 0 ? first : stored > 0 ? `Nothing was recorded. The audio of ${files(stored)} was stored.` : 'Nothing was changed.',
@@ -176,7 +179,7 @@ export function importedLines(result: ApplyResult, stored: number, later: Later,
         ...laterLines(later, true),
         ...comparison === null
             ? [
-                ...skippedLines(metadataFiles),
+                ...skippedLines(result),
                 ...affected === 0 ? [] : kept.length + missing.length > 0 ? ['The import is recorded.']
                     : ['The import is recorded, and the library folder is up to date with it.'],
                 `How ${folder} stands now is not known, as the comparison after the import did not come to its end: ${notCompared}. `

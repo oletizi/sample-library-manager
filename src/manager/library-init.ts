@@ -15,16 +15,16 @@ import {requireMachineName, saveMachine} from "@/manager/machine-file"
 import {findClashes, hasTooLongName} from "@/manager/paths"
 import {samples} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
-import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
-import {LibraryPath, SampleRecord} from "@/manager/types"
+import {metadataOf, NOTHING_FOLLOWED} from "@/manager/skipped-files"
+import {LibraryPath, SampleRecord, SkippedMetadata} from "@/manager/types"
 import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
 export interface InitOptions {
     readonly machineName: string
     /** Go on although the disk cannot share blocks, so that everything takes twice its space. */
     readonly acceptDoubleSpace: boolean
-    /** Told once how many files that other programs left were skipped, before anything is made. */
-    readonly onSkipped?: (count: number) => void
+    /** Told once what was skipped, as other programs left it, before anything is made. */
+    readonly onSkipped?: (metadata: SkippedMetadata) => void
 }
 
 const FILES_AT_ONCE = 8
@@ -143,7 +143,7 @@ export async function makeLibrary(
         throw alreadyExists(layout)
     }
     const {files, skipped} = await filesToImport(layout.folder)
-    options.onSkipped?.(skipped.length)
+    options.onSkipped?.(metadataOf(skipped))
 
     const lock = makingLock(layout)
     const partial = partialOf(layout)

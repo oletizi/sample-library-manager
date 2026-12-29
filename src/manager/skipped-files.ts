@@ -5,8 +5,8 @@
  */
 import {Dirent} from "node:fs"
 import {ManagerError} from "@/manager/errors"
-import {ancestors, isUnder, pathKey} from "@/manager/paths"
-import {LibraryPath, SampleRecord} from "@/manager/types"
+import {ancestors, pathKey} from "@/manager/paths"
+import {LibraryPath, SampleRecord, SkippedMetadata} from "@/manager/types"
 
 /** Files with just this name: of macOS, of Windows, and of Native Instruments. */
 const FILES: ReadonlySet<string> = new Set(['.ds_store', 'thumbs.db', 'desktop.ini', '.metadata'])
@@ -76,11 +76,39 @@ export function concernedBy(followed: FollowedPaths): () => Promise<IsConcerned>
     return () => known ??= gather()
 }
 
+/** What a listing skipped, by name on disk. */
+export interface SkippedNames {
+    /** Without `.DS_Store`. */
+    readonly files: readonly string[]
+    /** The skipped folders that cannot be read, so that what is in them is not known. */
+    readonly closedFolders: readonly string[]
+}
+
+export const NONE_SKIPPED: SkippedNames = {files: [], closedFolders: []}
+export const NO_METADATA: SkippedMetadata = {metadataFiles: 0, unreadableMetadataFolders: []}
+
+export const metadataOf = ({files, closedFolders}: SkippedNames): SkippedMetadata =>
+    ({metadataFiles: files.length, unreadableMetadataFolders: closedFolders.map(name => name.normalize('NFC')).sort()})
+
 export const skippedText = (count: number): string =>
     `Skipped ${count} ${count === 1 ? 'file' : 'files'} that other programs left (such as .asd)`
 
+const NAMED = 5
+
+/** To follow whatever is said of all other files. Empty if every skipped folder could be read. */
+export function unknownText({unreadableMetadataFolders: folders}: SkippedMetadata): string {
+    if (folders.length === 0) {
+        return ''
+    }
+    const names = folders.slice(0, NAMED).join(', ') + (folders.length > NAMED ? ` and ${folders.length - NAMED} more` : '')
+    return folders.length === 1 ? `It is not known what is in this folder of another program, as it cannot be read: ${names}`
+        : `It is not known what is in these ${folders.length} folders of other programs, as they cannot be read: ${names}`
+}
+
 /** For the end of a message that there is nothing to do. */
-export const skippedToo = (count: number): string => count === 0 ? '' : `. ${skippedText(count)}`
+export const skippedToo = (metadata: SkippedMetadata): string =>
+    [metadata.metadataFiles === 0 ? '' : skippedText(metadata.metadataFiles), unknownText(metadata)]
+        .filter(text => text !== '').map(text => `. ${text}`).join('')
 
 /** Refuses names that the owner gave outright. */
 export function nameSkipped(names: readonly string[]): ManagerError {
@@ -88,17 +116,22 @@ export function nameSkipped(names: readonly string[]): ManagerError {
         + 'such names are what other programs leave beside samples, so the library skips them', names)
 }
 
+/** Whether the name of a file or folder in the library, or of a folder that it is in, is on the list. */
+export function isOnList(name: LibraryPath, isFile: boolean): boolean {
+    const parts = name.split('/')
+    return parts.some((part, index) => isFile && index === parts.length - 1 ? isSkippedFile(part) : isSkippedFolder(part))
+}
+
 /**
- * Refuses a new place in the library if the owner gives a name on the list to the file, or to a folder that it is in. `from` is where it is
- * now, if it is in the library: a name that it has there already is no new one.
+ * Whether it is refused that the owner gives this path to a file or folder. `from` is where that is now, if it is in the library: if that
+ * is on the list already, as another machine may have recorded it, nothing is brought under the list.
  */
+export const isRefusedName = (to: LibraryPath, isFile: boolean, from?: LibraryPath): boolean =>
+    isOnList(to, isFile) && !(from !== undefined && isOnList(from, isFile))
+
+/** Refuses what `isRefusedName` says. */
 export function requireOwnName(to: LibraryPath, isFile: boolean, from?: LibraryPath): void {
-    const parts = to.split('/')
-    const isRefused = parts.some((part, index) => {
-        const isNamed = isFile && index === parts.length - 1 ? isSkippedFile(part) : isSkippedFolder(part)
-        return isNamed && !(from !== undefined && isUnder(from, parts.slice(0, index + 1).join('/')))
-    })
-    if (isRefused) {
+    if (isRefusedName(to, isFile, from)) {
         throw nameSkipped([to])
     }
 }

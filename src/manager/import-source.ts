@@ -10,7 +10,7 @@ import {ReadFile} from "@/manager/import-planner"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {requireOutside} from "@/manager/plan-input"
 import {isRecordablePath} from "@/manager/record"
-import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
+import {NOTHING_FOLLOWED, SkippedNames} from "@/manager/skipped-files"
 import {LibraryPath, OnImportProgress, Plan, SourceFile} from "@/manager/types"
 import {asUnreadable, cannotRead} from "@/manager/unreadable"
 
@@ -20,8 +20,8 @@ export interface SourceReading {
     readonly folders: readonly string[]
     /** Names on disk of files and folders that were listed, but gone when they were looked at. */
     readonly gone: readonly string[]
-    /** Names on disk of files that other programs left. They are not read, and nothing hangs on whether they change. */
-    readonly skipped: readonly string[]
+    /** What other programs left. It is not read, and nothing hangs on whether it changes. */
+    readonly skipped: SkippedNames
     /** What the listing alone showed to be unusable. */
     readonly listedUnusable: readonly string[]
     /** Links, special files, files with names that cannot be stored, and whatever cannot be read or changed while it was read. */

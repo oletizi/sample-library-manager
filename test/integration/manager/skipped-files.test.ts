@@ -2,7 +2,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {initLibrary, SampleLibrary} from "@/manager/sample-library"
-import {LibraryPath, Operation} from "@/manager/types"
+import {LibraryPath, Operation, SkippedMetadata} from "@/manager/types"
 import {bringIn, compare, comparisonOf, importOf, oldFolder} from "./import-lab"
 import {carryOut, Contents, createLibraryLab, depsWith, LibraryLab, listed, refusal} from "./library-lab"
 import {LEFT, LEFT_COUNT, putIn, recordAs} from "./skipped-lab"
@@ -28,11 +28,11 @@ describe('what is read from a folder', () => {
         const other = createLibraryLab()
         try {
             putIn(other, {...FILES, ...LEFT, '.DS_Store': 'finder', 'Drums/PAResources/.DS_Store': 'finder'})
-            const told: number[] = []
-            const options = {machineName: 'studio', acceptDoubleSpace: true, onSkipped: (count: number) => told.push(count)}
+            const told: SkippedMetadata[] = []
+            const options = {machineName: 'studio', acceptDoubleSpace: true, onSkipped: (metadata: SkippedMetadata) => told.push(metadata)}
             const made = await initLibrary(other.folder, options, depsWith())
             expect(Object.keys(await listed(made)).sort()).toEqual(Object.keys(FILES).sort())
-            expect(told).toEqual([LEFT_COUNT])
+            expect(told).toEqual([{metadataFiles: LEFT_COUNT, unreadableMetadataFolders: []}])
             expect(leftIn(other.snapshot())).toEqual(LEFT)
             expect((await made.status()).scan).toEqual(CLEAN)
         } finally {
@@ -77,7 +77,7 @@ describe('what is read from a folder', () => {
         expect(await namesOf()).toEqual([...Object.keys(FILES), ...content].sort())
     })
 
-    notRoot('one that cannot be read stops nothing, and a folder that cannot counts as one', async () => {
+    notRoot('one that cannot be read stops nothing, and a folder that cannot is told of by name, and counts for none', async () => {
         putIn(lab)
         lab.write('Drums/hat.wav', 'hat')
         const [file, folder] = ['Drums/kick.wav.asd', 'Drums/PAResources'].map(name => path.join(lab.folder, name))
@@ -85,7 +85,9 @@ describe('what is read from a folder', () => {
         fs.chmodSync(folder, 0)
         try {
             expect((await library.status()).scan).toEqual({...CLEAN, unknown: ['Drums/hat.wav']})
-            expect(await doing({kind: 'record'})).toMatchObject({affected: 1, skipped: [], metadataFiles: LEFT_COUNT - 1})
+            expect(await doing({kind: 'record'})).toMatchObject({
+                affected: 1, skipped: [], metadataFiles: LEFT_COUNT - 2, unreadableMetadataFolders: ['Drums/PAResources'],
+            })
         } finally {
             fs.chmodSync(folder, 0o755)
             fs.chmodSync(file, 0o644)
@@ -299,6 +301,28 @@ describe('naming a skipped file outright', () => {
         await doing({kind: 'move', from: 'Drums/PAResources/kick.asd', to: 'Drums/PAResources/kick.wav'})
         await doing({kind: 'move', from: 'Drums', to: 'Percussion'})
         expect(await namesOf()).toEqual(['Bass/sub.wav', 'Percussion/PAResources/kick.wav', 'Percussion/snare.wav'])
+    })
+
+    it('is allowed by mv only from a name on the list: no move brings a file under the list, also none of a folder', async () => {
+        const refusedFor = async (from: LibraryPath, to: LibraryPath): Promise<void> =>
+            expect({from, error: await refusal(library.plan({kind: 'move', from, to}))}).toMatchObject({from, error: {...REFUSED, details: [to]}})
+        await recordAs(lab, 'Drums/kick.wav', 'Drums/kick.asd')
+        await recordAs(lab, 'Bass/sub.wav', 'Bass/PAResources/sub.wav')
+        await recordAs(lab, 'Drums/snare.wav', 'Loops.asd/snare.wav')
+        await library.finishPending()
+        // The names in these folders are on the list, or the folder's would be if it were a file, but not the folder itself.
+        for (const from of ['Drums', 'Bass', 'Loops.asd']) {
+            await refusedFor(from, 'PAResources')
+            await refusedFor(from, 'New/Ableton Project Info/Deep')
+        }
+        await refusedFor('Loops.asd/snare.wav', 'Loops.asd')
+        await refusedFor('Loops.asd/snare.wav', 'Loops.asd/snare.asd')
+        for (const [from, to] of [['Drums/kick.asd', 'Drums/deep.reapeaks'], ['Bass/PAResources', 'Art/PAResources'], ['Loops.asd', 'More.asd']]) {
+            expect(await doing({kind: 'move', from, to})).toMatchObject({affected: 1, kept: []})
+        }
+        expect(await namesOf()).toEqual(['Art/PAResources/sub.wav', 'Drums/deep.reapeaks', 'More.asd/snare.wav'])
+        await doing({kind: 'move', from: 'Drums/deep.reapeaks', to: 'Drums/deep.wav'})
+        await refusedFor('Drums/deep.wav', 'Drums/deep.reapeaks')
     })
 
     it('is refused by record, with the reason; also a folder with nothing else in it', async () => {

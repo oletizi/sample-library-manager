@@ -1,6 +1,7 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {DraftPlan, PlanInput} from "@/manager/planner"
+import {NONE_SKIPPED} from "@/manager/skipped-files"
 import {LibraryPath, SampleDelta, SampleId, SampleRecord} from "@/manager/types"
 
 export const HEAD = 'a'.repeat(40)
@@ -36,7 +37,7 @@ export function inputOf(records: readonly SampleRecord[], scan: Partial<FolderSc
         records: new Map(records.map(record => [record.id, record])),
         machine: 'studio',
         scan: scanOf(scan),
-        skipped: [],
+        skipped: NONE_SKIPPED,
         newId: () => uuid(next++),
     }
 }

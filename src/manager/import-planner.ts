@@ -7,7 +7,7 @@ import {ancestors, pathKey} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
 import {
     Comparison, ContentHash, ElsewhereFile, ElsewhereGroup, FolderChoice, ImportChoice, LibraryPath, SampleDelta, SampleId, SampleRecord,
-    SourceFile,
+    SkippedMetadata, SourceFile,
 } from "@/manager/types"
 import {cannotRead} from "@/manager/unreadable"
 import {UnrecordedFiles} from "@/manager/unrecorded"
@@ -26,8 +26,7 @@ export interface ImportInput extends PlanInput {
     readonly changed: readonly string[]
     /** What is there that cannot be a sample, or cannot be read. */
     readonly unusable: readonly string[]
-    /** How many files that other programs left were skipped. */
-    readonly metadataFiles: number
+    readonly metadata: SkippedMetadata
     /** Every content that each sample has had. */
     readonly versions: ReadonlyMap<SampleId, ReadonlySet<ContentHash>>
     /** Of the contents of the files, those whose stored copy was read just now and is sound. */
@@ -209,7 +208,7 @@ function summaryOf(imported: number, moved: number): string {
 }
 
 export function planImport(op: OperationOf<'import'>, input: ImportInput): DraftPlan {
-    const {records, versions, held, changed, metadataFiles, isArchive, inOtherArchives, archivedLists} = input
+    const {records, versions, held, changed, metadata, isArchive, inOtherArchives, archivedLists} = input
     requireSensible(op.choices, input.folders)
     const files = [...input.files].sort((a, b) => comparePaths(a.path, b.path) || comparePaths(a.source, b.source))
     const live = [...records.values()].filter(({deleted}) => !deleted).sort((a, b) => comparePaths(a.path, b.path))
@@ -244,7 +243,7 @@ export function planImport(op: OperationOf<'import'>, input: ImportInput): Draft
     const isElsewhere = ({content}: ReadFile): boolean => inOtherArchives?.has(content.hash) === true
     const isHeld = ({content}: ReadFile): boolean => held.has(content.hash)
     const comparison: Comparison = {
-        files: files.length, metadataFiles, changed, isArchive, archivedLists,
+        files: files.length, ...metadata, changed, isArchive, archivedLists,
         same, older, added, besides: places.besides, unusable, notHeld: files.filter(file => !isHeld(file)).map(file => file.path),
         elsewhere: groupFiles(elsewhere.map(file => {
             const choice = choiceOf.get(file) ?? null
@@ -257,7 +256,7 @@ export function planImport(op: OperationOf<'import'>, input: ImportInput): Draft
         notInOtherArchives: inOtherArchives && files.filter(file => !isElsewhere(file)).length,
     }
     return assemblePlan(op, input, {
-        kind: 'add', deltas, ingests: places.ingests, comparison, metadataFiles, summary: summaryOf(places.ingests.length, deltas.length),
+        kind: 'add', deltas, ingests: places.ingests, comparison, metadata, summary: summaryOf(places.ingests.length, deltas.length),
         sources: files.map(({path: name, content, seen}) => ({path: name, content, seen})),
     })
 }
