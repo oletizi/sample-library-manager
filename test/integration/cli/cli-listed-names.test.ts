@@ -248,7 +248,8 @@ describe('a skipped file is where the library has a sample', () => {
         fs.mkdirSync(elsewhere)
         execFileSync('/bin/sh', ['-c', move.replace('<a folder outside the library>', elsewhere)], {stdio: 'pipe'})
         expect(then).toBe('sample-library sync')
-        expect(await cliOn(ours, 'sync')).toMatchObject({code: 0})
+        // It ends with 4 only because no machine is connected.
+        expect(await cliOn(ours, 'sync')).toMatchObject({code: 4, out: expect.stringMatching(/^Nothing was sent.*\n1 sample changed here\.$/)})
         expect(ours.read(wanted)).toBe('kick')
         expect((await cliOn(ours, 'status')).out).toContain('Nothing unrecorded.')
         const kept = path.join(elsewhere, own.startsWith(`${wanted}/`) ? own : path.basename(own))

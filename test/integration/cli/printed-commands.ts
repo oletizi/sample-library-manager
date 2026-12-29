@@ -101,5 +101,6 @@ export async function typeOn(lab: LibraryLab, command: string): Promise<void> {
         return
     }
     const {code, err} = await cliOn(lab, ...wordsOf(own, 0))
-    expect({command, code, err}).toEqual({command, code: 0, err: ''})
+    // These libraries are connected to no other machine, which a sync ends with 4 for.
+    expect({command, code, err}).toEqual({command, code: own === 'sync' ? 4 : 0, err: ''})
 }
