@@ -101,7 +101,7 @@ test('a file of the owner that was kept exits with 4', async () => {
 
 test('with no machine known it says how to connect one, and with a wrong name which there are', async () => {
     const studio = await lab.machine('studio')
-    expect(await ok(studio, 'sync')).toContain('sample-library connect <address>')
+    expect(await lab.cli(studio, 'sync')).toMatchObject({code: 4, out: expect.stringContaining('sample-library connect <address>')})
     const laptop = lab.twin(studio, 'laptop')
     await lab.connect(laptop, studio)
     const {code, err} = await lab.cli(laptop, 'sync', 'nobody')

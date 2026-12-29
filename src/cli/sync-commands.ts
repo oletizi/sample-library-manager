@@ -27,8 +27,11 @@ const showProgress = ({io, json}: Pick<Context, 'io' | 'json'>) => (step: SyncPr
     json ? undefined : io.err(plain(progressLine(step)))
 
 /** Whether everything that was asked for was done. */
-function isDone({machines, missing, missingOldVersions, kept}: SyncReport): boolean {
-    return machines.every(({problem}) => problem === null) && missing.length + missingOldVersions.length + kept.length === 0
+function isDone({machines, missing, missingOldVersions, kept, unsent}: SyncReport): boolean {
+    // Where no machine is connected, others may still come and fetch: then all is well once they have everything.
+    const isSent = machines.length > 0 || unsent === 0
+    return isSent && machines.every(({problem}) => problem === null)
+        && missing.length + missingOldVersions.length + kept.length === 0
 }
 
 export async function syncMachines({args: {positionals, allVersions}, io, json}: Context, library: SampleLibrary): Promise<Outcome> {

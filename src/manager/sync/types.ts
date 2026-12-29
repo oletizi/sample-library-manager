@@ -61,6 +61,10 @@ export interface SyncReport {
     readonly kept: readonly LibraryPath[]
     /** What to know of the list of damaged audio here, if it could not be read or written. Everything else is done all the same. */
     readonly damagedList: string | null
+    /** New and edited files of the sample folder, which are not sent as they are not recorded. */
+    readonly unrecorded: readonly LibraryPath[]
+    /** How many recorded changes no other machine has, as far as this one knows. */
+    readonly unsent: number
 }
 /** How far the audio is that moves between this machine and another. */
 export interface SyncProgress {

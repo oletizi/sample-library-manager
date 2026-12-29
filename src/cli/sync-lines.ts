@@ -2,6 +2,7 @@
 import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
 import {sizeText} from "@/manager/sizes"
 import {Reading, TakenAudio} from "@/manager/join"
+import {LibraryPath} from "@/manager/types"
 import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
 
 const nameOf = (name: string, address: string): string => address === '' || address === name ? name : `${name} (${address})`
@@ -79,15 +80,31 @@ export function joinedLines({folder, samples, report: {machines, missing, kept, 
     ]
 }
 
-export function syncLines({affected, machines, missing, missingOldVersions, kept, damagedList}: SyncReport): string[] {
+function aloneLine(unsent: number): string {
+    return unsent === 0
+        ? 'No other machine is connected here, but those that sync with this one have everything that is recorded here.'
+        : `Nothing was sent, as no other machine is connected. ${some(unsent, 'change')} recorded here ${unsent === 1 ? 'is' : 'are'} on no other `
+            + 'machine, as far as this one knows. To connect one, run: sample-library connect <address>. Or run sync on a machine '
+            + 'where this one is connected'
+}
+
+/** What is not recorded was not sent, which nobody would notice otherwise. */
+function unrecordedLines(names: readonly LibraryPath[]): string[] {
+    return names.length === 0 ? [] : [`${some(names.length, 'new or edited file')} in the folder ${names.length === 1 ? 'is not recorded, so it was'
+        : 'are not recorded, so they were'} not sent. To see what to do, run: sample-library status`]
+}
+
+export function syncLines(report: SyncReport): string[] {
+    const {affected, machines, missing, missingOldVersions, kept, damagedList, unrecorded, unsent} = report
     return [
         ...machines.length > 0 ? machines.flatMap(machineLines)
-            : ['No other machine is connected. To add one, run: sample-library connect <address>'],
+            : [aloneLine(unsent)],
         affected === 0 ? 'Nothing changed here.' : `${some(affected, 'sample')} changed here.`,
         ...group(NOWHERE, missing),
         ...skippedByImport(missing),
         ...group(OLD_NOWHERE, missingOldVersions, true),
         ...group(KEPT, kept),
+        ...unrecordedLines(unrecorded),
         ...noteLines(damagedList),
     ]
 }
