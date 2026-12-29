@@ -31,6 +31,8 @@ export const NOT_LET_IN = 'locked-out'      // our key is not one that it accept
 export interface SshLabOptions {
     /** What the shell there prints before it runs a command. */
     readonly greeting?: string
+    /** Where the lab makes its folder; the system's temporary folder if this is absent. */
+    readonly parent?: string
 }
 
 function sshdProgram(): string {
@@ -105,9 +107,9 @@ async function stopServer(child: ChildProcess): Promise<void> {
     child.stderr?.destroy()
 }
 
-export async function createSshLab({greeting}: SshLabOptions = {}): Promise<SshLab> {
+export async function createSshLab({greeting, parent = os.tmpdir()}: SshLabOptions = {}): Promise<SshLab> {
     const program = sshdProgram()
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-lab-')))
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'ssh-lab-')))
     const at = (name: string): string => path.join(root, name)
     const write = (name: string, lines: readonly string[], mode = 0o600): void =>
         fs.writeFileSync(at(name), lines.map(line => `${line}\n`).join(''), {mode})

@@ -19,7 +19,8 @@ function runFolder(): string {
     return dir
 }
 
-async function compile(to: string): Promise<void> {
+/** Compiles into a folder that is there and empty, and gives the path of main.js. */
+export async function compileCli(to: string): Promise<string> {
     const tool = async (name: string, ...args: string[]): Promise<void> => {
         const words = [path.join(project, 'node_modules', name), '-p', 'tsconfig.build.json', '--outDir', path.join(to, 'dist')]
         await exec(process.execPath, [...words, ...args], {cwd: project}).catch((error: unknown) => {
@@ -33,7 +34,9 @@ async function compile(to: string): Promise<void> {
     // What the compiled program looks for around itself.
     fs.symlinkSync(path.join(project, 'node_modules'), path.join(to, 'node_modules'))
     fs.copyFileSync(path.join(project, 'package.json'), path.join(to, 'package.json'))
-    fs.chmodSync(path.join(to, 'dist', 'cli', 'main.js'), 0o755)
+    const main = path.join(to, 'dist', 'cli', 'main.js')
+    fs.chmodSync(main, 0o755)
+    return main
 }
 
 /**
@@ -68,7 +71,7 @@ export async function compiledCli(): Promise<string> {
         return main
     }
     try {
-        await compile(partial)
+        await compileCli(partial)
         fs.renameSync(partial, made)
     } catch (e) {
         fs.writeFileSync(failed, '')

@@ -1,7 +1,10 @@
 /**
  * Measures the library on invented files, never a real library:
  *
- *     npm run scale -- [--count 20000] [--dir <parent folder>] [--seed 1]
+ *     npm run scale -- [--count 20000] [--dir <parent folder>] [--seed 1] [--part <one part>]
+ *
+ * The parts are `library`, and `skipped`, where half of the files are samples and the others are what another program left beside
+ * them. With one part at a time, the memory is that of this part alone.
  *
  * Each result is printed as a row of a Markdown table as soon as it is known; progress goes to stderr. All of
  * it happens in a new folder under the system's temporary folder, or under --dir, which is removed at the end.
@@ -19,6 +22,7 @@ import {
 } from "./invented"
 import {createReport, PROGRAM_MEMORY, say, unequal} from "./report"
 import {Options, runScript} from "./script"
+import {measureSkipped} from "./skipped"
 
 const MOVED_FOLDER = 'Beat Machines'
 const SEARCHED = 'tôm'
@@ -27,7 +31,8 @@ const SPARE_BYTES = 1e9
 const STATUS_LIMIT = 10
 const FIND_LIMIT = 5
 
-const {begin, step, compare, verdict, finish} = createReport([PROGRAM_MEMORY])
+const report = createReport([PROGRAM_MEMORY])
+const {begin, step, compare, verdict, finish} = report
 
 function applied(what: string, affected: number): (result: ApplyResult) => string {
     return ({affected: found, skipped, kept, missing}) => `${found} samples, ${verdict(what,
@@ -63,22 +68,13 @@ function compareBetween(name: string, folder: string, seed: number, expected: Ex
     return compare(name, async () => await differences(folder, seed, expected) ?? await gone(path.join(folder, left)))
 }
 
-async function measure(root: string, {count, seed}: Options): Promise<void> {
+async function measureOne(root: string, {count, seed}: Options, deps: LibraryDeps): Promise<void> {
     const folder = path.join(root, 'Samples')
     const restored = path.join(root, 'restored')
     const expected: Expected = invent(seed, count)
     const inBigFolder = [...expected.keys()].filter(name => name.startsWith(`${BIG_FOLDER}/`))
-    const deps: LibraryDeps = {
-        runner: createCommandRunner(), now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep: () => undefined,
-        ssh: ['ssh'],
-    }
-
     const duplicates = expected.size - new Set(expected.values()).size
-    process.stdout.write(`\n${count} files of ${FILE_SIZE} bytes, ${duplicates} of them with the content of another, `
-        + `${inBigFolder.length} in the folder that is moved. Seed ${seed}. Node ${process.versions.node}, `
-        + `${process.platform}. Load average at the start: ${os.loadavg().map(load => load.toFixed(2)).join(', ')}.\n\n`)
-    begin()
-
+    say(`${duplicates} of the files have the content of another, and ${inBigFolder.length} are in the folder that is moved`)
     await mkdir(folder)
     const tenth = Math.ceil(count / 10)
     await step('make the files (not the library)',
@@ -130,18 +126,34 @@ async function measure(root: string, {count, seed}: Options): Promise<void> {
     const [newest] = await library.log({limit: 1})
     await step('restore to a new folder', () => library.restore(newest.id, restored),
         ({written}) => `${written} files, ${verdict('restore', unequal(written, count))}`)
-    await step('check', () => library.check(), report => {
-        const {ok, edited: changed, absent} = report
+    await step('check', () => library.check(), ({ok, edited: changed, absent}) => {
         return `ok ${ok}, ${verdict('check', unequal([ok, changed.length, absent.length], [true, 0, 0]))}`
     })
     await step('compare the folder', () => differences(folder, seed, expected),
         difference => verdict('the folder', difference))
     await step('compare the restored folder', () => differences(restored, seed, expected),
         difference => verdict('the restored folder', difference))
+}
+
+const PARTS = {library: measureOne, skipped: measureSkipped}
+
+async function measure(root: string, options: Options): Promise<void> {
+    const deps: LibraryDeps = {
+        runner: createCommandRunner(), now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep: () => undefined,
+        ssh: ['ssh'],
+    }
+    process.stdout.write(`\n${options.count} files of ${FILE_SIZE} bytes. Seed ${options.seed}. Node ${process.versions.node}, `
+        + `${process.platform}. Load average at the start: ${os.loadavg().map(load => load.toFixed(2)).join(', ')}.\n\n`)
+    begin()
+    for (const [name, part] of Object.entries(PARTS)) {
+        if (options.part === undefined || options.part === name) {
+            await part(root, options, deps, report)
+        }
+    }
     finish()
 }
 
 void runScript({
-    script: __filename, args: process.argv.slice(2), measure,
-    neededBytes: count => 4 * count * FILE_SIZE + SPARE_BYTES,
+    script: __filename, args: process.argv.slice(2), parts: Object.keys(PARTS), measure,
+    neededBytes: count => 6 * count * FILE_SIZE + SPARE_BYTES,
 })

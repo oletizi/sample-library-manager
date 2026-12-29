@@ -89,7 +89,7 @@ interface Held {
     readonly wrong: string[]
 }
 
-async function look(folder: string, held: Held, below = ''): Promise<void> {
+async function look(folder: string, held: Held, isLeft: (name: string) => boolean, below = ''): Promise<void> {
     const entries = await readdir(path.join(folder, below), {withFileTypes: true})
     if (below !== '' && entries.every(entry => entry.isFile() && entry.name === '.DS_Store')) {
         held.wrong.push(`empty folder ${JSON.stringify(below)}`)
@@ -97,10 +97,10 @@ async function look(folder: string, held: Held, below = ''): Promise<void> {
     for (const entry of entries) {
         const name = below === '' ? entry.name : `${below}/${entry.name}`
         if (entry.isDirectory()) {
-            await look(folder, held, name)
+            await look(folder, held, isLeft, name)
         } else if (!entry.isFile()) {
             held.wrong.push(`neither a folder nor a plain file: ${JSON.stringify(name)}`)
-        } else if (entry.name !== '.DS_Store') {
+        } else if (entry.name !== '.DS_Store' && !isLeft(entry.name)) {
             held.files.push(name)
         }
     }
@@ -119,11 +119,12 @@ export function differingNames(found: readonly string[], wanted: Iterable<string
 
 /**
  * What differs between the folder and the expectation, or null if it holds exactly the expected paths, as plain
- * files with the expected content, and no empty folder.
+ * files with the expected content, and no empty folder. Files whose name `isLeft` accepts are not looked at.
  */
-export async function differences(folder: string, seed: number, expected: Expected): Promise<string | null> {
+export async function differences(folder: string, seed: number, expected: Expected,
+    isLeft: (name: string) => boolean = () => false): Promise<string | null> {
     const held: Held = {files: [], wrong: []}
-    await look(folder, held)
+    await look(folder, held, isLeft)
     const {files: names, wrong: entries} = held
     if (entries.length > 0) {
         return `${entries.length} wrong entries, such as ${entries.slice(0, EXAMPLES).join('; ')}`
