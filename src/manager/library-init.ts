@@ -5,7 +5,7 @@ import {createBlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {createCloner, FreeBytes, probeBlockSharing, removeCopies} from "@/manager/file-cloner"
 import {flushPath, mapLimited} from "@/manager/files"
-import {DiskFile, FolderListing, listFolder} from "@/manager/folder-scanner"
+import {DiskFile, FolderListing, listFolder, requireNoneGone} from "@/manager/folder-scanner"
 import {FolderEntry, saveState} from "@/manager/folder-state"
 import {createJournal} from "@/manager/journal/git-journal"
 import {partialOf} from "@/manager/joining-file"
@@ -49,6 +49,7 @@ async function filesToImport(folder: string): Promise<Pick<FolderListing, 'files
             + `removed or renamed first: ${unsupported.map(name => JSON.stringify(name)).join(', ')}`, unsupported)
     }
     const unreadable = [...listing.unreadable, ...await findUnreadable(folder, files.map(({name}) => name))]
+    requireNoneGone(listing.gone, folder)
     if (unreadable.length > 0) {
         throw cannotRead(unreadable, 'move it out of this folder')
     }

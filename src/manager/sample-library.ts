@@ -21,7 +21,7 @@ import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {
     ApplyResult, ApplyStep, createPendingChanges, Followed, NOTHING_LEFT, recording, Settled, union,
 } from "@/manager/pending-changes"
-import {findNewFiles, FolderView, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
+import {findNewFiles, FolderView, requireAllSeen, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
 import {planAdd, planDelete, PlanInput, planMove, planResolve, requireNoClashes} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {checkOnce, createProjector, Projector} from "@/manager/projector"
@@ -218,6 +218,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
                 }
                 if (kind === 'resolve') {
                     throw new ManagerError('NOTHING_TO_DO', 'Settling conflicts altered no sample, so there is nothing to '
+                requireAllSeen(operation.paths, view)
                         + 'undo, and the conflict cannot be reopened. To choose another version, name or place, use rm and mv', [id])
                 }
                 return withSeen(planUndo(operation, input, await journal.deltas(id)), NO_SOURCES)

@@ -203,6 +203,18 @@ export async function listFolder(folder: string, followed: FollowedPaths,
     return {files: single, folders, unsupported, unreadable, gone, skipped: {files: skipped, closedFolders}}
 }
 
+/**
+ * Refuses a listing in which something was gone when it was looked at. Under a new name it can have been passed over, with all that is
+ * in it, and nothing else would tell of that. `where` is the folder that was listed, if the names are below that.
+ */
+export function requireNoneGone(gone: readonly string[], where = ''): void {
+    if (gone.length > 0) {
+        const names = [...gone].sort()
+        throw new ManagerError('STALE_PLAN', `Renamed, moved or removed while the files${where && ` in ${where}`} were listed: `
+            + `${names.map(name => JSON.stringify(name)).join(', ')}. So some files could be left out. Leave them alone and type the command again`, names)
+    }
+}
+
 function groupByKey<T>(items: Iterable<T>, pathOf: (item: T) => LibraryPath): Map<string, T[]> {
     const groups = new Map<string, T[]>()
     for (const item of items) {
