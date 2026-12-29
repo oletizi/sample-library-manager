@@ -1,11 +1,14 @@
 /** Every command that status prints about conflicts is run as it is printed, and must settle the conflict it is about. */
-import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import {Conflict, Operation} from "@/manager/types"
 import {carryOut, createLibraryLab, LibraryLab} from "../manager/library-lab"
+import {hashOf} from "../manager/sample-folder"
 import {createTwin, edit, inHashOrder, pull} from "../manager/twin-lab"
-import {Ran, run} from "./cli-lab"
+import {cliOn, conflictsOf, Printed, printedIn, runEveryChoice, wordsOf} from "./printed-commands"
+
+// Each makes many changes on several machines, which takes up to 10 s on an idle computer.
+jest.setTimeout(120_000)
 
 // Its files are not flushed, which takes most of the time and shows nothing where no power is cut.
 jest.mock('node:fs/promises', () =>
@@ -33,77 +36,17 @@ function twinOf(lab: LibraryLab): LibraryLab {
     return twin
 }
 
-function cliOn(lab: LibraryLab, ...argv: string[]): Promise<Ran> {
-    const config = path.join(lab.root, 'config.json')
-    fs.writeFileSync(config, JSON.stringify({version: 1, folder: lab.folder}))
-    return run(argv, {SAMPLE_LIBRARY_CONFIG: config, HOME: lab.root}, {answer: true})
-}
-
 const doOn = async (lab: LibraryLab, operation: Operation): Promise<unknown> => carryOut(await lab.open(), operation)
 const move = (lab: LibraryLab, from: string, to: string): Promise<unknown> => doOn(lab, {kind: 'move', from, to})
 const add = (lab: LibraryLab, name: string, content: string, into = ''): Promise<unknown> =>
     doOn(lab, {kind: 'add', sources: [lab.writeOutside(name, content)], into})
-const conflictsOf = async (lab: LibraryLab): Promise<readonly Conflict[]> => (await (await lab.open()).status()).conflicts
 
 async function exchange(): Promise<void> {
     await pull(ours, theirs)
     await pull(theirs, ours)
 }
 
-interface Printed {
-    readonly kind: Conflict['kind']
-    readonly label: string
-    /** One after another. */
-    readonly commands: readonly string[]
-}
-
-const TITLES: Record<string, Conflict['kind']> = {
-    'Edited twice': 'edited-twice', 'Moved twice': 'moved-twice', 'Same name': 'name-taken', 'Same sample': 'same-sample',
-    'Edited or settled on one machine and deleted on another': 'edited-and-deleted',
-}
-
-function printedIn(out: string): readonly Printed[] {
-    const found: {kind: Conflict['kind']; label: string; commands: string[]}[] = []
-    let kind: Conflict['kind'] | undefined
-    for (const line of out.split('\n')) {
-        kind = TITLES[/^([A-Z][a-z ]+):/.exec(line)?.[1] ?? ''] ?? kind
-        const [, label, command] = /^ {6}(.*): sample-library (.*)$/.exec(line) ?? []
-        if (command === undefined || kind === undefined) {
-            continue
-        }
-        if (label.trim() === 'and then') {
-            found[found.length - 1].commands.push(command)
-        } else {
-            found.push({kind, label, commands: [command]})
-        }
-    }
-    return found
-}
-
-/** The words that a shell makes of it, with a path of the owner's own where the command leaves that open. */
-function wordsOf(command: string, count: number): string[] {
-    const typed = command.replace('<new path>', `'My own/${count}.wav'`)
-    return execFileSync('sh', ['-c', `printf '%s\\0' ${typed}`], {encoding: 'utf8'}).split('\0').slice(0, -1)
-}
-
-/** Runs every choice on a copy of the library, and returns them. */
-async function runAll(): Promise<readonly Printed[]> {
-    const {out} = await cliOn(ours, 'status')
-    const before = await conflictsOf(ours)
-    const printed = printedIn(out)
-    expect(new Set(printed.map(({kind}) => kind))).toEqual(new Set(before.map(({kind}) => kind)))
-    for (const {kind, label, commands} of printed) {
-        const copy = twinOf(ours)
-        for (const [n, command] of commands.entries()) {
-            const {code, err} = await cliOn(copy, ...wordsOf(command, n))
-            expect({label, command, code, err}).toEqual({label, command, code: 0, err: ''})
-        }
-        const count = (conflicts: readonly Conflict[]): number => conflicts.filter(conflict => conflict.kind === kind).length
-        expect({label, isGone: count(await conflictsOf(copy)) < count(before)}).toEqual({label, isGone: true})
-    }
-    return printed
-}
-
+const runAll = (): Promise<readonly Printed[]> => runEveryChoice(ours)
 const about = (printed: readonly Printed[], kind: Conflict['kind']): readonly Printed[] => printed.filter(each => each.kind === kind)
 const labelsOf = (printed: readonly Printed[]): string => printed.map(({label}) => label).join('\n')
 
@@ -225,6 +168,53 @@ describe('a sample moved to two places, of which the other is', () => {
         await moved('A.wav', 'a.wav')
         await exchange()
         expect((await runAll()).map(({commands}) => commands)).toContainEqual(['mv A.wav a.wav'])
+    })
+})
+
+describe('a folder is on the disk where a sample should be, whose file is gone', () => {
+    const inside = (name: string, ...parts: string[]): string => path.join(ours.folder, name, ...parts)
+    /** What a command may end with: 4 as the missing file cannot be put back where the folder is. One that is refused ends with 1. */
+    const DONE = [0, 4]
+    /** What the folder holds. */
+    const FOLDERS: readonly (readonly [string, (name: string) => unknown])[] = [
+        ['nothing', name => fs.mkdirSync(inside(name))],
+        ['only empty folders', name => fs.mkdirSync(inside(name, 'Deep/Deeper'), {recursive: true})],
+        ['a file of another program', name => ours.write(`${name}/x.asd`, 'warp')],
+        ['a file of the owner\'s', name => ours.write(`${name}/mine.wav`, 'mine')],
+    ]
+    const commandsOf = (printed: readonly Printed[]): readonly (readonly string[])[] => printed.map(({commands}) => commands)
+
+    it.each(FOLDERS)('it was edited twice, and the folder holds %s: nothing is deleted for a move that is refused', async (_, make) => {
+        await move(ours, 's.wav', 'Hats')
+        await pull(theirs, ours)
+        await edit(ours, 'Hats', FIRST)
+        await edit(theirs, 'Hats', SECOND)
+        await exchange()
+        const copy = `Hats (conflict ${hashOf(SECOND).slice(0, 8)})`
+        const asUsual = [['resolve Hats'], [`rm '${copy}'`], ['rm Hats', `mv '${copy}' Hats`]]
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        ours.remove('Hats')
+        // Its file being gone is no obstacle by itself.
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        make('Hats')
+        const printed = await runEveryChoice(ours, DONE)
+        expect(commandsOf(printed)).toEqual([...asUsual.slice(0, 2), ['rm Hats', `mv '${copy}' <new path>`]])
+        expect(printed[2].label).toContain(`${copy} cannot go to Hats, where a f`)
+    })
+
+    it.each(FOLDERS)('another sample moved to both places, and the folder holds %s: only a new place is offered', async (_, make) => {
+        await move(ours, 's.wav', 'p')
+        await move(theirs, 's.wav', 'q')
+        await add(ours, 'q', 'another')
+        await exchange()
+        const asUsual = [['resolve p'], ['mv p <new path>'], ['mv q <new path>', 'mv p q'], ['rm q', 'mv p q']]
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        ours.remove('q')
+        expect(commandsOf(await runAll())).toEqual(asUsual)
+        make('q')
+        const printed = await runEveryChoice(ours, DONE)
+        expect(commandsOf(printed)).toEqual(asUsual.slice(0, 2))
+        expect(printed[1].label).toContain('it cannot go to q, where')
     })
 })
 

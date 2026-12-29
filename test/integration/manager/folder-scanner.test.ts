@@ -2,6 +2,7 @@ import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import {listFolder, locate, scanFolder} from "@/manager/folder-scanner"
+import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
 import {FolderState, markEdited} from "@/manager/folder-state"
 import {LibraryPath} from "@/manager/types"
 import {createSampleFolder, record, SampleFolder} from "./sample-folder"
@@ -93,7 +94,7 @@ test('matches names stored in NFD to NFC paths', async () => {
     lab.write(name.normalize('NFD'), 'one')
     lab.write('ü.wav'.normalize('NFD'), 'two')
     expect(await scanFolder(lab.folder, state)).toEqual({...NOTHING, unknown: ['ü.wav'.normalize('NFC')]})
-    const listing = await listFolder(lab.folder)
+    const listing = await listFolder(lab.folder, NOTHING_FOLLOWED)
     expect(locate(listing.files, [name]).get(name)?.name).toBe(name.normalize('NFD'))
 })
 
@@ -101,7 +102,7 @@ test('two names with one NFC form are both unsupported, where the disk allows th
     const nfc = 'é.wav'.normalize('NFC')
     lab.write(nfc, 'one')
     lab.write(nfc.normalize('NFD'), 'two')
-    const {files, unsupported} = await listFolder(lab.folder)
+    const {files, unsupported} = await listFolder(lab.folder, NOTHING_FOLLOWED)
     const both = fs.readdirSync(lab.folder).length === 2
     expect(unsupported).toHaveLength(both ? 2 : 0)
     expect(files).toHaveLength(both ? 0 : 1)

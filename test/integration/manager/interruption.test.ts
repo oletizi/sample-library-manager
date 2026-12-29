@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
+import {choose, importOf, oldFolder} from "./import-lab"
 import {carryOut, Contents, createLibraryLab, hashes, LibraryLab, listed, stoppingAt, stopped} from "./library-lab"
 import {copyName, createTwin, deliver, edit, inHashOrder, journalOf, machineOf} from "./twin-lab"
 
@@ -55,6 +56,16 @@ const CASES: Record<string, Case> = {
             return {kind: 'add', sources: [path.join(lab.root, 'outside/Hats')], into: 'Drums'}
         },
         after: {...FILES, 'Drums/Hats/closed.wav': 'closed', 'Drums/Hats/Open/open.wav': 'open'},
+    },
+    import: {
+        prepare: async () => {
+            const old = oldFolder(lab, {'Old/kick.wav': 'kick', 'Drums/snare.wav': 'other', 'Hats/open.wav': 'open'})
+            return importOf(old, ...choose('moved', 'Old'))
+        },
+        after: {
+            'Old/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Drums/snare (other version).wav': 'other', 'Hats/open.wav': 'open',
+            'Bass/sub.wav': 'sub',
+        },
     },
     move: {prepare: async () => move, after: MOVED},
     delete: {prepare: async () => ({kind: 'delete', path: 'Drums'}), after: {'Bass/sub.wav': 'sub'}},
@@ -142,12 +153,19 @@ describe.each(Object.keys(CASES))('%s', name => {
         await stopped(work(stopping))
 
         const again = await lab.open()
-        const {head: headAfter, pending} = await again.status()
+        const {head: headAfter, pending, waiting, scan: {edited}} = await again.status()
         const isForgotten = EARLY.includes(step)
         expect(headAfter === head).toBe(isForgotten)
         expect(pending).toBe(step === 'committed' || step === 'projected')
         const finished = await again.finishPending()
-        expect(finished?.change).toBe(pending ? headAfter : undefined)
+        // An edit that was kept before a forgotten change is told of again, though nothing was pending.
+        const kept = isForgotten ? edited.map(file => file.path).filter(name => waiting.includes(name)) : []
+        const toldAgain = kept.length === 0 ? null : {change: headAfter, affected: 0, skipped: [], kept, missing: []}
+        if (pending) {
+            expect(finished?.change).toBe(headAfter)
+        } else {
+            expect(finished).toEqual(toldAgain)
+        }
 
         expect(lab.snapshot()).toEqual(isForgotten ? before : after)
         expect(await listed(again)).toEqual(isForgotten ? samples : hashes(after))
@@ -157,7 +175,7 @@ describe.each(Object.keys(CASES))('%s', name => {
             expect(status.scan).toEqual({missing: [], edited: [], unknown: [], unsupported: [], unreadable: [], unjudged: []})
             expect(finished?.kept ?? []).toEqual([])
         }
-        expect(await again.finishPending()).toBeNull()
+        expect(await again.finishPending()).toEqual(toldAgain)
 
         // Forgotten or finished, the library goes on working.
         if (isForgotten) {

@@ -48,8 +48,8 @@ test('records every file and leaves the folder as it was', async () => {
     expect((await library.log()).map(({kind}) => kind)).toEqual(['init', 'init'])
     expect(lab.traces()).toEqual(['Samples.library-data'])
     const machine: unknown = JSON.parse(fs.readFileSync(path.join(lab.data, 'machine.json'), 'utf8'))
-    expect(machine).toEqual({version: 1, id: expect.stringMatching(/^[0-9a-f-]{36}$/), name: 'studio',
-        sharesBlocks: expect.any(Boolean)})
+    expect(machine).toEqual({version: 2, id: expect.stringMatching(/^[0-9a-f-]{36}$/), name: 'studio',
+        sharesBlocks: expect.any(Boolean), archive: false})
 })
 
 test('an empty folder gives a library with only the first change', async () => {
@@ -224,4 +224,19 @@ test('a missing folder, a dangling link and a file are not sample folders', asyn
 test('refuses a folder that is a disk of its own, since its data would be on another', async () => {
     // Nothing is written there: this is found out first.
     await expect(initLibrary('/dev', OPTIONS, depsWith())).rejects.toMatchObject({code: 'FOLDER_UNAVAILABLE'})
+})
+
+test('a name that other machines would not take is refused, and nothing is made', async () => {
+    for (const machineName of ['', '  ', 'a\nb', 'a\u001b[2J', 'a\u2028b', '\ud800', 'x'.repeat(256)]) {
+        const error = await refusal(initLibrary(lab.folder, {...OPTIONS, machineName}, depsWith()))
+        expect(error.code).toBe('BAD_RECORD')
+        expect(error.message).toContain('--name')
+        expect(error.message.length).toBeLessThan(500)
+        expect(lab.traces()).toEqual([])
+    }
+})
+
+test.each(["Jo's <big> Mac", 'Stu\u0308dio \u{1f941}', 'x'.repeat(255)])('the name %j is taken as it is', async machineName => {
+    const library = await initLibrary(lab.folder, {...OPTIONS, machineName}, depsWith())
+    expect((await library.machine()).name).toBe(machineName)
 })

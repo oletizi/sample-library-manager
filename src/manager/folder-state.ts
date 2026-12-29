@@ -1,7 +1,7 @@
 import {readFile} from "node:fs/promises"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, replaceFile} from "@/manager/files"
-import {isRecordablePath, UUID} from "@/manager/record"
+import {CONTENT_HASH, isRecordablePath, UUID} from "@/manager/record"
 import {ChangeId, ContentHash, LibraryPath, SampleId} from "@/manager/types"
 
 export interface FolderEntry {
@@ -62,7 +62,6 @@ export interface StateLine extends FolderEntry {
     readonly path: LibraryPath
 }
 
-const HASH = /^[0-9a-f]{64}$/
 const COMMIT = /^([0-9a-f]{40}|[0-9a-f]{64})$/
 const END = 'end'
 const LINES_PER_WRITE = 5000
@@ -82,7 +81,7 @@ export function isStateLine(value: unknown): value is StateLine {
         && Object.keys(value).length === ('uncertain' in value ? 6 : 5)
         && 'path' in value && typeof value.path === 'string' && isRecordablePath(value.path)
         && 'id' in value && typeof value.id === 'string' && UUID.test(value.id)
-        && 'hash' in value && typeof value.hash === 'string' && HASH.test(value.hash)
+        && 'hash' in value && typeof value.hash === 'string' && CONTENT_HASH.test(value.hash)
         && 'size' in value && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size >= 0
         && 'mtimeMs' in value && typeof value.mtimeMs === 'number' && Number.isFinite(value.mtimeMs)
         && (!('uncertain' in value) || (value.uncertain === true && value.mtimeMs === NEVER))

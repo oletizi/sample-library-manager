@@ -24,22 +24,22 @@ export async function readFormat(git: Git, at: string): Promise<string | undefin
     return format?.toString()
 }
 
-/** Why this program cannot read a journal in that format, or null if it can. */
-export function formatProblem(format: string | undefined, dir: string): string | null {
+/** Why this program cannot read a journal in that format, or null if it can. `where` follows "The journal". */
+export function formatProblem(format: string | undefined, where: string): string | null {
     if (format === FORMAT) {
         return null
     }
     if (format === EARLIER_FORMAT) {
-        return `The journal at ${dir} was made by an earlier version of this program, in format 1, which this version does not read`
+        return `The journal ${where} was made by an earlier version of this program, in format 1, which this version does not read`
     }
     const later = /^([1-9][0-9]{0,8})\n$/.exec(format ?? '')
-    return later === null ? `The journal at ${dir} is not in format 2, so it is damaged or not of this program`
-        : `The journal at ${dir} was written by a newer version of this program, in format ${later[1]}. Update this program to use it`
+    return later === null ? `The journal ${where} is not in format 2, so it is damaged or not of this program`
+        : `The journal ${where} was written by a newer version of this program, in format ${later[1]}. Update this program to use it`
 }
 
 /** Refuses a journal of our own that this program cannot read. */
 export function requireFormat(format: string | undefined, dir: string): void {
-    const problem = formatProblem(format, dir)
+    const problem = formatProblem(format, `at ${dir}`)
     if (problem !== null) {
         throw new ManagerError('BAD_RECORD', `${problem}. Nothing was changed`, ['format'])
     }

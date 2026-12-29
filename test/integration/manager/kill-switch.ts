@@ -3,7 +3,11 @@ import fs from "node:fs"
 import path from "node:path"
 import {FileCloner} from "@/manager/file-cloner"
 
-export type OperationKind = 'rename' | 'link' | 'unlink' | 'other'
+/**
+ * 'command' is for a runner of programs that a test puts behind the gate itself. 'mkdir' and 'rm' leave out what is only passing,
+ * such as a copy that is being checked: that is 'other'.
+ */
+export type OperationKind = 'rename' | 'link' | 'unlink' | 'mkdir' | 'rm' | 'command' | 'other'
 
 interface KillPlan {
     /** The operation it happens at, counted from 1. */
@@ -17,8 +21,17 @@ interface KillPlan {
 let plan: KillPlan | null = null
 let left = 0
 let dead = false
+/** Told of each operation that is done, by its number from 1. */
+let watcher: ((done: number) => void) | null = null
+let begun = 0
 
 export async function gate<R>(work: () => Promise<R>, kind: OperationKind = 'other'): Promise<R> {
+    if (watcher) {
+        const [tell, number] = [watcher, ++begun]
+        const result = await work()
+        tell(number)
+        return result
+    }
     if (!plan) {
         return work()
     }
@@ -52,14 +65,31 @@ export async function runAndKill(killPlan: KillPlan, work: () => Promise<unknown
     return dead
 }
 
+/** Runs the work without killing it, and tells of each operation after it, by the number that a kill plan would give it. */
+export async function runAndWatch(work: () => Promise<unknown>, onDone: (done: number) => void): Promise<void> {
+    watcher = onDone
+    begun = 0
+    try {
+        await work()
+    } finally {
+        watcher = null
+    }
+}
+
+const PASSING = /\/(?:staging|incoming|aside)\/|\/probe-|\.new-/
+
 /** In place of node:fs/promises, for jest.mock. */
 export function killableFilePromises(): object {
     const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
     const gated = <A extends unknown[], R>(work: (...args: A) => Promise<R>, kind?: OperationKind) =>
         (...args: A): Promise<R> => gate(() => work(...args), kind)
+    const kindAt = (file: import('node:fs').PathLike, kind: OperationKind): OperationKind => PASSING.test(String(file)) ? 'other' : kind
     return {
         ...actual,
-        chmod: gated(actual.chmod), mkdir: gated(actual.mkdir), rm: gated(actual.rm), rmdir: gated(actual.rmdir),
+        chmod: gated(actual.chmod),
+        mkdir: (...args: Parameters<typeof actual.mkdir>) => gate(() => actual.mkdir(...args), kindAt(args[0], 'mkdir')),
+        rm: (...args: Parameters<typeof actual.rm>) => gate(() => actual.rm(...args), kindAt(args[0], 'rm')),
+        rmdir: gated(actual.rmdir),
         link: gated(actual.link, 'link'), rename: gated(actual.rename, 'rename'), unlink: gated(actual.unlink, 'unlink'),
         // Flushing takes most of the time and shows nothing here, since no power is cut.
         open: async (file: string, flags?: string) => {

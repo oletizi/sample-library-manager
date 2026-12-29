@@ -5,6 +5,7 @@ import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
 import {inTheWayGroup} from "@/cli/in-the-way-lines"
 import {plain} from "@/cli/plain"
+import {sharingLines} from "@/cli/sync-lines"
 import {uncertainGroup} from "@/cli/uncertain-lines"
 import {CheckReport} from "@/manager/check"
 import {lastSeen} from "@/manager/deltas"
@@ -12,7 +13,9 @@ import {LibraryStatus} from "@/manager/library-status"
 import {isUnder} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
 import {ApplyResult} from "@/manager/sample-library"
-import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip} from "@/manager/types"
+import {sizeText} from "@/manager/sizes"
+import {isOnList, skippedText} from "@/manager/skipped-files"
+import {Change, ChangeId, LibraryPath, Plan, RecordDelta, SampleId, Skip, SkippedMetadata} from "@/manager/types"
 import {hiddenBy, Unreadable} from "@/manager/unreadable"
 
 const PREVIEWED = 20
@@ -27,7 +30,7 @@ export function short(id: ChangeId): string {
     return id.slice(0, 10)
 }
 
-function localTime(date: Date): string {
+export function localTime(date: Date): string {
     const two = (n: number): string => String(n).padStart(2, '0')
     return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} `
         + `${two(date.getHours())}:${two(date.getMinutes())}`
@@ -37,23 +40,27 @@ export function count(n: number): string {
     return `${n} ${n === 1 ? 'sample' : 'samples'}`
 }
 
-function size(bytes: number): string {
-    const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
-    const unit = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(bytes, 1)) / 3))
-    return `${unit === 0 ? bytes : (bytes / 1000 ** unit).toFixed(1)} ${units[unit]}`
-}
-
 /** `where` tells after the last line where all of them are. */
 function shortened(lines: readonly string[], where = ''): string[] {
     const rest = lines.length - PREVIEWED
     return rest > 0 ? [...lines.slice(0, PREVIEWED), `and ${rest} more${where}`] : [...lines]
 }
 
+/** What is only told if there is something to tell. */
+export const noteLines = (note: string | null): string[] => note === null ? [] : [note]
+
+
 /** A titled list, or nothing at all when it is empty. */
-function group(title: string, items: readonly string[], isShortened = false): string[] {
+export function group(title: string, items: readonly string[], isShortened = false): string[] {
     return items.length === 0 ? []
         : [`${title} (${items.length}):`, ...(isShortened ? shortened(items) : items).map(item => `  ${item}`)]
 }
+
+/** What of other programs was skipped. `more` follows the number of files. */
+export const skippedLines = ({metadataFiles, unreadableMetadataFolders}: SkippedMetadata, more = ''): string[] => [
+    ...metadataFiles === 0 ? [] : [`${skippedText(metadataFiles)}.${more}`],
+    ...group('Folders of other programs that were skipped, but cannot be read, so it is not known what is in them', unreadableMetadataFolders),
+]
 
 const PATHS = new Intl.Collator('en', {numeric: true})
 
@@ -110,8 +117,13 @@ const REASONS: Record<Skip['reason'], string> = {
     'still-changing': 'it was written moments ago and may still be being written; try again shortly',
 }
 
+/** Recording such a file under another name is only offered where that is not refused. */
+const SKIPPED_THERE = 'the library has a sample there, and does not take in files with such names, which other programs leave; move it '
+    + 'elsewhere, and the sample is put in its place by the next sync or change'
+
 function skipLines(skipped: readonly Skip[]): string[] {
-    return sorted(skipped, skip => skip.path).map(({path: name, reason}) => `${name}: ${REASONS[reason]}`)
+    return sorted(skipped, skip => skip.path).map(({path: name, reason}) =>
+        `${name}: ${reason === 'sample-there' && isOnList(name, true) ? SKIPPED_THERE : REASONS[reason]}`)
 }
 
 export function previewLines(lines: readonly string[], skipped: readonly Skip[]): string[] {
@@ -137,15 +149,17 @@ const ABSENT = 'Missing from the folder; they are still in the library, and the 
 const LOST = 'Missing from the folder, and cannot be put back, as their stored audio is missing or damaged; they are still in the '
     + 'library, without their audio'
 
-const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it), the file is locked or '
+const WAITING = 'Not up to date in the folder. Another file is in the way (record or move it; one that another program left can only be moved), the file is locked or '
     + 'its folder read-only (unlock it), its file cannot be read, or the audio is missing (run: sample-library check). The next change '
     + 'tries again'
+const BEHIND = 'Not up to date in the folder, as there is a file or folder that cannot be read at their path or above it. The '
+    + 'first change once that can be read, or is gone, puts them in place, unless a file of yours is there then (see status)'
 const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
 const TOO_LONG = 'Their path is too long for this disk, so these samples are in the library, but not in the folder under that '
-    + 'path; a file that a sample already had stays where it was. Give them shorter paths, or move the library folder to a '
-    + 'place with a shorter path'
+    + 'path; a file that a sample already had stays where it was, unless another machine edited its audio too: then the old file '
+    + 'is gone, and its audio is in the store. Give them shorter paths, or move the library folder to a place with a shorter path'
 
 const CLOSED_FILES = 'Cannot be read, so nobody can tell whether they were edited; make them readable or move them out of the '
     + 'library folder. Until then nothing touches them, and their samples cannot be deleted or replaced'
@@ -175,32 +189,37 @@ function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) 
     ]
 }
 
-const PENDING = 'A change is not finished in the folder yet, so the lists below describe a folder in the middle of a change: '
-    + 'they can have files as new, edited or missing that are not. To finish the change without recording anything, type: '
+const PENDING = 'A change is not finished in the folder yet. Files that are on their way are in none of the lists below, and '
+    + 'their samples may be told as not up to date. To finish the change without recording anything, type: '
     + 'sample-library record --dry-run (it may say that there is nothing to record). Then look at the status again. The next '
-    + 'add, mv, rm, record, undo, redo or resolve finishes it too'
+    + 'add, mv, rm, record, import, undo, redo, resolve or sync finishes it too'
+
+const UPDATING = 'Another command is changing the folder right now, so the lists below can name its files as new, edited, missing '
+    + 'or not up to date though they are only on their way. Look at the status again when that command is done'
 
 /** `around` is needed only if there are conflicts, and `typed` gives a path as it is to be typed after a command. */
 export function statusLines(folder: string, status: LibraryStatus, around: Omit<Surroundings, 'scan'>,
     typed: (file: LibraryPath) => string): string[] {
-    const {samples, bytes, pending, waiting, tooLong, inTheWay, lastCopies, conflicts, scan} = status
+    const {samples, bytes, pending, updating, waiting, tooLong, inTheWay, lastCopies, conflicts, scan, sharing} = status
     const {edited, unknown, missing, unsupported, unreadable} = scan
     const changed = edited.map(edit => edit.path)
     // Each file is told of once, by the group that says most about it.
     const theirPlaces = new Set(inTheWay.flatMap(({samples: names}) => names))
     const gone = missing.filter(name => !theirPlaces.has(name) && !unsupported.some(other => isUnder(name, other)))
     const isInTheWay = new Set(inTheWay.map(file => file.path))
+    // Told of below, with what gets their audio.
+    const isLate = new Set(sharing.machines.length === 0 ? [] : sharing.missing)
     const explained = [...changed, ...unknown, ...gone, ...unsupported]
     const isHidden = hiddenBy(unreadable)
     const isTooLong = new Set(tooLong)
-    const behind = waiting.filter(name => !isTooLong.has(name) && !theirPlaces.has(name) && !isHidden(name)
+    const behind = waiting.filter(name => !isTooLong.has(name) && !isLate.has(name) && !theirPlaces.has(name) && !isHidden(name)
         && !explained.some(other => isUnder(name, other)))
     const found = [
         ...group(EDITED, edited.filter(({base}) => !base.uncertain).map(edit => edit.path), true),
         ...uncertainGroup(folder, edited.filter(({base}) => base.uncertain)),
         ...group('New files, not yet in the library; run: sample-library record (to move or rename a sample, '
             + 'use sample-library mv, not the Finder)', unknown.filter(name => !isInTheWay.has(name)), true),
-        ...inTheWayGroup(folder, inTheWay),
+        ...inTheWayGroup(folder, inTheWay, scan),
         ...group(ABSENT, gone, true),
         ...group('Cannot be stored (links, special files, or names that are too long or unusable); rename or remove them',
             unsupported, true),
@@ -211,10 +230,11 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
     ]
     return [
         `Library: ${folder}`,
-        `${count(samples)}, ${size(bytes)}`,
-        ...pending ? [PENDING] : [],
+        `${count(samples)}, ${sizeText(bytes)}`,
+        ...updating ? [UPDATING] : pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
         ...conflictGroups(conflicts, {...around, scan}, typed),
+        ...sharingLines(sharing),
     ]
 }
 
@@ -224,9 +244,24 @@ export function leftOutLines(names: readonly string[]): string[] {
         + 'sample-library record', names)
 }
 
+const OLD_AWAY = 'Only for your information: audio of older versions or deleted samples that is not on this machine, as only an '
+    + 'archive keeps it all; to fetch it, run: sample-library sync --all-versions'
+const OLD_LOST = 'Audio of older versions or deleted samples that is not on this machine, so undo and restore cannot bring it back. If '
+    + 'another machine has it, connect that and run: sample-library sync --all-versions'
+
+/** What else it takes to get the audio of these samples with `import`, which goes by content and not by name. */
+export function skippedByImport(samples: readonly LibraryPath[]): string[] {
+    const example = samples.find(name => isOnList(name, true))
+    return example === undefined ? [] : [`  An import skips files with names that other programs use, such as ${example}. To take the audio of one from an `
+        + 'older copy, first give the file there another name, such as one that ends in .wav, in a folder with another name too if need be. Only the audio counts']
+}
+
+const DAMAGED = 'Stored audio that is damaged or unreadable; to fetch it from a connected machine that has it, run: sample-library sync; to '
+    + 'take it from an older copy of the samples instead, run: sample-library import <old folder>'
+
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, missing, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
+        ok, needsEveryVersion, machines, damagedList, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
     const isTooLong = new Set(tooLong)
@@ -234,22 +269,31 @@ export function checkLines(report: CheckReport): string[] {
     // The next change does not put one back whose path is too long, or whose audio is not there.
     const gone = absent.filter(name => !isTooLong.has(name))
     const told = new Set([...edited, ...absent, ...tooLong])
+    const isHidden = hiddenBy(unreadable.map(name => ({path: name})))
+    // One without its audio does not come back when the file can be read.
+    const isBehind = (name: LibraryPath): boolean => isHidden(name) !== undefined && !isLost.has(name)
+    const late = waiting.filter(name => !told.has(name))
     const headline = !ok ? 'Problems were found.'
         : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
     return [
         headline,
         ...group('Stored audio that is missing', missing),
-        ...group('Stored audio that is damaged or unreadable', damaged),
+        ...group(DAMAGED, damaged),
         ...group('Samples affected by that', affected),
+        ...skippedByImport(damaged.length === 0 ? [] : affected),
+        ...group(needsEveryVersion ? OLD_LOST : OLD_AWAY, oldVersions, !needsEveryVersion),
         ...group('Problems in the history', journal),
+        ...group('Problems with the list of other machines', machines),
         ...group('Samples that are not shown as the history says they should be', mismatched),
         ...group('Could not be read in the folder, so nobody can tell whether they were edited (see status)', unreadable),
         ...group(ABSENT, gone.filter(name => !isLost.has(name)), true),
         ...group(LOST, gone.filter(name => isLost.has(name)), true),
         ...group(EDITED, edited, true),
         ...tooLongGroup(tooLong, quoted),
-        ...group(WAITING, waiting.filter(name => !told.has(name)), true),
+        ...group(BEHIND, late.filter(isBehind), true),
+        ...group(WAITING, late.filter(name => !isBehind(name)), true),
         ...group(LAST_COPIES, lastCopies, true),
+        ...noteLines(damagedList),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]
 }

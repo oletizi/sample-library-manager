@@ -19,6 +19,7 @@ async function callAll(library: SampleLibrary, plan: Plan): Promise<string[]> {
         () => library.plan({kind: 'record'}), () => library.apply(plan), () => library.finishPending(),
         () => library.status(), () => library.list(), () => library.find('k'), () => library.log(),
         () => library.show(head), () => library.restore(head, path.join(lab.root, 'out')), () => library.check(),
+        () => library.machine(), () => library.setArchive(true), () => library.mergeReceived(),
         () => lab.open(),
     ]
     const codes: string[] = []
@@ -28,7 +29,7 @@ async function callAll(library: SampleLibrary, plan: Plan): Promise<string[]> {
     return codes
 }
 
-const everyTime = (code: string): string[] => new Array<string>(11).fill(code)
+const everyTime = (code: string): string[] => new Array<string>(14).fill(code)
 
 describe('when the folder or its data cannot be used', () => {
     let library: SampleLibrary
@@ -65,7 +66,7 @@ describe('when the folder or its data cannot be used', () => {
 
 test('a damaged machine file is refused', async () => {
     await lab.init()
-    fs.writeFileSync(path.join(lab.data, 'machine.json'), '{"version":1,"id":"x","name":"n","sharesBlocks":true}')
+    fs.writeFileSync(path.join(lab.data, 'machine.json'), '{"version":2,"id":"x","name":"n","sharesBlocks":true,"archive":false}')
     await expect(lab.open()).rejects.toMatchObject({code: 'BAD_RECORD'})
 })
 
@@ -306,7 +307,8 @@ describe('samples whose file cannot be at its path yet', () => {
         lab.write('Drums/kick.wav', 'mine')
         const {head} = await library.status()
         const nothing: Plan = {operation: {kind: 'record'}, expectedHead: head, deltas: [], ingests: [], skipped: [],
-            settles: [], uncertain: [], needsConfirmation: false, meta: {version: 1, kind: 'add', machine: 'm', summary: 'Nothing'}}
+            settles: [], uncertain: [], comparison: null, sources: [], metadataFiles: 0, unreadableMetadataFolders: [], needsConfirmation: false,
+            meta: {version: 1, kind: 'add', machine: 'm', summary: 'Nothing'}}
         expect(await library.apply(nothing)).toMatchObject({affected: 0, kept: ['Drums/kick.wav'], missing: []})
     })
 })
@@ -346,8 +348,8 @@ describe('apply', () => {
         const {head} = await library.status()
         lab.write('Drums/kick.wav', 'changing')
         const result = await carryOut(library, {kind: 'record'})
-        expect(result).toEqual({change: head, affected: 0, kept: [], missing: [],
-            skipped: [{path: 'Drums/kick.wav', reason: 'still-changing'}]})
+        expect(result).toEqual({change: head, affected: 0, kept: [], missing: [], comparison: null, notCompared: null,
+            metadataFiles: 0, unreadableMetadataFolders: [], skipped: [{path: 'Drums/kick.wav', reason: 'still-changing'}]})
         expect((await library.status()).head).toBe(head)
     })
 

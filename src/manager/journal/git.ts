@@ -1,11 +1,14 @@
-import {CommandRunner} from "@/manager/process"
+import {CommandRunner, RunOptions} from "@/manager/process"
 
 /** What update-ref is to find where a ref does not exist yet. */
 export const NO_COMMIT = '0'.repeat(40)
 
+/** For a git that asks another machine: when it is stopped, and what its failure is. */
+export type GitLimits = Pick<RunOptions, 'maxMs' | 'endsAll' | 'failure'>
+
 /** Runs git on one journal. */
 export interface Git {
-    run(args: readonly string[], input?: Iterable<string>, env?: Record<string, string>): Promise<Buffer>
+    run(args: readonly string[], input?: Iterable<string | Buffer>, env?: Record<string, string>, limits?: GitLimits): Promise<Buffer>
 
     text(args: readonly string[]): Promise<string>
 }
@@ -15,15 +18,15 @@ export interface Git {
  * something else in the place of what was recorded.
  */
 export function runGit(runner: CommandRunner, dir: string | null, args: readonly string[],
-                       input?: Iterable<string>, env?: Record<string, string>): Promise<Buffer> {
+                       input?: Iterable<string | Buffer>, env?: Record<string, string>, limits: GitLimits = {}): Promise<Buffer> {
     const where = dir === null ? [] : [`--git-dir=${dir}`]
     return runner.run('git', [...where, '-c', 'core.hooksPath=/dev/null', ...args],
-        {...input === undefined ? {} : {input}, env: {...env, GIT_NO_REPLACE_OBJECTS: '1'}})
+        {...limits, ...input === undefined ? {} : {input}, env: {...env, GIT_NO_REPLACE_OBJECTS: '1'}})
 }
 
 export function createGit(runner: CommandRunner, dir: string): Git {
     return {
-        run: (args, input, env) => runGit(runner, dir, args, input, env),
+        run: (args, input, env, limits) => runGit(runner, dir, args, input, env, limits),
         text: async args => (await runGit(runner, dir, args)).toString(),
     }
 }

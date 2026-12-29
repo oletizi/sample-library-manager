@@ -2,7 +2,7 @@ import {isDeltaUnder} from "@/manager/deltas"
 import {ManagerError} from "@/manager/errors"
 import {Occupancy} from "@/manager/occupancy"
 import {toLibraryPath} from "@/manager/paths"
-import {assemblePlan, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
+import {assemblePlan, canGoTo, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
 import {Change, ChangeId, LibraryPath, RecordDelta, SampleDelta, SampleId, SampleRecord, Skip} from "@/manager/types"
 import {requireNoEdits, requireReadable, UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -120,7 +120,7 @@ function blocked(records: ReadonlyMap<SampleId, SampleRecord>,
         }
     }
     drain()
-    const together = [...movers].filter(([id, {wanted}]) => !result.isFree(wanted.path, id))
+    const together = [...movers].filter(([id, {wanted}]) => !canGoTo(wanted.path, id, result))
     together.forEach(([id]) => stop(id))
     drain()
     return stopped
@@ -160,7 +160,7 @@ function planReversal(op: OperationOf<'undo'> | OperationOf<'redo'>, input: Plan
         .filter(({current, wanted}) => !current.deleted && wanted.deleted).map(({current}) => current.id)))
     requireReadable(input.scan, new Set([...reversals.values()]
         .filter(({current, wanted}) => !current.deleted && !sameContent(current, wanted)).map(({current}) => current.id)))
-    const unrecorded = new UnrecordedFiles(input.scan)
+    const unrecorded = new UnrecordedFiles(input.scan, input.skipped)
     const stopped = blocked(input.records, reversals, unrecorded)
     const changes: SampleDelta[] = []
     const skipped: Skip[] = []

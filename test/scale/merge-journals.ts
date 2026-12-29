@@ -95,7 +95,7 @@ export async function measureMerge(root: string, {count, seed}: Options, runner:
     const movedTwice = new Set(movedAway.map(({id}) => id))
 
     const merge = async (into: Station, from: Station, name: string): Promise<void> => {
-        const other = await step(`${name}: receive`, () => into.journal.receive(from.dir, from.id), () => 'received',
+        const other = await step(`${name}: receive`, () => into.journal.receive({kind: 'folder', folder: from.dir}, from.id), () => 'received',
             MERGE_LIMIT)
         await step(`${name}: mergeHistory`, () => mergeHistory(into.journal, other, meta(into, 'merge', 'Merge')),
             ({result}) => verdict(name, unequal(result, 'merged')), MERGE_LIMIT)
@@ -132,6 +132,6 @@ export async function measureOneWay(root: string, {count, seed}: Options, runner
     const merges = someOf(count, ONE_WAY.merges)
     const head = await step('one-way merges: make them', () => mergeOneWay(runner, ours, theirs, all, {conflicts, merges}),
         () => `${conflicts} open conflicts, ${merges} merges after them`)
-    await step('one-way merges: receive', () => third.journal.receive(ours.dir, ours.id),
+    await step('one-way merges: receive', () => third.journal.receive({kind: 'folder', folder: ours.dir}, ours.id),
         received => verdict('one-way merges', unequal(received, head)), MERGE_LIMIT)
 }

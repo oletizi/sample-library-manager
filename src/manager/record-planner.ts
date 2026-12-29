@@ -1,9 +1,11 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
 import {Occupancy} from "@/manager/occupancy"
-import {cutToBytes, NAME_BYTES, nameBytes, pathKey, toLibraryPath} from "@/manager/paths"
+import {CopyNames} from "@/manager/copy-names"
+import {pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftIngest, DraftPlan, occupancyOf, OperationOf, pathTaken, PlanInput, samples} from "@/manager/planner"
-import {LibraryPath, SampleId, SampleRecord, Skip} from "@/manager/types"
+import {isOnList, metadataOf, nameSkipped, skippedToo} from "@/manager/skipped-files"
+import {LibraryPath, SampleId, SampleRecord, Skip, SkippedMetadata} from "@/manager/types"
 import {cannotRead, hiddenBy} from "@/manager/unreadable"
 import {UnrecordedFiles} from "@/manager/unrecorded"
 
@@ -14,6 +16,8 @@ interface Selected {
     readonly edited: readonly Edit[]
     readonly unknown: readonly LibraryPath[]
     readonly skipped: Skip[]
+    /** What other programs left among what was asked about. */
+    readonly metadata: SkippedMetadata
     /** Whether the owner named exactly this file. */
     readonly isNamed: (file: LibraryPath) => boolean
 }
@@ -38,7 +42,7 @@ function refuseUnreadable(names: readonly LibraryPath[], {scan: {unreadable}}: P
 }
 
 /**
- * Refuses a name that matches nothing in the folder or the library. Returns a test for whether a file is
+ * Refuses a name that matches nothing in the folder or the library, or only what is skipped. Returns a test for whether a file is
  * named, or lies in a named folder; without names, all are.
  */
 function matcher(paths: readonly LibraryPath[] | undefined, input: PlanInput): (file: LibraryPath) => boolean {
@@ -56,6 +60,15 @@ function matcher(paths: readonly LibraryPath[] | undefined, input: PlanInput): (
     const hidden = [...unreadable, ...unjudged].map(each => each.path)
     for (const list of [edited.map(e => e.path), hidden, unknown, missing, unsupported, live]) {
         list.forEach(p => namesOf(p).forEach(key => unmatched.delete(key)))
+    }
+    // Named outright, or a folder with nothing else in it. There can be very many files and names, so each file looks its names up.
+    const refused = new Set<string>()
+    for (const file of [...input.skipped.files, ...input.skipped.closedFolders]) {
+        const key = pathKey(file)
+        namesOf(file).filter(name => name === key || unmatched.has(name)).forEach(name => refused.add(name))
+    }
+    if (refused.size > 0) {
+        throw nameSkipped([...named].filter(([key]) => refused.has(key)).map(([, name]) => name))
     }
     if (unmatched.size > 0) {
         const lost = [...named].filter(([key]) => unmatched.has(key)).map(([, name]) => name)
@@ -112,7 +125,8 @@ function select(op: OperationOf<'record'>, input: PlanInput, settling: ReadonlyS
     }
     input.scan.unreadable.filter(each => isSelected(each.path))
         .forEach(({path}) => skipped.push({path, reason: 'unreadable'}))
-    return {edited, unknown, skipped, isNamed: file => exactly.has(pathKey(file))}
+    const metadata = metadataOf({files: input.skipped.files.filter(isSelected), closedFolders: input.skipped.closedFolders.filter(isSelected)})
+    return {edited, unknown, skipped, metadata, isNamed: file => exactly.has(pathKey(file))}
 }
 
 /** Edits that continue their sample: made from the version it has, one per sample, best the file at its path. */
@@ -125,67 +139,6 @@ function continuations(edited: readonly Edit[], input: PlanInput): ReadonlyMap<L
         }
     }
     return new Map([...chosen.values()].map(({file, record}) => [file, record]))
-}
-
-/** The words that a copy gets, with any number that there can be. */
-const COPY_BYTES = nameBytes(' (edited copy 1000000000)')
-/** Longer ones are not extensions but part of the name. */
-const EXTENSION_BYTES = 32
-const COPY = /^ \(edited copy(?: ([1-9][0-9]*))?\)$/
-
-/** The parts of a path around the words for a copy. The name is cut where there would be no room for those. */
-function aroundCopy(wanted: LibraryPath): readonly [stem: string, extension: string] {
-    const start = wanted.lastIndexOf('/') + 1
-    const dot = wanted.lastIndexOf('.')
-    const end = dot > start ? dot : wanted.length
-    if (nameBytes(wanted.slice(start)) + COPY_BYTES <= NAME_BYTES) {
-        return [wanted.slice(0, end), wanted.slice(end)]
-    }
-    const extension = nameBytes(wanted.slice(end)) > EXTENSION_BYTES ? '' : wanted.slice(end)
-    const name = wanted.slice(start, wanted.length - extension.length)
-    return [wanted.slice(0, start) + cutToBytes(name, NAME_BYTES - COPY_BYTES - nameBytes(extension)), extension]
-}
-
-/** Gives out names for copies of edited files, beside the given path. */
-class CopyNames {
-    /** Per wanted path, the number to try next: the ones before it are in use, and stay so. */
-    private readonly next = new Map<string, number>()
-
-    constructor(private readonly library: Occupancy, private readonly disk: UnrecordedFiles,
-        private readonly inUse: number) {
-    }
-
-    /** Null if no name in that folder can be had. `file` is the edited file, which is not in its own way. */
-    find(wanted: LibraryPath, file: LibraryPath): LibraryPath | null {
-        if (this.library.isBelowFile(wanted) || this.disk.isBelowFile(wanted, file)) {
-            return null
-        }
-        const [stem, extension] = aroundCopy(wanted)
-        const isFree = (name: LibraryPath) => this.library.isFree(name) && this.disk.isFree(name, file)
-
-        // The file may already be where a copy belongs, below the numbers still to be tried.
-        const key = pathKey(file)
-        const [head, tail] = [pathKey(stem), pathKey(extension)]
-        const isShaped = key.startsWith(head) && key.endsWith(tail) && key.length > head.length + tail.length
-        const own = isShaped ? COPY.exec(key.slice(head.length, key.length - tail.length)) : null
-        if (own) {
-            const name = `${stem}${own[0]}${extension}`
-            if (isFree(name)) {
-                return name
-            }
-        }
-        const wantedKey = pathKey(wanted)
-        // Each path in use takes at most one number, so one of these is free.
-        for (let n = this.next.get(wantedKey) ?? 1; n <= this.inUse + 1; n++) {
-            const suffix = n === 1 ? ' (edited copy)' : ` (edited copy ${n})`
-            const name = `${stem}${suffix}${extension}`
-            if (isFree(name)) {
-                this.next.set(wantedKey, n + 1)
-                return name
-            }
-        }
-        return null
-    }
 }
 
 /** The plan's new and changed samples, as they are found. */
@@ -204,8 +157,11 @@ class Recording {
     constructor(private readonly input: PlanInput, private readonly selected: Selected,
         private readonly sourceOf: (path: LibraryPath) => string) {
         this.library = occupancyOf(input.records.values())
-        this.disk = new UnrecordedFiles(input.scan)
-        this.copies = new CopyNames(this.library, this.disk, input.records.size + 2 * this.disk.count)
+        this.disk = new UnrecordedFiles(input.scan, input.skipped)
+        this.copies = new CopyNames('edited copy', {
+            isBelowFile: (path, file) => this.library.isBelowFile(path) || this.disk.isBelowFile(path, file),
+            isFree: (path, file) => this.library.isFree(path) && this.disk.isFree(path, file),
+        }, input.records.size + 2 * this.disk.count)
     }
 
     continue(edit: Edit, record: SampleRecord): void {
@@ -278,7 +234,7 @@ class Recording {
 export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf: (path: LibraryPath) => string,
     settling: ReadonlySet<LibraryPath>): DraftPlan {
     const selected = select(op, input, settling)
-    const {edited, unknown, skipped} = selected
+    const {edited, unknown, skipped, metadata} = selected
     const recording = new Recording(input, selected, sourceOf)
 
     const continued = continuations(edited, input)
@@ -294,6 +250,12 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     edited.filter(e => !continued.has(e.path)).forEach(edit => recording.branch(edit))
 
     const {ingests, refused, ofOthers, uncertain} = recording
+    const skippedThere = ofOthers.filter(file => isOnList(file, true))
+    if (skippedThere.length > 0) {
+        throw new ManagerError('PATH_TAKEN', `The library has a sample at ${skippedThere.map(p => JSON.stringify(p)).join(', ')}, and does not take in `
+            + 'files with such names, which other programs leave. To have the sample in its place, move it elsewhere, and then sync or make a change',
+        skippedThere)
+    }
     if (ofOthers.length > 0) {
         throw new ManagerError('PATH_TAKEN', `The library has a sample of its own at ${ofOthers.map(p => JSON.stringify(p)).join(', ')}. `
             + 'Give your file another name and record it under that; then the sample is put in its place', ofOthers)
@@ -302,8 +264,8 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
         throw pathTaken(refused)
     }
     if (ingests.length + skipped.length === 0) {
-        throw new ManagerError('NOTHING_TO_DO', 'There is nothing to record', op.paths)
+        throw new ManagerError('NOTHING_TO_DO', `There is nothing to record${skippedToo(metadata)}`, op.paths)
     }
     const kind = ingests.length > newFiles ? 'edit' : 'add'
-    return assemblePlan(op, input, {kind, ingests, skipped, uncertain, summary: `Record ${samples(ingests.length)}`})
+    return assemblePlan(op, input, {kind, ingests, skipped, metadata, uncertain, summary: `Record ${samples(ingests.length)}`})
 }

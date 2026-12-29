@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {bytesOf, differences, invent, writeInvented} from "./invented"
+import {syncDifference} from "./sync-pair"
 
 const root = path.resolve(__dirname, '../..')
 
@@ -48,7 +49,8 @@ test('a small run times every step, verifies the folder and removes its files', 
     expect(rows).toEqual(expect.arrayContaining(['init', 'open', 'status, nothing changed', 'list', 'find',
         'move: plan', 'move: apply', 'compare after the move', 'undo: plan', 'undo: apply', 'compare after the undo', 'record one edit: plan', 'record one edit: apply',
         'log', 'log of one folder', 'restore to a new folder', 'check', 'compare the folder',
-        'compare the restored folder']))
+        'compare the restored folder', '150 samples alone: status', '150 samples with a skipped file beside each: status',
+        '150 samples with a skipped file beside each: record one edit: apply', 'compare the skipped files']))
     expect(stdout).toContain('All comparisons passed')
     expect(fs.readdirSync(dir)).toEqual([])
 }, 120000)
@@ -62,6 +64,20 @@ test('a small run of the merges times every step, compares both machines and rem
         'compare with what was expected', 'merge the other way: mergeHistory', 'compare every record and entry of both',
         'ordinary change with 15 conflicts: edit one sample', 'look for problems in the journal', 'one-way merges: receive',
         'library: merge', 'library with 15 conflicts: status', 'library with 15 conflicts: check', 'compare the folder',
+    ]))
+    expect(stdout).toContain('All comparisons passed')
+    expect(fs.readdirSync(dir)).toEqual([])
+}, 180000)
+
+test('a small run of syncing times every step, compares the machines and removes its files', async () => {
+    const {code, stdout, stderr} = await scale(['--count', '300'], undefined, 'SIGINT', {}, 'scale:sync')
+    expect({code, stderr: code === 0 ? '' : stderr}).toEqual({code: 0, stderr: ''})
+    const rows = stdout.split('\n').filter(line => line.startsWith('| ')).map(line => line.split('|')[1].trim())
+    expect(rows).toEqual(expect.arrayContaining([
+        'sync with nothing to do', 'sync with nothing to do, with an archive', 'status, an archive known',
+        'sync after the other machine moved 70%', 'compare the folder after that sync', 'sync that sends such a move',
+        'the other machine takes that in with its own sync', 'join without audio', 'compare the samples after joining',
+        'join, all audio fetched', 'join with --audio-from', 'compare the older copy',
     ]))
     expect(stdout).toContain('All comparisons passed')
     expect(fs.readdirSync(dir)).toEqual([])
@@ -112,6 +128,12 @@ test.each(['SCALE_RUN_FOLDER', 'SCALE_PARENT_FOLDER'])('refuses to start with %s
     expect(fs.readdirSync(dir)).toEqual([])
 }, 60000)
 
+test('a sync that reached no machine is not as expected where one is known', () => {
+    const report = {head: '', affected: 0, machines: [], missing: [], missingOldVersions: [], kept: [], damagedList: null}
+    expect(syncDifference(report, 0, 0)).toBeNull()
+    expect(syncDifference(report, 0, 1)).not.toBeNull()
+})
+
 describe('the comparison of a folder', () => {
     const expected = invent(1, 100)
     const [first] = expected.keys()
@@ -148,6 +170,14 @@ describe('the comparison of a folder', () => {
     test('reports an extra file', async () => {
         fs.writeFileSync(at('extra.wav'), 'x')
         expect(await compare()).toContain('not wanted: 1 ["extra.wav"]')
+    })
+
+    test('passes over only the files that it is told to', async () => {
+        fs.writeFileSync(at('kick.wav.asd'), 'x')
+        const passing = (): Promise<string | null> => differences(folder, 1, expected, name => name.endsWith('.asd'))
+        expect(await passing()).toBeNull()
+        fs.writeFileSync(at('extra.wav'), 'x')
+        expect(await passing()).toContain('not wanted: 1 ["extra.wav"]')
     })
 
     test('reports a link to the same bytes', async () => {

@@ -8,8 +8,9 @@ import {foldersAbove} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
 import {Placement} from "@/manager/projection-manifest"
 import {RecordedFiles} from "@/manager/recorded-files"
+import {followedIn} from "@/manager/skipped-files"
 import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
-import {asUnreadable, hiddenBy} from "@/manager/unreadable"
+import {asUnreadable, findUnreadable, hiddenBy} from "@/manager/unreadable"
 
 export interface Target {
     readonly path: LibraryPath
@@ -193,6 +194,15 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
             hashes.set(file, hash)
         }
     })
+    // A file that is to be moved, replaced or removed is asked about even if it looks unchanged: an edit can keep the size
+    // and time. The others stay as they are in any case.
+    const leaving = [...tracked].filter(([name, file]) => {
+        const entry = before.get(name)
+        const own = entry && mainPath.get(entry.id) === name ? live.get(entry.id) : undefined
+        return entry && looksUnchanged(file, entry) && (own?.path !== name || own.content.hash !== entry.hash)
+    }).map(([, file]) => file)
+    const shut = new Set((await findUnreadable(folder, leaving.map(file => file.name))).map(each => each.path))
+    leaving.filter(file => shut.has(file.path)).forEach(file => unread.add(file))
     const unjudged = new Set([...hidden, ...[...tracked].filter(([, file]) => unread.has(file)).map(([name]) => name)])
 
     /** The sample without a file whose content the journal wants at this path, if this is that content. */
@@ -288,9 +298,11 @@ async function classify(folder: string, records: Iterable<SampleRecord>, before:
  */
 export async function makePlan(folder: string, records: Iterable<SampleRecord>, before: ReadonlyMap<LibraryPath, FolderEntry>,
     recorded: RecordedFiles, isHeld: HeldCheck): Promise<Plan> {
-    const listing = await listFolder(folder)
+    const all = [...records]
+    // Also where a sample is to go: a file that is there is the owner's, whatever its name.
+    const listing = await listFolder(folder, followedIn(before, all))
     const tracked = locate(listing.files, before.keys())
-    const plan = await classify(folder, records, before, recorded, listing, tracked, isHeld)
+    const plan = await classify(folder, all, before, recorded, listing, tracked, isHeld)
     const {entries, kept, staying, moves, adds} = plan
     if (moves.length + adds.length === 0) {
         return plan

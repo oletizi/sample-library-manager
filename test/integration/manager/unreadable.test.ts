@@ -274,6 +274,24 @@ onlyOwner('a merge', () => {
         })
     })
 
+    it.each(['moves', 'edits', 'deletes'])('that %s its sample leaves alone a file that looks unchanged but cannot be read', async what => {
+        const {work, at} = THEIRS[what]
+        await work()
+        ours.editSecretly(KICK, 'mine')
+        lock(KICK)
+        const result = await pull(ours, theirs)
+        expect(result.kept).toEqual([at ?? KICK])
+        expect(await library.status()).toMatchObject({pending: false, waiting: at === null ? [] : [at],
+            scan: {missing: [], edited: [], unknown: [], unreadable: [{path: KICK}]}})
+        unlock()
+        expect(ours.read(KICK)).toBe('mine')
+        // Once it can be read, it follows its sample, with the edit.
+        await library.finishPending()
+        await carryOut(library, {kind: 'move', from: 'pad.wav', to: 'Pads/pad.wav'})
+        expect(ours.read(at ?? KICK)).toBe('mine')
+        expect(ours.has(KICK)).toBe(what !== 'moves')
+    })
+
     it('leaves an unreadable new file alone where it brings a sample', async () => {
         await carryOut(other, {kind: 'add', sources: [theirs.writeOutside('hat.wav', 'hat')], into: 'Drums'})
         ours.write('Drums/hat.wav', 'mine')

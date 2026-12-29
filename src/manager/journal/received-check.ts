@@ -5,7 +5,7 @@ import {ALTERED, changesSince, LoggedChange, Parents} from "@/manager/journal/al
 import {dateOf, parseMeta} from "@/manager/journal/change-meta"
 import {CONFLICTS, Entry, isIn, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
-import {lookedUp, readSamples, SampleAt, SampleReader} from "@/manager/journal/sample-reader"
+import {KnownObjects, lookedUp, readSamples, SampleAt, SampleReader} from "@/manager/journal/sample-reader"
 import {findMisshown} from "@/manager/merge/show"
 import {ConflictEntry, Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
 import {FIELDS, readWrites, writtenFields} from "@/manager/merge/writes"
@@ -69,10 +69,11 @@ async function readTexts(git: Git, changes: readonly LoggedChange[]): Promise<re
 
 /** Does the work in parts, each with the samples it needs already read. */
 async function withSamples<T>(git: Git, items: readonly T[], needs: (item: T) => readonly SampleAt[],
-                              check: (item: T, sampleAt: SampleReader) => void): Promise<void> {
+                              check: (item: T, sampleAt: SampleReader) => void,
+                              known?: (items: readonly T[]) => KnownObjects): Promise<void> {
     for (let from = 0; from < items.length; from += AT_ONCE) {
         const part = items.slice(from, from + AT_ONCE)
-        const sampleAt = await readSamples(git, part.flatMap(needs))
+        const sampleAt = await readSamples(git, part.flatMap(needs), known?.(part))
         part.forEach(item => check(item, sampleAt))
     }
 }
@@ -185,6 +186,31 @@ function checkMergedSample({id, merge, parents}: MergedSample, sampleAt: SampleR
     }
 }
 
+/**
+ * What the log has told of merged samples already. It compares each merge with its first parent, so it names the objects
+ * of both for a file that differs, and any other file is the same in both.
+ */
+function toldByLog(samples: readonly MergedSample[], merges: ReadonlyMap<ChangeId, LoggedChange>): KnownObjects {
+    const known = new Map<string, string | null>()
+    for (const {id, merge, parents: [first]} of samples) {
+        const files = merges.get(merge)?.files
+        if (files === undefined) {
+            throw new Error(`The log does not tell of the merge ${merge}`)
+        }
+        for (const kind of [RECORDS, CONFLICTS]) {
+            const [ours, before] = [merge, first].map(at => lookedUp(kind, {id, at}).oid)
+            const altered = files.get(kind.fileOf(id))
+            if (altered === undefined) {
+                known.set(before, ours)
+            } else {
+                known.set(ours, altered.after?.oid ?? null)
+                known.set(before, altered.before?.oid ?? null)
+            }
+        }
+    }
+    return known
+}
+
 /** A sample whose file in some folder is not the same in a merge as in its second parent. */
 interface DifferingSample extends MergedSample {
     /** The file in the merge, which is of no use if it is missing there. */
@@ -266,12 +292,14 @@ async function checkMerges(git: Git, changes: readonly LoggedChange[]): Promise<
             samples.set(`${merge} ${id}`, {id, merge, parents})
         }
     }
+    const byId = new Map(merges.map(merge => [merge.id, merge]))
     const lost = await differingFromSecond(git, merges, RECORDS.folder, 'D')
     for (const sample of [...lost, ...await copiesKnownToSecond(git, merges)]) {
         samples.set(`${sample.merge} ${sample.id}`, sample)
     }
     await withSamples(git, [...samples.values()],
-        ({id, merge, parents}) => [merge, ...parents].map(at => ({id, at})), checkMergedSample)
+        ({id, merge, parents}) => [merge, ...parents].map(at => ({id, at})), checkMergedSample,
+        part => toldByLog(part, byId))
 }
 
 /**
@@ -286,10 +314,12 @@ function checkShown(head: ChangeId, shown: Shown): void {
 }
 
 /**
- * Checks every change that `head` leads to and `known` does not. This is meant to stop what a faulty program on
- * another of the owner's machines made. Its cost depends on what the changes altered; only the head is read whole.
+ * Checks every change that `head` leads to and `known` does not. This is meant to stop what a faulty program made, on
+ * another of the owner's machines or on this one. `history` is all that `head` leads to. The cost depends on what the
+ * changes altered; only with 'whole-library' is the head read whole, and compared with its own writes.
  */
-export async function checkReceived(git: Git, known: readonly string[], head: ChangeId, history: Parents): Promise<void> {
+export async function checkReceived(git: Git, known: readonly string[], head: ChangeId, history: Parents,
+                                    scope: 'changes' | 'whole-library'): Promise<void> {
     const changes = await changesSince(git, known, head, ['-t'])
     changes.forEach(checkChange)
     // From here on, the name of every file that a change altered is known to be that of a sample's.
@@ -297,5 +327,7 @@ export async function checkReceived(git: Git, known: readonly string[], head: Ch
     await checkNamedWrites(git, entries, history)
     await checkAlteredEntries(git, changes)
     await checkMerges(git, changes)
-    checkShown(head, await readShown(git, head))
+    if (scope === 'whole-library') {
+        checkShown(head, await readShown(git, head))
+    }
 }

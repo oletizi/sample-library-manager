@@ -1,9 +1,10 @@
 import {createHash, randomUUID} from "node:crypto"
-import {mkdir, open, readdir, readFile, rm, rmdir, unlink} from "node:fs/promises"
+import {lstat, mkdir, open, readdir, readFile, rm, rmdir, unlink} from "node:fs/promises"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {errorCode, flushPath, PROBE_PREFIX, replaceFile, thenCleanUp} from "@/manager/files"
+import {errorCode, flushPath, mapLimited, PROBE_PREFIX, replaceFile, thenCleanUp} from "@/manager/files"
 import {FolderEntry, FolderState, isStateLine, StateLine} from "@/manager/folder-state"
+import {statsIfAny} from "@/manager/layout"
 import {UUID} from "@/manager/record"
 import {ChangeId, LibraryPath} from "@/manager/types"
 
@@ -84,6 +85,8 @@ export interface Aside {
 const MANIFEST = 'manifest.json'
 const NOTES = 'notes'
 const NEW = 'new'
+const PEEKS = 4
+const FILES_AT_ONCE = 8
 const OURS = new RegExp(`^(manifest\\.json(\\.new-.*)?|notes|new|${PROBE_PREFIX}.*)$`)
 const INDEX = /^(0|[1-9][0-9]*)$/
 
@@ -224,6 +227,11 @@ async function namesIn(dir: string): Promise<string[]> {
     }
 }
 
+/** The names of the projections' own folders. Anything else there is not of this program. */
+async function projectionsIn(aside: string): Promise<string[]> {
+    return (await namesIn(aside)).filter(name => UUID.test(name))
+}
+
 async function indexesIn(dir: string): Promise<Set<number>> {
     return new Set((await namesIn(dir)).filter(name => INDEX.test(name)).map(Number).sort((a, b) => a - b))
 }
@@ -282,6 +290,9 @@ async function readManifest(file: string): Promise<Manifest> {
     try {
         value = JSON.parse(await readFile(file, 'utf8'))
     } catch (e) {
+        if (errorCode(e) === 'ENOENT') {
+            throw e
+        }
         throw new ManagerError('BAD_RECORD', `Cannot read ${file}: ${String(e)}`, [file])
     }
     if (!isManifest(value)) {
@@ -294,7 +305,7 @@ async function readManifest(file: string): Promise<Manifest> {
 async function findAside(aside: string): Promise<{current: Aside | null; left: readonly string[]}> {
     const found: Aside[] = []
     const left: string[] = []
-    for (const name of (await namesIn(aside)).filter(name => UUID.test(name))) {
+    for (const name of await projectionsIn(aside)) {
         const dir = path.join(aside, name)
         if ((await namesIn(dir)).includes(MANIFEST)) {
             found.push(asAside(dir, await readManifest(path.join(dir, MANIFEST)), await readNotes(path.join(dir, NOTES))))
@@ -320,9 +331,40 @@ export async function openAside(aside: string): Promise<Aside | null> {
     return current
 }
 
-/** The same without changing anything. */
+/** The same without changing anything. Needs no lock: a folder that another process removes meanwhile is passed over. */
 export async function peekAside(aside: string): Promise<Aside | null> {
-    return (await findAside(aside)).current
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return (await findAside(aside)).current
+        } catch (e) {
+            if (errorCode(e) !== 'ENOENT' || attempt === PEEKS) {
+                throw e
+            }
+        }
+    }
+}
+
+/**
+ * Changes with every file that a projection takes out of the sample folder, places or removes: each of these shows in its
+ * own folder, a placement also between its two steps, when the file has both names. Needs no lock.
+ */
+export async function progressOf(aside: string): Promise<string> {
+    const digest = createHash('sha256')
+    for (const name of (await projectionsIn(aside)).sort()) {
+        const names = (await namesIn(path.join(aside, name))).sort()
+        // Without its manifest it has not begun, and only gathers what it will need.
+        if (!names.includes(MANIFEST)) {
+            continue
+        }
+        const added = (await namesIn(path.join(aside, name, NEW))).sort().map(each => path.join(NEW, each))
+        const files = [...names.filter(each => each !== NEW), ...added]
+        const links = await mapLimited(files, FILES_AT_ONCE, async file => {
+            const found = await statsIfAny(lstat, path.join(aside, name, file))
+            return found && [found.nlink, found.size]
+        })
+        digest.update(JSON.stringify([name, files, links]))
+    }
+    return digest.digest('hex')
 }
 
 /** Whether the caller saved what the projection returned, so that its folder is no longer needed. */

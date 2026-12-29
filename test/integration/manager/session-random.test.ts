@@ -5,7 +5,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {ApplyResult, ApplyStep, SampleLibrary} from "@/manager/sample-library"
+import {Followed, ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {ChangeId, Operation, Plan} from "@/manager/types"
 import {runAndKill} from "./kill-switch"
 import {Contents, createLibraryLab, filesIn, hashes, isStop, LibraryLab, listed, stoppingAt} from "./library-lab"
@@ -195,7 +195,7 @@ async function session(seed: number, lab: LibraryLab, tally: Tally): Promise<voi
     }
 
     /** Applies, perhaps with an interruption, and lets another program finish it. */
-    async function applyOne(library: SampleLibrary, operation: Operation): Promise<ApplyResult | null> {
+    async function applyOne(library: SampleLibrary, operation: Operation): Promise<Followed | null> {
         const plan = await unlessRefused(() => library.plan(operation))
         planned = plan
         if (!plan) {

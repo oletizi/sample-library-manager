@@ -1,6 +1,7 @@
 import {mkdir} from "node:fs/promises"
 import path from "node:path"
 import {BlobStore, ContentCondition} from "@/manager/blob-store"
+import {noteDamage} from "@/manager/damaged-audio"
 import {ManagerError} from "@/manager/errors"
 import {FreeBytes, probeBlockSharing} from "@/manager/file-cloner"
 import {errorCode, mapLimited} from "@/manager/files"
@@ -10,6 +11,10 @@ import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {findWaiting, Unfollowed} from "@/manager/library-status"
 import {findMisshown} from "@/manager/merge/show"
+import {loadMachine} from "@/manager/machine-file"
+import {followedIn} from "@/manager/skipped-files"
+import {liveOf} from "@/manager/sync/contents"
+import {loadPeers} from "@/manager/sync/peers"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {hashIfReadable, hiddenBy} from "@/manager/unreadable"
@@ -17,11 +22,20 @@ import {hashIfReadable, hiddenBy} from "@/manager/unreadable"
 export interface CheckReport {
     /**
      * Nothing is missing, damaged or unreadable, the journal has no problems, and copies still share their blocks if they
-     * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count.
+     * did when the library was made. Unrecorded edits, and samples that are absent or waiting, do not count. `oldVersions`
+     * count only if `needsEveryVersion`.
      */
     readonly ok: boolean
-    /** Contents of any version in the history that the store lacks. */
+    /** Whether this machine is to have every version: it is an archive, or no other machine is known that could have them. */
+    readonly needsEveryVersion: boolean
+    /** What is wrong with the list of known machines, and what to do about it. */
+    readonly machines: readonly string[]
+    /** What to know of the list of damaged audio, if it could not be read or written. It does not count for `ok`: nothing is lost by it. */
+    readonly damagedList: string | null
+    /** Contents of live samples that the store lacks. */
     readonly missing: readonly ContentHash[]
+    /** Contents that the store lacks and that only older versions or deleted samples need. */
+    readonly oldVersions: readonly ContentHash[]
     /** Contents whose stored copy does not match its name or cannot be read. */
     readonly damaged: readonly ContentHash[]
     /** Live samples whose current content is missing or damaged. */
@@ -82,11 +96,13 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps): Promi
         const records = await journal.records(head)
         return {records, state: await readState(head, records)}
     }
-    const {state} = await read()
-    const {edited, unjudged, unreadable} = await scanFolder(folder, state, {rehashAll: true, hash: look})
+    const {state, records} = await read()
+    const {edited, unjudged, unreadable} = await scanFolder(folder, state, {
+        rehashAll: true, hash: look, followed: followedIn(state.entries, records),
+    })
     // Reading everything takes long, and the tool may have written some of these files meanwhile.
     const now = await read()
-    const listing = await listFolder(folder)
+    const listing = await listFolder(folder, followedIn(now.state.entries, now.records))
     const files = locate(listing.files, now.state.entries.keys())
     const live = [...now.records.values()].filter(record => !record.deleted)
     const recorded = new Map(live.map(record => [record.path, record.content.hash]))
@@ -112,6 +128,23 @@ async function compare({layout: {folder}, journal, readState}: CheckDeps): Promi
     }
 }
 
+/** With a list of machines that cannot be used, nobody knows whether another one has the old versions. */
+async function readRole({machine, peers}: Layout): Promise<Pick<CheckReport, 'needsEveryVersion' | 'machines'>> {
+    const {archive} = await loadMachine(machine)
+    try {
+        const known = await loadPeers(peers)
+        return {needsEveryVersion: archive || known.length === 0, machines: []}
+    } catch (e) {
+        if (e instanceof ManagerError && e.code === 'BAD_RECORD') {
+            return {needsEveryVersion: true, machines: [e.message]}
+        }
+        if (e instanceof Error && errorCode(e) !== undefined) {
+            return {needsEveryVersion: true, machines: [`Make the list of known machines ${peers} readable: ${e.message}`]}
+        }
+        throw e
+    }
+}
+
 /** Compares the library with what its own writes would show. If that cannot be worked out, the reason is a problem. */
 async function compareWithWrites(journal: Journal, head: ChangeId): Promise<Pick<CheckReport, 'mismatched' | 'journal'>> {
     const shown = {records: await journal.records(head), conflicts: await journal.conflicts(head)}
@@ -127,7 +160,7 @@ async function compareWithWrites(journal: Journal, head: ChangeId): Promise<Pick
 
 /**
  * Verifies the journal, every content in the history and every file the tool wrote. Takes no lock, since it
- * can run for hours: it verifies what the history holds when it starts.
+ * can run for hours: it verifies what the history holds when it starts. Notes which stored audio is damaged.
  */
 export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const {layout, journal, store, runner} = deps
@@ -153,7 +186,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const head = await journal.head()
     const contents = await unlessReported(async () => [...(await journal.contents()).keys()], [])
     const live = await unlessReported(
-        async () => [...(await journal.records(head)).values()].filter(record => !record.deleted), [])
+        async () => liveOf(await journal.records(head)), [])
 
     const {mismatched, journal: contradictions} = await unlessReported(
         () => compareWithWrites(journal, head), {mismatched: [], journal: []})
@@ -169,13 +202,19 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
 
     const found = (condition: ContentCondition): ContentHash[] =>
         suspects.filter((_, index) => second[index] === condition).sort()
-    const missing = found('missing')
+    const lacking = found('missing')
     const damaged = found('damaged')
-    const bad = new Set([...missing, ...damaged])
+    // For the next sync, which goes by names and sizes otherwise.
+    const damagedList = await noteDamage(layout, store, damaged, {isCheck: true})
+    const bad = new Set([...lacking, ...damaged])
+    const isLive = new Set(live.map(record => record.content.hash))
+    const missing = lacking.filter(hash => isLive.has(hash))
+    const oldVersions = lacking.filter(hash => !isLive.has(hash))
+    const {needsEveryVersion, machines} = await readRole(layout)
+    const wrong = [missing, machines, needsEveryVersion ? oldVersions : [], damaged, unreadable, problems, contradictions, mismatched]
     return {
-        ok: bad.size === 0 && unreadable.length === 0 && problems.length + contradictions.length + mismatched.length === 0
-            && (sharesBlocks || !deps.sharesBlocks),
-        missing, damaged, journal: [...problems, ...contradictions], mismatched,
+        ok: wrong.every(found => found.length === 0) && (sharesBlocks || !deps.sharesBlocks),
+        needsEveryVersion, machines, damagedList, missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
         edited, absent, unreadable, sharesBlocks,
         ...await waitingWithout(bad),
         affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),

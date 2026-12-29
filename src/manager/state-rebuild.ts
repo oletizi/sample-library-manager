@@ -7,6 +7,7 @@ import {Journal} from "@/manager/journal/git-journal"
 import {pathKey} from "@/manager/paths"
 import {addedFile, addsIn, Aside, discardAside, openAside, peekAside} from "@/manager/projection-manifest"
 import {describeFolder, foresee, recover} from "@/manager/projection-recovery"
+import {followedIn} from "@/manager/skipped-files"
 import {ChangeId, Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {hiddenBy} from "@/manager/unreadable"
 
@@ -97,7 +98,14 @@ class Attribution {
  */
 export async function rebuildState(folder: string, journal: Journal, records: Records,
     {known = new Map(), pending, from}: Hints = {}): Promise<FolderState> {
-    const {files, unreadable} = await listFolder(folder)
+    const then = from === undefined ? null : await journal.records(from)
+    const before = [...then?.values() ?? []].filter(record => !record.deleted)
+    let read: Promise<readonly SampleRecord[]> | null = null
+    /** Without knowing where the folder was, the last change is all that it can lack. Read once, and only if it is needed. */
+    const altered = (): Promise<readonly SampleRecord[]> => read ??= pending === undefined || then !== null ? Promise.resolve([])
+        : journal.deltas(pending).then(deltas => deltas.flatMap(delta => delta.before && !delta.before.deleted ? [delta.before] : []))
+    const {files, unreadable} = await listFolder(folder,
+        async () => followedIn(known, [...records.values(), ...before, ...await altered()])())
     const isHidden = hiddenBy(unreadable)
     const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
     const located = new Map<LibraryPath, Found>()
@@ -164,8 +172,6 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
             attribution.give(found, entryFor(found, entry, markEdited))
         }
     }
-    const then = from === undefined ? null : await journal.records(from)
-    const before = [...then?.values() ?? []].filter(record => !record.deleted)
     if (pending !== undefined) {
         await giveAsThen(before)
     }
@@ -181,13 +187,12 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
         await giveAsThen(before)
     }
 
-    // Without knowing where the folder was, the last change is all that it can lack, if a file is not explained yet.
+    // If a file is not explained yet.
     const earlier: {found: Found; base: FolderEntry}[] = []
-    if (pending !== undefined && then === null && (unreadable.length > 0 || attribution.entries.size < files.length)) {
-        const altered = (await journal.deltas(pending)).flatMap(delta =>
-            delta.before && !delta.before.deleted ? [delta.before] : [])
-        await look(altered.map(record => record.path))
-        for (const {id, path: name, content} of altered) {
+    if (unreadable.length > 0 || attribution.entries.size < files.length) {
+        const samples = await altered()
+        await look(samples.map(record => record.path))
+        for (const {id, path: name, content} of samples) {
             const found = located.get(name)
             if (found) {
                 earlier.push({found, base: {id, hash: content.hash, size: content.size, mtimeMs: found.file.mtimeMs}})

@@ -4,12 +4,14 @@ import path from "node:path"
 import {isUnreadable} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {identity, mapLimited} from "@/manager/files"
-import {DiskFile, FolderListing, FolderScan, listFolder, locate, scanListing} from "@/manager/folder-scanner"
+import {DiskFile, FolderListing, FolderScan, listFolder, locate, requireNoneGone, scanListing} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Layout, statsIfAny} from "@/manager/layout"
+import {isUnder} from "@/manager/paths"
 import {DraftPlan} from "@/manager/planner"
 import {isRecordablePath} from "@/manager/record"
-import {Ingest, LibraryPath, Plan, Seen} from "@/manager/types"
+import {followedIn, isOnList, isSkippedFile, isSkippedFolder, metadataOf, nameSkipped, NOTHING_FOLLOWED, SkippedNames} from "@/manager/skipped-files"
+import {Ingest, LibraryPath, Plan, SampleId, SampleRecord, Seen, SkippedMetadata} from "@/manager/types"
 import {cannotRead, findUnreadable} from "@/manager/unreadable"
 
 const FILES_AT_ONCE = 8
@@ -38,8 +40,8 @@ export async function lineage(file: string): Promise<Set<string>> {
     }
 }
 
-/** Refuses sources that lie in the library or its data, or that hold them. */
-async function requireOutside(sources: readonly string[], {folder, data}: Layout): Promise<void> {
+/** Refuses sources that lie in the library or its data, or that hold them. `reason` comes before their names. */
+export async function requireOutside(sources: readonly string[], {folder, data}: Layout, reason: string): Promise<void> {
     const own = [folder, await realpath(data)]
     const ours = new Set(await Promise.all(own.map(async name => identity(await lstat(name)))))
     const around = new Set((await Promise.all(own.map(lineage))).flatMap(names => [...names]))
@@ -51,8 +53,7 @@ async function requireOutside(sources: readonly string[], {folder, data}: Layout
         }
     }
     if (overlapping.length > 0) {
-        throw new ManagerError('BAD_PATH', 'Only files outside the library can be added; use record for those in its '
-            + `folder: ${quoted(overlapping)}`, overlapping)
+        throw new ManagerError('BAD_PATH', `${reason}: ${quoted(overlapping)}`, overlapping)
     }
 }
 
@@ -81,8 +82,14 @@ function requireNone(closed: readonly string[]): void {
     }
 }
 
+export interface NewFiles {
+    readonly files: readonly NewFile[]
+    /** Paths of closed folders are absolute, as those of the sources. */
+    readonly metadata: SkippedMetadata
+}
+
 /** Finds the files of an `add`. A folder is added under its own name. Links are never followed. */
-export async function findNewFiles(sources: readonly string[], layout: Layout): Promise<readonly NewFile[]> {
+export async function findNewFiles(sources: readonly string[], layout: Layout): Promise<NewFiles> {
     const given = sources.map(source => path.resolve(source))
     const stats = await statsOfAll(given)
     const missing = sources.filter((_, index) => stats[index] === null)
@@ -94,14 +101,24 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     const usable = given.filter(source => !unsupported.includes(source))
     // A link above a source is fine. The real name also has the letter case that is on the disk.
     const real = await mapLimited(usable, FILES_AT_ONCE, source => realpath(source))
-    await requireOutside(real, layout)
+    const isSkippedInside = real.some(source => isUnder(source, layout.folder) && [true, false].some(isFile => isOnList(path.relative(layout.folder, source), isFile)))
+    await requireOutside(real, layout, 'Only files outside the library can be added; use record for those in its folder'
+        + (isSkippedInside ? ' (record skips files with names that other programs use, unless they are samples already)' : ''))
 
     const files: NewFile[] = []
     const closed: string[] = []
+    const refused: string[] = []
+    const skipped: string[] = []
+    const closedFolders: string[] = []
+    const gone: string[] = []
     for (const source of real) {
         const name = path.basename(source)
         const found = await lstat(source)
         if (found.isFile() && name === '.DS_Store') {
+            continue
+        }
+        if (found.isFile() ? isSkippedFile(name) : isSkippedFolder(name)) {
+            refused.push(source)
             continue
         }
         if (!isRecordablePath(name.normalize('NFC'))) {
@@ -109,20 +126,27 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
         } else if (found.isFile()) {
             files.push({source, relative: name, seen: {size: found.size, mtimeMs: found.mtimeMs}})
         } else {
-            const listing = await listFolder(source)
+            const listing = await listFolder(source, NOTHING_FOLLOWED)
+            listing.skipped.files.forEach(child => skipped.push(path.join(source, child)))
+            listing.skipped.closedFolders.forEach(child => closedFolders.push(path.join(source, child)))
             listing.unreadable.forEach(({path: child}) => closed.push(path.join(source, child)))
+            listing.gone.forEach(child => gone.push(path.join(source, child)))
             listing.unsupported.forEach(child => unsupported.push(path.join(source, child)))
             listing.files.forEach(({name: child, path: relative, size, mtimeMs}) =>
                 files.push({source: path.join(source, child), relative: `${name}/${relative}`, seen: {size, mtimeMs}}))
         }
     }
+    if (refused.length > 0) {
+        throw nameSkipped(refused)
+    }
+    requireNoneGone(gone)
     if (unsupported.length > 0) {
         throw new ManagerError('UNSUPPORTED_FILE',
             `Links, special files and names that cannot be stored cannot be added: ${quoted(unsupported)}`, unsupported)
     }
     const unread = await findUnreadable('/', files.map(({source}) => source))
     requireNone([...closed, ...unread.map(each => each.path)])
-    return files
+    return {files, metadata: metadataOf({files: skipped, closedFolders})}
 }
 
 /** The sample folder as a `record` needs to know it. */
@@ -132,6 +156,9 @@ export interface FolderView {
     readonly fileAt: (path: LibraryPath) => DiskFile
     /** Paths of files changed so recently that something may still be writing them. */
     readonly settling: ReadonlySet<LibraryPath>
+    readonly skipped: SkippedNames
+    /** Names on disk of what was gone when it was looked at, so that new files can have been passed over. */
+    readonly gone: readonly string[]
 }
 
 /** Paths that name the same file in a scan and in the listing it was made from. */
@@ -139,8 +166,9 @@ function filesByPath(listing: FolderListing, state: FolderState): Map<LibraryPat
     return new Map([...listing.files.map(file => [file.path, file] as const), ...locate(listing.files, state.entries.keys())])
 }
 
-export async function viewFolder(folder: string, state: FolderState, now: Date, settleMs: number): Promise<FolderView> {
-    const listing = await listFolder(folder)
+export async function viewFolder(folder: string, state: FolderState, records: ReadonlyMap<SampleId, SampleRecord>, now: Date,
+    settleMs: number): Promise<FolderView> {
+    const listing = await listFolder(folder, followedIn(state.entries, records))
     const scan = await scanListing(folder, listing, state)
     const files = filesByPath(listing, state)
     const fileAt = (name: LibraryPath): DiskFile => {
@@ -156,7 +184,12 @@ export async function viewFolder(folder: string, state: FolderState, now: Date, 
         return age < settleMs && age >= -settleMs
     }
     const settling = new Set([...scan.edited.map(edit => edit.path), ...scan.unknown].filter(isSettling))
-    return {scan, fileAt, settling}
+    return {scan, fileAt, settling, skipped: listing.skipped, gone: listing.gone}
+}
+
+/** Refuses a record of these paths, or of everything, if files that it is about can have been passed over. */
+export function requireAllSeen(paths: readonly LibraryPath[] | undefined, {gone}: FolderView): void {
+    requireNoneGone(paths === undefined ? gone : gone.filter(name => paths.some(wanted => isUnder(name, wanted) || isUnder(wanted, name))))
 }
 
 /** Finishes a plan: notes how each source looked, for apply to compare. */

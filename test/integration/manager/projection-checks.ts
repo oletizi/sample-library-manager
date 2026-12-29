@@ -2,6 +2,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {DiskFile, listFolder, locate} from "@/manager/folder-scanner"
+import {NOTHING_FOLLOWED} from "@/manager/skipped-files"
 import {FolderState} from "@/manager/folder-state"
 import {pathKey} from "@/manager/paths"
 import {Projection} from "@/manager/projector"
@@ -83,7 +84,7 @@ export function createProjectionChecks({lab, records, alike, cleared, damaged, i
         expect(lab.asideFiles()).toEqual([])
         const ids = [...entries.values()].map(entry => entry.id)
         expect(new Set(ids).size).toBe(ids.length)
-        const located = locate((await listFolder(lab.folder)).files, entries.keys())
+        const located = locate((await listFolder(lab.folder, NOTHING_FOLLOWED)).files, entries.keys())
         expect(located.size).toBe(entries.size)
         for (const [name, {id}] of entries) {
             const item = records.get(id)

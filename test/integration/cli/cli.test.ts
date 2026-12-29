@@ -109,9 +109,9 @@ test('--dry-run is refused where there is nothing to preview', async () => {
 })
 
 test('an unknown command exits 2; a missing library exits 1 and names the init command', async () => {
-    const unknown = await lab.cli('sync')
+    const unknown = await lab.cli('synchronize')
     expect(unknown.code).toBe(2)
-    expect(unknown.err).toContain('sync')
+    expect(unknown.err).toContain('synchronize')
     const none = await lab.cli('ls')
     expect(none.code).toBe(1)
     expect(none.err).toContain('sample-library init <folder>')

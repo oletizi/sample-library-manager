@@ -2,6 +2,7 @@
 /** The only part of the command line that touches the process. */
 import {createInterface} from "node:readline"
 import {runCli} from "@/cli/commands"
+import {runPeer} from "@/cli/peer-command"
 
 /** What writing says once the reader has gone: a shell's pipe, or the socket that Node makes for a child. */
 const GONE: readonly unknown[] = ['EPIPE', 'ENOTCONN', 'ECONNRESET']
@@ -35,13 +36,12 @@ function ask(question: string): Promise<boolean> {
 }
 
 async function main(): Promise<void> {
-    process.exitCode = await runCli(process.argv.slice(2), {
-        out: writer(process.stdout),
-        err: writer(process.stderr),
-        confirm: process.stdin.isTTY && process.stdout.isTTY ? ask : null,
-        env: process.env,
-        cwd: process.cwd(),
-    })
+    const words = process.argv.slice(2)
+    const io = {out: writer(process.stdout), err: writer(process.stderr), env: process.env, cwd: process.cwd()}
+    // Before anything else looks at the words: they come from another machine, and none of them is an option of ours.
+    process.exitCode = words[0] === 'peer'
+        ? await runPeer(words.slice(1), {...io, input: process.stdin})
+        : await runCli(words, {...io, isErrTerminal: process.stderr.isTTY === true, confirm: process.stdin.isTTY && process.stdout.isTTY ? ask : null})
 }
 
 void main()

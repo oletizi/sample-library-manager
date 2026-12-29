@@ -2,7 +2,7 @@
 import {createHash} from "node:crypto"
 import {mkdir, utimes, writeFile} from "node:fs/promises"
 import path from "node:path"
-import {ApplyResult, DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, Operation, openLibrary} from "@/main"
+import {ApplyResult, DEFAULT_SETTLE_MS, Followed, initLibrary, LibraryDeps, Operation, openLibrary} from "@/main"
 import {layoutFor} from "@/manager/layout"
 import {conflictName} from "@/manager/merge/conflict-names"
 import {CommandRunner} from "@/manager/process"
@@ -27,13 +27,13 @@ export async function measureLibrary(root: string, {count, seed}: Options, runne
     /** Says when each step of a change is done, so that the progress shows where its time goes. */
     let begun = process.hrtime.bigint()
     const onStep = (name: string): void => say(`  ${name} after ${secondsSince(begun)} s`)
-    const deps: LibraryDeps = {runner, now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep}
+    const deps: LibraryDeps = {runner, now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep, ssh: ['ssh']}
     await mkdir(folder)
     await writeInvented(folder, seed, expected, () => undefined)
     await step('library: init', () => initLibrary(folder, {machineName: 'scale', acceptDoubleSpace: true}, deps),
         () => `${count} samples`)
     const library = await openLibrary(folder, deps)
-    const isDone = (name: string) => ({skipped, kept, missing}: ApplyResult): string =>
+    const isDone = (name: string) => ({skipped, kept, missing}: Followed): string =>
         verdict(name, unequal([skipped.length, kept.length, missing.length], [0, 0, 0]))
     const carryOut = (name: string, operation: Operation, limit?: number): Promise<ApplyResult> =>
         step(`${name}: both`, async () => {

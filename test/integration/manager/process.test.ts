@@ -62,6 +62,83 @@ describe('command runner', () => {
         fs.rmSync(dir, {recursive: true})
     })
 
+    test.each(['stdout', 'stderr'])('a program that prints too much on %s is stopped, and what comes too late is dropped', async stream => {
+        const endless = `const more = () => process.${stream}.write('x'.repeat(1000), more); more()`
+        const failure = runner.run(node, script(endless), {maxOutput: 100_000})
+        await expect(failure).rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('100000 bytes')})
+        let kept = -1
+        await expect(runner.run(node, script(endless), {
+            maxOutput: 100_000, failure: ({stdout, stderr, isTooMuch}) => {
+                kept = stdout.length + stderr.length
+                return new Error(`too much: ${isTooMuch}`)
+            },
+        })).rejects.toThrow('too much: true')
+        // What came before that is there.
+        expect(kept).toBeGreaterThan(0)
+        expect(kept).toBeLessThanOrEqual(100_000)
+    })
+
+    test.each([
+        ['waits', 'setInterval(() => undefined, 1000)'],
+        ['ignores being told to end', 'process.on("SIGTERM", () => undefined); setInterval(() => undefined, 1000)'],
+        ['has started another that keeps its output open',
+            'require("child_process").spawn("sleep", ["25"], {stdio: "inherit"}); setInterval(() => undefined, 1000)'],
+    ])('a program that %s is stopped once its time is over', async (_, code) => {
+        const begun = Date.now()
+        let pid = 0
+        const failure = runner.run(node, script(`process.stdout.write(String(process.pid)); ${code}`), {
+            maxMs: 5000, failure: ({stdout, isTooLate}) => {
+                pid = Number(stdout.toString())
+                return new Error(`too late: ${isTooLate}`)
+            },
+        })
+        await expect(failure).rejects.toThrow('too late: true')
+        expect(Date.now() - begun).toBeLessThan(20_000)
+        expect(pid).toBeGreaterThan(0)
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({code: 'ESRCH'}))
+        await expect(runner.run(node, script(code), {maxMs: 300}))
+            .rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('0.3 s')})
+    })
+
+    test('a program that says it gave up, but does not end, is stopped', async () => {
+        const code = 'process.stderr.write("given "); setTimeout(() => process.stderr.write("up"), 200); setInterval(() => undefined, 1000)'
+        await expect(runner.run(node, script(code), {stopAt: /given up/}))
+            .rejects.toMatchObject({code: 'COMMAND_FAILED', message: expect.stringContaining('gave up'), details: ['given up']})
+        expect(String(await runner.run(node, script('console.error("fine"); console.log("x")'), {stopAt: /given up/}))).toBe('x\n')
+    })
+
+    test('rsync gets none of the inherited RSYNC_ variables', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-'))
+        const rsync = path.join(dir, 'rsync')
+        fs.writeFileSync(rsync, '#!/bin/sh\nexec env\n', {mode: 0o755})
+        process.env.RSYNC_PROTECT_ARGS = '1'
+        try {
+            expect(String(await runner.run(rsync, []))).not.toContain('RSYNC_')
+        } finally {
+            delete process.env.RSYNC_PROTECT_ARGS
+            fs.rmSync(dir, {recursive: true})
+        }
+    })
+
+    test('a program that ends in time is not disturbed', async () => {
+        expect(String(await runner.run(node, script('process.stdout.write("x")'), {maxMs: 25_000}))).toBe('x')
+    })
+
+    test('output up to the limit is returned', async () => {
+        const out = await runner.run(node, script('process.stdout.write("x".repeat(1000))'), {maxOutput: 1000})
+        expect(out.length).toBe(1000)
+    })
+
+    test('whoever runs a program can tell its failures apart', async () => {
+        const failed = new Error('mine')
+        await expect(runner.run(node, script('console.log("out"); console.error("err"); process.exitCode = 5'), {
+            failure: ({status, stdout, stderr, isTooMuch}) => {
+                expect([status, String(stdout), String(stderr), isTooMuch]).toEqual([5, 'out\n', 'err\n', false])
+                return failed
+            },
+        })).rejects.toBe(failed)
+    })
+
     test('a missing program is TOOL_MISSING', async () => {
         await expect(runner.run('no-such-program-here', [])).rejects.toMatchObject({code: 'TOOL_MISSING'})
     })

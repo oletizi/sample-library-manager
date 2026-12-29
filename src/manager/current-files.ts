@@ -24,7 +24,7 @@ export async function withCurrentFiles(folder: string, state: FolderState, recor
     if (![...state.entries.values()].some(isOther)) {
         return state
     }
-    const located = locate((await listFolder(folder)).files, state.entries.keys())
+    const located = locate((await listFolder(folder, () => state.entries.keys())).files, state.entries.keys())
     const own = new Map<SampleId, LibraryPath>()
     for (const [name, entry] of state.entries) {
         if (located.has(name) && (!own.has(entry.id) || currentOf(entry)?.path === name)) {

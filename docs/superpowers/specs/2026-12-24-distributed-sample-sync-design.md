@@ -107,7 +107,10 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 | Command | What it does |
 |---|---|
 | `init` | Start a library from an existing folder |
-| `join <machine>` | Connect another machine |
+| `join <machine> --to <folder>` | Make this machine a member of a library that another one has, in a new folder |
+| `import <folder>` | Compare an older copy of the samples with the library, and take in what it lacks |
+| `connect`, `disconnect` | Remember another machine that has the library, or forget it |
+| `machine` | Show this machine's name and role; `--archive` marks it as the one that keeps everything |
 | `add`, `mv`, `rm` | Add, move or delete samples or folders |
 | `record` | Record files that were edited or created in the folder |
 | `edit <path>` | In a linked folder, make one sample separate and writable |
@@ -148,7 +151,15 @@ Each machine keeps a local note of what it wrote: the sample, the content hash, 
 
 Size and date only speed up `status`. Before any file is replaced or removed it is moved aside and rehashed, and if it is not what was expected it is kept and reported. A program holding a file open can still write to it during that step, so the owner should not sync over files an application is saving.
 
-Files still being written are not recorded. `.DS_Store` is ignored. Modification dates and Mac-only attributes are not kept. Links and file names containing line breaks are refused.
+Files still being written are not recorded. Modification dates and Mac-only attributes are not kept. Links and file names containing line breaks are refused.
+
+Metadata that other programs and systems leave beside samples is no part of the library. One list in the program names it, by file or folder name alone and in any letter case: `.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`, `*.asd`, `*.db-conch`, `.metadata`, `*.reapeaks`, `*.pkf`, `*.sfk`, and the folders `Ableton Project Info`, `Ableton Folder Info` and `PAResources` with everything in them. Presets, kits, racks, clips, sets, documents and pictures are taken in.
+
+- Skipped files are not read, recorded or synced, and stay on the disk unchanged. A folder that holds one stays when its last sample leaves; only `.DS_Store` goes with an emptied folder.
+- `init`, `add`, `record` and `import` say how many were skipped, without `.DS_Store`. Naming one outright, or moving a sample to such a name, is refused, unless what is moved is on the list already.
+- A skipped folder that cannot be read is not in that number. It is named beside it, also where `import` says how the older copy stands, since what is in it is not known.
+- The list is no part of the format. A path that the journal has as a sample is followed whatever its name, and a history with such a name is accepted.
+- A sample never takes the place of a skipped file that is no sample: that is the owner's, as any unrecorded file. It cannot be recorded under another name, so `status` says to move it elsewhere; the next sync or change then puts the sample there.
 
 ### Holding part of the library
 
@@ -167,15 +178,17 @@ The choice is a list of paths, and the most specific one wins:
 
 Machines talk over SSH, and any two can sync. A connection in one direction is enough, because the connecting side both fetches and sends. History travels by git, and audio by rsync.
 
-Each machine moves only its own head of the journal. Each machine has a permanent ID, and a wiped machine that rejoins gets a new one. Others deliver history to a separate ref under their own ID, and nothing is ever force-pushed. The head moves only if it is still where the operation found it; otherwise the operation starts again from the new head. Delivering history therefore cannot disturb work in progress.
+Each machine moves only its own head of the journal. Each machine has a permanent ID, and a wiped machine that rejoins gets a new one. Others deliver history to an inbox, where the receiving machine checks it before it keeps it under the sender's ID. Nothing is ever force-pushed. The head moves only if it is still where the operation found it; otherwise the operation starts again from the new head. Delivering history therefore cannot disturb work in progress.
 
 `sync` does this:
 
 1. Send the full machine any audio it lacks and this machine has, including old versions and audio that came from others. Audio is verified by hash on arrival, under a temporary name.
-2. Exchange history and merge it.
-3. Fetch audio for the folders held here, then update the folder. An old file stays until its replacement has arrived and been verified.
+2. Fetch the others' history, and the audio for the folders held here, and merge. The full machine fetches every version in the merged history, also of deleted samples, so it does not matter which machine connects. Then update the folder. An old file stays until its replacement has arrived and been verified.
+3. Send the others the audio they need, then the merged history.
 
-If the full machine is unreachable, history is still exchanged, so a record can arrive before its audio. `status` therefore tells these apart:
+Audio counts as delivered only once the receiving machine has confirmed that it is stored and verified. If anything asked of a machine was not done, `sync` goes on with the others and ends with an error code.
+
+The full machine is marked as such on that machine, and the others learn it when they sync. If it is unreachable, history is still exchanged, so a record can arrive before its audio. `status` therefore tells these apart:
 
 | State | Meaning |
 |---|---|
@@ -216,15 +229,22 @@ Paths count as the same if they differ only by letter case or accent encoding, b
 
 ### Joining a machine that already has files
 
-The first library is created with `init` on the machine with the most complete copy. `join` then matches the new machine's files against it by content:
+The first library is created with `init` on the machine with the most complete copy. Any other machine then takes two steps **(proposed)**:
+
+1. `join` makes it a member, with an ID of its own and a new sample folder. It writes nothing to the shared history. Audio that an older copy on that machine already has can be taken from there instead of being sent. An interrupted join is run again and goes on.
+2. `import` compares an older copy with the library by content, and adds what the library lacks:
 
 - **Same path, same content:** already in the library.
-- **Same path, different content:** handled as a conflict.
-- **Same content, different path:** the owner chooses, folder by folder, between "this was moved" and "this is another copy". Nothing is collapsed silently.
-- **New content:** offered as additions.
+- **Same path, an earlier version of that sample:** already in the library's history. Nothing is recorded.
+- **Same path, other content:** both are kept. The file is added beside the sample, named "(other version)". The two share no history, so `status` does not list this as a conflict. Importing again does not add it twice.
+- **Same content, different path:** the owner chooses, folder by folder, between "this was moved", "this is another copy" and "leave it as the library has it". So too for content that the library has only in its past. Samples that have changed places are two moves. Nothing is collapsed silently.
+- **New content:** added.
 
+`import` shows this as a preview and changes nothing until confirmed. All of it is one change, which `undo` reverses. The older copy is only read. Metadata of other programs in it is not taken in; the closing statement gives the number of such files, and then speaks of every other file.
 
-`join` shows this as a preview and changes nothing until confirmed. The new folder is built separately, so an interrupted join can simply be run again. The existing folder is kept, untouched. Before the owner retires it, `check` confirms that every file in it is in the library.
+The journal can know audio that this machine does not have. `import` therefore also stores every sound in the older copy that is not in this machine's store, even where it records nothing. Before the owner retires the copy, `import --dry-run` reads all of it again and tells whether this machine's store has a verified copy of every file's content, and separately how much of that the full machine has not confirmed yet.
+
+A machine whose history the others refuse, or that was wiped, joins again in the same way.
 
 ### Safety
 
@@ -243,7 +263,7 @@ The first library is created with `init` on the machine with the most complete c
 - No fallbacks, and no mock data outside tests. Missing tools raise descriptive errors.
 - No git hooks, in this repository or the journal.
 - Git 2.38 or later, checked by `init` and `join`.
-- Recent macOS ships a different rsync from Linux, so only options both support may be used, and Mac-to-Linux copying is tested.
+- Recent macOS ships a different rsync from Linux, so only options both support may be used, and Mac-to-Linux copying is tested. They also differ when a listed file is missing at the sender: both exit with 23, but Apple's rsync then leaves out all files that sort after the missing one. So only files that the sender is known to have are listed.
 - Block sharing on macOS uses the system's own `cp -c`. In a test with Node 22, `copyFile` silently made full copies there. Because a method can fall back without saying so, tests and `check` measure the space used. The cost of doing this for very many files must be measured in phase 1.
 - Existing classes keep working. New code sits beside them.
 

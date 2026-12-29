@@ -27,6 +27,14 @@ const OPTIONS = {
     'machine': {type: 'string', requiresArg: true, describe: 'only changes made on this machine, by its name or ID'},
     'at': {type: 'string', requiresArg: true, describe: 'the change to rebuild the library as of'},
     'to': {type: 'string', requiresArg: true, describe: 'new or empty folder to write to'},
+    'audio-from': {type: 'string', requiresArg: true, describe: 'older copy of the samples to take audio from; it is only read'},
+    'archive': {type: 'boolean', describe: 'mark this machine to keep every version of all audio'},
+    'no-archive': {type: 'boolean', describe: 'take that mark away'},
+    'all-versions': {type: 'boolean', describe: 'also fetch the audio of replaced versions and deleted samples'},
+    'moved': {type: 'string', requiresArg: true, describe: 'move the samples to where their files are in this folder of the older copy; can be given several times'},
+    'copies': {type: 'string', requiresArg: true, describe: 'add the files in this folder as further samples; with --moved, those that no sample can move to'},
+    'leave': {type: 'string', requiresArg: true, describe: 'leave the library as it is for this folder; with --moved, for the files that no sample can move to'},
+    'program': {type: 'string', requiresArg: true, describe: 'command that starts sample-library there (default: sample-library)'},
 } as const satisfies Record<string, Options>
 
 type OptionName = keyof typeof OPTIONS
@@ -49,6 +57,9 @@ function command(usage: string, describe: string, min: number, max: number, ...o
 
 export const COMMANDS: readonly Command[] = [
     command('init <folder>', 'Make a library from an existing folder', 1, 1, 'name', 'accept-double-space'),
+    command('join <address> --to <folder>', 'Become a member of the library that another machine has, in a new folder', 1, 1, 'to', 'audio-from',
+        'program', 'name', 'accept-double-space'),
+    command('import <folder>', 'Compare an older copy of the samples with the library, and take in what that lacks', 1, 1, 'moved', 'copies', 'leave'),
     command('add <files..>', 'Copy files or folders into the library', 1, Infinity, 'into'),
     command('mv <from> <to>', 'Move or rename; <to> is the whole new path', 2, 2),
     command('rm <path>', 'Delete a sample or a folder', 1, 1),
@@ -61,6 +72,11 @@ export const COMMANDS: readonly Command[] = [
     command('undo <change> [path]', 'Reverse a change, or its part under a path', 1, 2),
     command('redo <change> [path]', 'Reapply an undone change', 1, 2),
     command('resolve <path>', 'Accept what is shown where machines changed the same thing; this cannot be undone', 1, 1),
+    command('machine', "Show this machine's name, ID and role, or set the role", 0, 0, 'archive', 'no-archive'),
+    command('connect <address>', 'Get to know another machine of this library, by its name in your SSH config', 1, 1, 'program'),
+    command('disconnect <machine>', 'Forget another machine; what came from it stays', 1, 1),
+    command('sync [machines..]', 'Exchange changes and audio with the machines that you connected, or only with these', 0, Infinity,
+        'all-versions'),
     command('restore --at <change> --to <folder>', 'Rebuild an earlier state in another folder', 0, 0, 'at', 'to'),
     command('check', 'Verify the stored audio and history, and compare the folder with them (can take hours)', 0, 0),
 ]
@@ -82,6 +98,15 @@ export interface Arguments {
     readonly machine?: string
     readonly at?: string
     readonly to?: string
+    readonly audioFrom?: string
+    /** The role to set; absent when none was asked for. */
+    readonly archive?: boolean
+    readonly allVersions: boolean
+    readonly program?: string
+    /** Folders of an older copy, as they were typed. */
+    readonly moved: readonly string[]
+    readonly copies: readonly string[]
+    readonly leave: readonly string[]
 }
 
 /** Whether JSON was asked for, told even from a command line that is otherwise wrong. */
@@ -163,6 +188,18 @@ export function parseArguments(argv: readonly string[]): Arguments {
         }
         throw new UsageError(`--${name} was given more than once`)
     }
+    /** An option that can be given more than once. */
+    const texts = (name: OptionName): readonly string[] => {
+        const value = values[name]
+        return Array.isArray(value) ? value.map(String) : value === undefined ? [] : [String(value)]
+    }
+    // As false they would change nothing, which is not what someone who typed one meant.
+    if (values['archive'] === false || values['no-archive'] === false) {
+        throw new UsageError('The role is set with machine --archive or with machine --no-archive; neither takes false')
+    }
+    if (flag('archive') && flag('no-archive')) {
+        throw new UsageError('--archive and --no-archive cannot both be given')
+    }
     const help = flag('help') || first === 'help'
     const version = flag('version')
     const positionals = first === 'help' ? [] : others
@@ -181,7 +218,9 @@ export function parseArguments(argv: readonly string[]): Arguments {
         command: found ?? asked ?? null, positionals, help, version,
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
-        machine: text('machine'), at: text('at'), to: text('to'),
+        machine: text('machine'), program: text('program'), allVersions: flag('all-versions'), at: text('at'), to: text('to'),
+        audioFrom: text('audio-from'), moved: texts('moved'), copies: texts('copies'), leave: texts('leave'),
+        archive: flag('archive') ? true : flag('no-archive') ? false : undefined,
     }
 }
 

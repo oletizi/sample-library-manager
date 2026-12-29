@@ -1,6 +1,8 @@
 /** Behaviour that came out of using the command line. */
 import fs from "node:fs"
 import path from "node:path"
+import {ManagerError} from "@/manager/errors"
+import {depsWith} from "../manager/library-lab"
 import {CliLab, createCliLab, run} from "./cli-lab"
 
 const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'pad.wav': 'pad'}
@@ -135,7 +137,7 @@ test('help for a command, an empty log, and what may take long', async () => {
     expect(made.err).toContain('long time')
     expect((await lab.cli('check')).err).toContain('long time')
     expect(await lab.ok('help', 'rm')).toBe(await lab.ok('rm', '--help'))
-    expect((await lab.cli('help', 'sync')).code).toBe(2)
+    expect((await lab.cli('help', 'synchronize')).code).toBe(2)
     const none = await lab.cli('log', '--until', '2001-01-01')
     expect(none).toMatchObject({code: 0, out: '', err: 'No changes match.'})
     expect(await run(['log', '--until', '2001-01-01', '--json'], lab.env)).toMatchObject({out: '[]'})
@@ -180,4 +182,11 @@ test('log shows the changes of one machine, and show names it', async () => {
     expect(await count('Studio')).toBe(0)
     expect(await lab.ok('show', change.id)).toContain('machine Studio Mac')
     expect(await lab.ok('log', '--help')).toContain('--machine')
+})
+
+test('below an error there is one line for each detail, a name with a line break too, without what the message has already', async () => {
+    await lab.init({'a.wav': 'a'})
+    const failing = new ManagerError('UNREACHABLE', 'No connection: refused by it', ['refused by it', '', ' odd\nname\u0007 '])
+    const deps = depsWith({runner: {run: () => Promise.reject(failing)}})
+    expect((await run(['ls'], lab.env, {deps})).err.split('\n')).toEqual(['No connection: refused by it', ' odd?name? '])
 })

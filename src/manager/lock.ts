@@ -1,12 +1,16 @@
 import {ChildProcessWithoutNullStreams} from "node:child_process"
 import {readFile, writeFile} from "node:fs/promises"
 import path from "node:path"
+import {setTimeout as sleep} from "node:timers/promises"
 import {ManagerError} from "@/manager/errors"
 import {thenCleanUp} from "@/manager/files"
 import {startProgram} from "@/manager/process"
 
 /** The exit code of lockf and flock here when another process holds the lock. */
 const HELD = 75
+
+/** How long to wait before a lock is tried again. */
+const AGAIN_MS = 200
 
 /** Says it has the lock, then keeps it until its input closes, which it also does if this process dies. */
 const KEEP = ['/bin/sh', '-c', 'echo ready; exec /bin/cat']
@@ -114,4 +118,21 @@ export async function withLock<T>(file: string, purpose: string, work: () => Pro
         results.push(await work())
     }, release)
     return results[0]
+}
+
+/** The same, but if another operation holds the lock, waits for it for so many milliseconds before it throws LOCKED. */
+export async function withLockInTime<T>(file: string, purpose: string, maxMs: number, work: () => Promise<T>): Promise<T> {
+    for (const end = Date.now() + maxMs; ; await sleep(AGAIN_MS)) {
+        let hasBegun = false
+        try {
+            return await withLock(file, purpose, () => {
+                hasBegun = true
+                return work()
+            })
+        } catch (e) {
+            if (hasBegun || !(e instanceof ManagerError) || e.code !== 'LOCKED' || Date.now() >= end) {
+                throw e
+            }
+        }
+    }
 }

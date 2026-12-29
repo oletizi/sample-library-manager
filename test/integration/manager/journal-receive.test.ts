@@ -40,11 +40,20 @@ beforeEach(async () => {
 
 afterAll(() => lab.cleanUp())
 
-/** The change is refused, and nothing of ours is altered by that. */
-async function expectRefused(details: unknown = expect.anything(), times = 1): Promise<void> {
+/**
+ * The change is refused, and nothing of ours is altered by that. The same goes for one that is delivered, unless git on
+ * the way refuses to bring it.
+ */
+async function expectRefused(details: unknown = expect.anything(), times = 1, isBrought = true): Promise<void> {
     const before = await a.refs()
+    const accept = async () => a.journal.accept(await b.deliver(a), b.machine.id)
     for (let tries = 0; tries < times; tries++) {
         await expect(a.receive(b)).rejects.toMatchObject({code: 'JOURNAL_REFUSED', details})
+        expect(await a.refs()).toBe(before)
+        await expect(accept()).rejects.toMatchObject(isBrought ? {
+            code: 'JOURNAL_REFUSED',
+            details: Array.isArray(details) ? details.map(detail => detail === b.dir ? b.machine.id : detail) : details,
+        } : {code: 'COMMAND_FAILED'})
         expect(await a.refs()).toBe(before)
     }
     expect(await a.journal.problems()).toEqual([])
@@ -84,9 +93,9 @@ it('refuses a journal whose head does not contain the one received before', asyn
     const before = await b.git(['rev-parse', 'main~1'])
     const theirs = await a.receive(b)
     await b.git(['update-ref', 'refs/heads/main', before])
-    await expectRefused([b.dir, theirs])
+    await expectRefused([b.dir, theirs, 'older'])
     await b.change(sample(T, 'other.wav'))
-    await expectRefused([b.dir, theirs])
+    await expectRefused([b.dir, theirs, 'older'])
     expect(await a.git(['rev-parse', `refs/machines/${b.machine.id}`])).toBe(theirs)
 })
 
@@ -182,7 +191,7 @@ describe('refuses received records, entries or messages that cannot be read', ()
         const commit = `tree ${tree}\nparent ${parent}\nauthor x 0 +0000\ncommitter x 0 +0000\n\n${JSON.stringify(b.meta('edit'))}\n`
         const id = await b.git(['hash-object', '-t', 'commit', '-w', '--stdin', '--literally'], commit)
         await b.git(['update-ref', 'refs/heads/main', id])
-        await expectRefused(undefined, 2)
+        await expectRefused(undefined, 2, false)
     })
 
     it('a history with an object missing, or one that is damaged', async () => {
@@ -192,9 +201,9 @@ describe('refuses received records, entries or messages that cannot be read', ()
         const whole = fs.readFileSync(file)
         fs.chmodSync(file, 0o644)
         fs.writeFileSync(file, whole.subarray(0, 12))
-        await expectRefused()
+        await expectRefused(undefined, 1, false)
         fs.rmSync(file)
-        await expectRefused()
+        await expectRefused(undefined, 1, false)
         fs.writeFileSync(file, whole)
         expect(await a.receive(b)).toBe(await b.journal.head())
     })
@@ -233,7 +242,7 @@ describe('the folder and the machine are data', () => {
     it('refuses a folder that is not there or has no journal', async () => {
         fs.writeFileSync(path.join(lab.root, 'file'), '')
         for (const from of ['none', 'file', '', 'a\0b', 'x'.repeat(5000)].map(name => path.resolve(lab.root) + '/' + name)) {
-            await expect(a.journal.receive(from, 'b')).rejects.toMatchObject({code: 'NO_LIBRARY'})
+            await expect(a.journal.receive({kind: 'folder', folder: from}, 'b')).rejects.toMatchObject({code: 'NO_LIBRARY'})
         }
     })
 
@@ -242,9 +251,9 @@ describe('the folder and the machine are data', () => {
             const before = process.cwd()
             process.chdir(lab.root)
             try {
-                await expect(a.journal.receive(name, 'b')).rejects.toMatchObject({code: 'NO_LIBRARY'})
+                await expect(a.journal.receive({kind: 'folder', folder: name}, 'b')).rejects.toMatchObject({code: 'NO_LIBRARY'})
                 fs.cpSync(b.dir, path.join(lab.root, name), {recursive: true})
-                expect(await a.journal.receive(name, 'b')).toBe(await b.journal.head())
+                expect(await a.journal.receive({kind: 'folder', folder: name}, 'b')).toBe(await b.journal.head())
                 expect(fs.readdirSync(lab.root)).not.toContain('marker')
             } finally {
                 process.chdir(before)
@@ -254,14 +263,14 @@ describe('the folder and the machine are data', () => {
     it.each(['ssh://host.invalid/journal', 'https://host.invalid/journal.git', 'git@host.invalid:journal',
         'file:///nowhere'])('refuses %j without asking git', async from => {
         const before = await a.refs()
-        await expect(a.journal.receive(from, 'b')).rejects.toMatchObject({code: 'NO_LIBRARY'})
+        await expect(a.journal.receive({kind: 'folder', folder: from}, 'b')).rejects.toMatchObject({code: 'NO_LIBRARY'})
         expect(await a.refs()).toBe(before)
     })
 
     it('refuses a machine whose ID could be more than a part of a ref', async () => {
         const before = await a.refs()
         for (const machine of ['', '-b', '..', 'a/b', 'a.lock', 'a b', 'B', 'é', 'a\nb', 'a\0', '@{1}', '*', 'x'.repeat(65)]) {
-            await expect(a.journal.receive(b.dir, machine)).rejects.toMatchObject({code: 'JOURNAL_REFUSED', details: [machine]})
+            await expect(a.journal.receive({kind: 'folder', folder: b.dir}, machine)).rejects.toMatchObject({code: 'JOURNAL_REFUSED', details: [machine]})
         }
         expect(await a.refs()).toBe(before)
     })

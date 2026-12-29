@@ -8,6 +8,7 @@ import {readWrites} from "@/manager/merge/writes"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {ChangeId, Content, SampleId, SampleRecord} from "@/manager/types"
 import {createJournalLab, JournalLab, RawOptions, Station} from "./journal-lab"
+import {MALFORMED} from "./malformed"
 
 const S = 'aaaaaaaa-0000-4000-8000-000000000001'
 const T = 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -43,10 +44,16 @@ beforeEach(async () => {
 
 afterAll(() => lab.cleanUp())
 
+/** Refused with the same error, whether it is fetched from a folder, fetched over SSH or delivered. */
 async function expectRefused(details: unknown, message = ''): Promise<void> {
     const before = await a.refs()
-    await expect(a.receive(b)).rejects.toMatchObject(
-        {code: 'JOURNAL_REFUSED', details, message: expect.stringContaining(message)})
+    const error = {code: 'JOURNAL_REFUSED', details, message: expect.stringContaining(message)}
+    await expect(a.receive(b)).rejects.toMatchObject(error)
+    expect(await a.refs()).toBe(before)
+    await expect(a.receiveOverSsh(b)).rejects.toMatchObject(error)
+    expect(await a.refs()).toBe(before)
+    const ref = await b.deliver(a)
+    await expect(a.journal.accept(ref, b.machine.id)).rejects.toMatchObject(error)
     expect(await a.refs()).toBe(before)
 }
 
@@ -216,6 +223,17 @@ describe('a folder where the format has none', () => {
     })
 })
 
+it('refuses a file mode that git does not use, also after a repair', async () => {
+    const tree = await b.git(['rev-parse', 'main^{tree}'])
+    await MALFORMED['a file mode that git does not use'](b)
+    await expectRefused(expect.anything(), 'badFilemode')
+    const repaired = await b.git(['-c', 'user.name=x', '-c', 'user.email=x@machine.invalid', 'commit-tree', tree, '-p', 'main',
+        '-m', JSON.stringify(b.meta('edit'))])
+    await b.git(['update-ref', 'refs/heads/main', repaired])
+    await expectRefused(expect.anything(), 'badFilemode')
+    expect(await a.journal.problems()).toEqual([])
+})
+
 describe('a head that is not what its writes would show', () => {
     it('two samples at one path', async () => {
         await b.commitRaw({[journalFile(T)]: serializeRecord(sample(T, 'S.wav', '2'))})
@@ -234,6 +252,14 @@ describe('a head that is not what its writes would show', () => {
 })
 
 describe('a source that git would read as something else', () => {
+    /** Only a folder is looked at from here. Over SSH, the other machine looks at itself. */
+    async function expectRefused(details: unknown, message: string): Promise<void> {
+        const before = await a.refs()
+        await expect(a.receive(b)).rejects.toMatchObject(
+            {code: 'JOURNAL_REFUSED', details, message: expect.stringContaining(message)})
+        expect(await a.refs()).toBe(before)
+    }
+
     it('one whose history was cut off', async () => {
         fs.writeFileSync(path.join(b.dir, 'shallow'), `${await b.journal.head()}\n`)
         await expectRefused([b.dir], 'cut off')

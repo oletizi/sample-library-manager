@@ -284,7 +284,7 @@ describe('check', () => {
         lose('sub')
 
         expect(await library.check()).toMatchObject({
-            ok: false, damaged: [hashOf('kick')], missing: [hashOf('sub')], affected: ['Drums/kick.wav'],
+            ok: false, damaged: [hashOf('kick')], missing: [], oldVersions: [hashOf('sub')], affected: ['Drums/kick.wav'],
             journal: [], edited: [],
         })
     })

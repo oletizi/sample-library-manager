@@ -3,87 +3,58 @@ import {lstat, readFile} from "node:fs/promises"
 import {hostname} from "node:os"
 import path from "node:path"
 import {
-    Arguments, helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
+    helpText, libraryPath, matchChange, parseArguments, parseDay, parseLimit, quoted,
     requireChangeForm, statsIfAllowed, typedFrom, UsageError, wantsJson,
 } from "@/cli/args"
+import {FolderOnDisk, isAtSkipped, lookInto} from "@/cli/at-skipped"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
-    changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, statusLines, toJson,
+    changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, skippedLines, statusLines, toJson,
 } from "@/cli/output"
+import {CliIo, Context, done, Outcome} from "@/cli/context"
+import {errorParts} from "@/cli/error-report"
+import {importFolder} from "@/cli/import-command"
 import {plain} from "@/cli/plain"
+import {askingForSpace, configPath, defaultDeps, endJoin, isSameFolder, setUp, setUpMeanwhile} from "@/cli/setup"
+import {connectMachine, disconnectMachine, joinMachine, syncMachines} from "@/cli/sync-commands"
 import {uncertainWarning} from "@/cli/uncertain-lines"
-import {ErrorCode, ManagerError} from "@/manager/errors"
-import {configFile, findFolder, layoutFor, loadConfig, saveConfig, statsIfAny} from "@/manager/layout"
+import {ManagerError} from "@/manager/errors"
+import {findFolder, layoutFor, LibraryConfig, loadConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
-import {createCommandRunner} from "@/manager/process"
-import {DEFAULT_SETTLE_MS, initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
-import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId} from "@/manager/types"
+import {initLibrary, LibraryDeps, openLibrary, SampleLibrary} from "@/manager/sample-library"
+import {NO_METADATA, requireOwnName} from "@/manager/skipped-files"
+import {ChangeId, Conflict, LibraryPath, Operation, Plan, SampleId, SkippedMetadata} from "@/manager/types"
 
-export interface CliIo {
-    readonly out: (line: string) => void
-    readonly err: (line: string) => void
-    /** Null when there is nobody to ask. */
-    readonly confirm: ((question: string) => Promise<boolean>) | null
-    readonly env: NodeJS.ProcessEnv
-    readonly cwd: string
-}
-
-/** What a command ends with: `lines` for people, `value` for --json. */
-interface Outcome {
-    readonly code: number
-    readonly value: unknown
-    readonly lines: readonly string[]
-}
-
-interface Context {
-    readonly args: Arguments
-    readonly io: CliIo
-    readonly deps: LibraryDeps
-    readonly json: boolean
-    /** Prints before the command has ended; nothing with --json. */
-    readonly say: (line: string) => void
-}
-
-function done(value: unknown, lines: readonly string[], code = 0): Outcome {
-    return {code, value, lines}
-}
+export type {CliIo} from "@/cli/context"
 
 const SLOW = 'Reading the whole library; this can take a long time for a large one.'
-
-function defaultDeps(): LibraryDeps {
-    return {runner: createCommandRunner(), now: () => new Date(), settleMs: DEFAULT_SETTLE_MS, onStep: () => undefined}
-}
-
-function configPath({env, cwd}: CliIo): string {
-    return path.resolve(cwd, configFile(env))
-}
 
 async function openConfigured({io, deps}: Context): Promise<SampleLibrary> {
     const file = configPath(io)
     const config = await loadConfig(file)
     if (!config) {
         throw new ManagerError('NO_LIBRARY',
-            `No library is set up (there is no ${file}). Start one with: sample-library init <folder>`)
+            `No library is set up (there is no ${file}). Start one with: sample-library init <folder>, or become a `
+            + 'member of one that another machine has with: sample-library join <address> --to <new folder>')
     }
-    return openLibrary(config.folder, deps)
-}
-
-async function isSameFolder(one: string, other: string): Promise<boolean> {
-    const [a, b] = [await statsIfAllowed(one), await statsIfAllowed(other)]
-    return one === other || (a !== null && b !== null && a.dev === b.dev && a.ino === b.ino)
+    const library = await openLibrary(config.folder, deps)
+    await endJoin(file, layoutFor(library.folder))
+    return library
 }
 
 /** Opens a library that is there already and, unless the config names it, writes that. Changes nothing else. */
-async function connect({io, deps}: Context, folder: string, isConfigured: boolean): Promise<Outcome> {
+async function useExisting({io, deps}: Context, folder: string, before: LibraryConfig | null, isConfigured: boolean): Promise<Outcome> {
     const file = configPath(io)
     const library = await openLibrary(folder, deps)
     // Read before the config is written, so that it never names a library that cannot be read.
     const samples = (await library.list()).length
-    if (!isConfigured) {
-        await saveConfig(file, {version: 1, folder: library.folder})
+    const other = isConfigured ? null : await setUp(file, library.folder, before)
+    if (other !== null) {
+        throw setUpMeanwhile(file, library.folder, other)
     }
+    await endJoin(file, layoutFor(library.folder))
     const told = isConfigured ? `${library.folder} is the library already, as ${file} says. It has`
         : `Found an existing library and connected to it: ${library.folder}, with`
     return done({folder: library.folder, config: file, samples, existing: true}, [`${told} ${count(samples)}.`])
@@ -96,32 +67,32 @@ async function init(context: Context): Promise<Outcome> {
     const current = await loadConfig(file)
     if (current && await statsIfAny(lstat, layoutFor(current.folder).data)) {
         if (await isSameFolder(current.folder, folder)) {
-            return connect(context, current.folder, true)
+            return useExisting(context, current.folder, current, true)
         }
         throw new ManagerError('ALREADY_EXISTS', `${current.folder} is the library already, as ${file} says. To make `
             + 'another one, set SAMPLE_LIBRARY_CONFIG to a different config file', [current.folder])
     }
     const layout = await findFolder(folder)
     if (await statsIfAny(lstat, layout.data)) {
-        return connect(context, layout.folder, false)
+        return useExisting(context, layout.folder, current, false)
     }
-    const options = {machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace}
+    let metadata = NO_METADATA
+    const options = {
+        machineName: args.name ?? hostname(), acceptDoubleSpace: args.acceptDoubleSpace,
+        onSkipped: (skipped: SkippedMetadata): void => {
+            metadata = skipped
+        },
+    }
     io.err(SLOW)
-    let library: SampleLibrary
-    try {
-        library = await initLibrary(folder, options, deps)
-    } catch (e) {
-        if (e instanceof ManagerError && e.code === 'NO_BLOCK_SHARING') {
-            throw new ManagerError(e.code, `${e.message}: every sample would be stored twice, once in ${folder} and `
-                + 'once in the library data beside it. To go on anyway, add --accept-double-space', e.details)
-        }
-        throw e
-    }
+    const library = await askingForSpace(folder, () => initLibrary(folder, options, deps))
     // Last, so that the config never names a library that was not made.
-    await saveConfig(file, {version: 1, folder: library.folder})
+    const other = await setUp(file, library.folder, current)
+    if (other !== null) {
+        throw setUpMeanwhile(file, library.folder, other)
+    }
     const {samples, scan: {unsupported: leftOut}} = await library.status()
-    return done({folder: library.folder, config: file, samples, existing: false, leftOut},
-        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...leftOutLines(leftOut)])
+    return done({folder: library.folder, config: file, samples, existing: false, leftOut, ...metadata},
+        [`The library is ready: ${library.folder}`, `Samples: ${samples}`, ...skippedLines(metadata), ...leftOutLines(leftOut)])
 }
 
 /** What a plan would do, in words. */
@@ -160,7 +131,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
-        return done(plan, [...preview, ...leftOut, ...warnings, `Dry run: nothing was changed. ${total}`])
+        return done(plan, [...preview, ...leftOut, ...skippedLines(plan), ...warnings, `Dry run: nothing was changed. ${total}`])
     }
     [...preview, ...asks ? leftOut : []].forEach(say)
     if (asks) {
@@ -176,7 +147,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
     // With --json nothing was listed before, so the result tells what cannot be undone.
     const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
-    return done(value, resultLines(result, plan.settles.length), isPartial ? 4 : 0)
+    return done(value, [...resultLines(result, plan.settles.length), ...skippedLines(result)], isPartial ? 4 : 0)
 }
 
 /** `mv` takes the whole new path; a folder as the target is taken for a slip. */
@@ -184,8 +155,8 @@ async function requireNewPath({args}: Context, library: SampleLibrary, from: Lib
     Promise<void> {
     const [typedFrom, typedTo] = args.positionals
     // A slash at the end asks for the sample to go into a folder of that name, even one that is not there yet.
-    const isIntoNew = typedTo.endsWith('/')
-        && (await library.list(from)).some(record => pathKey(record.path) === pathKey(from))
+    const isSample = (await library.list(from)).some(record => pathKey(record.path) === pathKey(from))
+    const isIntoNew = typedTo.endsWith('/') && isSample
     // Only the letter case changes, or a folder would go into itself, which the plan refuses.
     if (!isIntoNew && to !== '' && isUnder(to, from)) {
         return
@@ -199,6 +170,8 @@ async function requireNewPath({args}: Context, library: SampleLibrary, from: Lib
         if (target === from) {
             throw new ManagerError('NOTHING_TO_DO', `${JSON.stringify(from)} is there already`, [from])
         }
+        // What it would suggest is refused.
+        requireOwnName(target, isSample, from)
         const marker = typedFrom.startsWith('-') || meant.startsWith('-') ? ['--'] : []
         throw new ManagerError('PATH_TAKEN', `${JSON.stringify(typedTo)} names a folder, and mv takes the whole new path. `
             + `Did you mean: ${['sample-library mv', ...marker, quoted(typedFrom), quoted(meant)].join(' ')}`, [to])
@@ -274,20 +247,39 @@ async function log(context: Context, library: SampleLibrary): Promise<Outcome> {
     return done(changes, changes.flatMap(changeLines))
 }
 
-const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Set()}
+const NOTHING_AROUND: Omit<Surroundings, 'scan'> = {samples: [], folders: new Map(), skipped: new Set()}
+
+/** Where a command about a conflict would put a sample. */
+function placesOf(conflict: Conflict): readonly LibraryPath[] {
+    return conflict.kind === 'moved-twice' ? conflict.others : conflict.kind === 'edited-twice' ? [conflict.path] : []
+}
 
 /** What decides what can be typed about conflicts, which is all that it is for. */
 async function surroundings(library: SampleLibrary, conflicts: readonly Conflict[]): Promise<Omit<Surroundings, 'scan'>> {
     if (conflicts.length === 0) {
         return NOTHING_AROUND
     }
-    const folders = new Set<LibraryPath>()
-    for (const place of conflicts.flatMap(conflict => conflict.kind === 'moved-twice' ? conflict.others : [])) {
+    const samples = await library.list()
+    const isThere = new Set(samples.map(sample => pathKey(sample.path)))
+    const [folders, skipped] = [new Map<LibraryPath, FolderOnDisk>(), new Set<LibraryPath>()]
+    for (const place of conflicts.flatMap(placesOf)) {
         if ((await statsIfAllowed(path.join(library.folder, place)))?.isDirectory()) {
-            folders.add(place)
+            folders.set(place, await lookInto(library.folder, place, name => isThere.has(pathKey(name))))
+        }
+        if (await isAtSkipped(library.folder, place)) {
+            skipped.add(place)
         }
     }
-    return {samples: await library.list(), folders}
+    return {samples, folders, skipped}
+}
+
+/** Shows who this machine is, after setting its role if one was asked for. */
+async function machine({args}: Context, library: SampleLibrary): Promise<Outcome> {
+    if (args.archive !== undefined) {
+        await library.setArchive(args.archive)
+    }
+    const shown = await library.machine()
+    return done(shown, [`Name: ${shown.name}`, `ID: ${shown.id}`, `Role: ${shown.archive ? 'archive' : 'ordinary'}`])
 }
 
 async function read(context: Context, library: SampleLibrary, name: string): Promise<Outcome> {
@@ -313,6 +305,14 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
         }
         case 'log':
             return log(context, library)
+        case 'machine':
+            return machine(context, library)
+        case 'sync':
+            return syncMachines(context, library)
+        case 'connect':
+            return connectMachine(context, library)
+        case 'disconnect':
+            return disconnectMachine(context, library)
         case 'show': {
             const shown = await library.show(await fullId(library, first))
             return done(shown, showLines(shown.change, shown.deltas))
@@ -344,6 +344,8 @@ async function version(): Promise<string> {
     throw new Error(`There is no version in ${file}`)
 }
 
+const NOT_PREVIEWED: readonly string[] = ['init', 'join', 'restore', 'sync', 'connect', 'disconnect']
+
 async function dispatch(context: Context): Promise<Outcome> {
     const {args} = context
     const {command} = args
@@ -358,29 +360,35 @@ async function dispatch(context: Context): Promise<Outcome> {
     if (!command) {
         throw new UsageError('Name a command')
     }
-    if (args.dryRun && (command.name === 'init' || command.name === 'restore')) {
+    if (args.dryRun && NOT_PREVIEWED.includes(command.name)) {
         throw new UsageError(`${command.name} cannot be previewed, so --dry-run is not possible`)
+    }
+    if (args.dryRun && args.archive !== undefined) {
+        throw new UsageError('Setting the role cannot be previewed, so --dry-run is not possible')
     }
     if (command.name === 'init') {
         return init(context)
     }
+    if (command.name === 'join') {
+        return joinMachine(context)
+    }
     const library = await openConfigured(context)
+    if (command.name === 'import') {
+        return importFolder(context, library)
+    }
     const operation = await operationFor(context, library, command.name)
     return operation ? change(context, library, operation) : read(context, library, command.name)
 }
 
 /** The errors that do not exit with 1. */
-const EXITS: Partial<Record<ErrorCode, number>> = {NEEDS_CONFIRMATION: 3, RECORDED_NOT_APPLIED: 4}
+const EXITS: ReadonlyMap<string, number> = new Map([['BAD_USAGE', 2], ['NEEDS_CONFIRMATION', 3], ['RECORDED_NOT_APPLIED', 4]])
 
 /** Prints an error and returns the exit code it stands for. */
 function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number {
-    const message = error instanceof Error ? error.message : String(error)
-    const [code, details, exit] = error instanceof UsageError ? ['BAD_USAGE', [], 2] as const
-        : error instanceof ManagerError ? [error.code, error.details, EXITS[error.code] ?? 1] as const
-            : ['UNEXPECTED', [], 1] as const
+    const parts = errorParts(error)
+    const {code, message, details} = parts
     if (json) {
-        // Absent unless the error names a change.
-        io.out(toJson({error: {code, message, details, change: error instanceof ManagerError ? error.change : undefined}}))
+        io.out(toJson({error: parts}))
     } else {
         io.err(plain(message))
         // What would be affected has been shown already.
@@ -395,7 +403,7 @@ function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number 
     if (code === 'UNEXPECTED' && io.env.DEBUG && error instanceof Error) {
         (error.stack ?? '').split('\n').forEach(line => io.err(plain(line)))
     }
-    return exit
+    return EXITS.get(code) ?? 1
 }
 
 /** Runs one command line and returns the exit code. Touches no part of the process but what `io` gives. */

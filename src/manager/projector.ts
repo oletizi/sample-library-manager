@@ -25,6 +25,8 @@ export interface Projection {
     readonly state: FolderState
     /** Files written from the store. */
     readonly written: number
+    /** The paths that they were written to. */
+    readonly placed: readonly LibraryPath[]
     readonly removed: number
     /**
      * Paths that do not hold what the journal wants, because of an unrecorded edit, an unknown file, something
@@ -42,10 +44,11 @@ export interface Projector {
      * Makes the sample folder hold the live records. A file whose content is neither what the state says nor
      * what `recorded` says was just recorded from that very file is never replaced or removed. If this is
      * interrupted or throws, running it again with the same saved state finishes the work. The caller must
-     * hold the library's lock.
+     * hold the library's lock. `sound` is stored audio that was read or stored for this very change; any other is
+     * read before it is placed.
      */
     project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
-        recorded?: RecordedFiles): Promise<Projection>
+        recorded?: RecordedFiles, sound?: ReadonlySet<ContentHash>): Promise<Projection>
 }
 
 /** An added file, ready to be placed. */
@@ -60,10 +63,7 @@ interface Traveller extends Move {
     readonly index: number
 }
 
-interface Counts {
-    readonly written: number
-    readonly removed: number
-}
+type Counts = Pick<Projection, 'placed' | 'removed'>
 
 const FILES_AT_ONCE = 8
 
@@ -118,7 +118,7 @@ export function createProjector(deps: {
         })
     }
 
-    /** Carries out the plan and returns how many files were written and removed. */
+    /** Carries out the plan and returns which files were written, and how many removed. */
     async function carryOut(current: Aside, {moves, removals, kept, staying}: Plan, staged: readonly Staged[],
         writer: FolderWriter, isStored: StoredCheck): Promise<Counts> {
         const {dir, manifest: {files, emptied}} = current
@@ -128,7 +128,7 @@ export function createProjector(deps: {
             await flushPath(dir)
         }
         let removed = 0
-        let written = 0
+        const placed: LibraryPath[] = []
         const back = (index: number, {file: {name, line}, entry}: Outgoing): Note =>
             ({index, goes: 'back', name, line: {...entry, path: line.path}})
         const addAt = new Map(staged.map(add => [add.line.path, add]))
@@ -238,7 +238,7 @@ export function createProjector(deps: {
         }
         for (const {file, to} of free.adds) {
             if (await writer.place(file, to.name)) {
-                written++
+                placed.push(to.path)
             } else {
                 kept.add(to.path)
             }
@@ -246,11 +246,11 @@ export function createProjector(deps: {
         }
         (await writer.removeEmpty(emptied, new Set())).forEach(name => kept.add(name.normalize('NFC')))
         await flushMoves()
-        return {written, removed}
+        return {placed, removed}
     }
 
     async function project(head: ChangeId, records: Iterable<SampleRecord>, state: FolderState,
-        recorded: RecordedFiles = NOTHING_RECORDED): Promise<Projection> {
+        recorded: RecordedFiles = NOTHING_RECORDED, sound: ReadonlySet<ContentHash> = new Set()): Promise<Projection> {
         await requireFolder(folder)
         const writer = createFolderWriter(folder)
         const isStored = checkOnce(store)
@@ -266,7 +266,9 @@ export function createProjector(deps: {
         const before = unfinished ? await describeFolder(unfinished, state.entries) : {entries: state.entries, beside: []}
         // The notes of a projection to this head have it in their entries, and files may have moved since.
         const news = unfinished?.manifest.head === head ? NOTHING_RECORDED : recorded
-        const plan = await makePlan(folder, records, before.entries, news, store.holds)
+        // A damaged copy in the folder would later pass for an edit of the owner's.
+        const plan = await makePlan(folder, records, before.entries, news,
+            async content => await store.holds(content) && (sound.has(content.hash) || isStored(content.hash)))
         const {moves, removals, adds, kept, missing} = plan
         const others = changesBetween(state.entries, plan.entries)
         const emptied = new Set([
@@ -274,7 +276,7 @@ export function createProjector(deps: {
             ...unfinished?.manifest.emptied ?? [],
         ])
         const result = (entries: FolderState['entries'], beside: readonly LibraryPath[], counts: Counts): Projection =>
-            ({state: {applied: head, entries}, ...counts, kept: [...new Set([...kept, ...beside])],
+            ({state: {applied: head, entries}, ...counts, written: counts.placed.length, kept: [...new Set([...kept, ...beside])],
                 missing: [...missing]})
 
         const isIdle = moves.length + removals.length + adds.length === 0
@@ -284,7 +286,7 @@ export function createProjector(deps: {
                 await writer.flush()
                 await discardAside(unfinished.dir)
             }
-            return result(plan.entries, before.beside, {written: 0, removed: 0})
+            return result(plan.entries, before.beside, {placed: [], removed: 0})
         }
 
         const dir = await makeAsideFolder(aside)
