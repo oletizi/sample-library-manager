@@ -225,8 +225,9 @@ describe('the note of a join that has begun', () => {
         for (const machine of [other, laptop]) {
             fs.writeFileSync(`${machine.config}.joining`, '{"version":1,')
         }
-        for (const argv of [['status'], ['sync'], ['init', other.folder]]) {
-            expect([argv, await lab.cli(other, ...argv)]).toEqual([argv, expect.objectContaining({code: 0, err: ''})])
+        // No machine is connected to sync with.
+        for (const [code, ...argv] of [[0, 'status'], [4, 'sync'], [0, 'init', other.folder]] as const) {
+            expect([argv, await lab.cli(other, ...argv)]).toEqual([argv, expect.objectContaining({code, err: ''})])
         }
         const {code, err} = await joinCli(lab, laptop, studio)
         expect([code, err]).toEqual([1, expect.stringMatching(/remove/i)])

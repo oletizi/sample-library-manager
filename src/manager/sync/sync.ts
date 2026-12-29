@@ -247,7 +247,6 @@ export function createSyncing(deps: SyncDeps): Syncing {
             missing: liveOf(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
             missingOldVersions: [...lacking].filter(hash => isMissing(hash) && !isLive.has(hash)).sort(),
             kept: union(stillKept, placed?.kept ?? []), damagedList: damage.trouble ?? noteTrouble, unrecorded,
-            unsent: await journal.countUnsent((await loadPeers(layout.peers)).flatMap(({delivered}) => delivered ?? [])),
         }
     }
 

@@ -27,10 +27,9 @@ const showProgress = ({io, json}: Pick<Context, 'io' | 'json'>) => (step: SyncPr
     json ? undefined : io.err(plain(progressLine(step)))
 
 /** Whether everything that was asked for was done. */
-function isDone({machines, missing, missingOldVersions, kept, unsent}: SyncReport): boolean {
-    // Where no machine is connected, others may still come and fetch: then all is well once they have everything.
-    const isSent = machines.length > 0 || unsent === 0
-    return isSent && machines.every(({problem}) => problem === null)
+function isDone({machines, missing, missingOldVersions, kept}: SyncReport): boolean {
+    // With no machine connected nothing is sent, and what others have of this one's audio cannot be known here.
+    return machines.length > 0 && machines.every(({problem}) => problem === null)
         && missing.length + missingOldVersions.length + kept.length === 0
 }
 

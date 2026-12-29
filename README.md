@@ -287,10 +287,10 @@ sample-library sync studio            # only with that one
 ```
 
 **Only what is recorded is sent.** If you edited or added files, run `sample-library record` first. `sync` says how
-many new or edited files in the folder are not recorded, and can end with 0 all the same; `status` lists them.
+many new or edited files in the folder are not recorded, or cannot be read, and can end with 0 all the same; `status` lists them.
 
-**If no other machine is connected**, `sync` says that nothing was sent, and ends with exit code 4. On a machine that is only synced from others,
-it ends with 0 as long as they have everything that is recorded there.
+**If no other machine is connected**, `sync` says that nothing was sent, and ends with exit code 4. That is so too on a machine to
+which others connect, if it is connected to none itself: it takes in what they have sent, but cannot know whether they have all that it has.
 
 `sync` fetches what the other machines have changed, merges it, and brings your sample folder up to date. It also sends them the
 changes recorded here and the audio for them. It never touches their sample folders: they show your changes once `sync` is run there. If one
@@ -460,7 +460,7 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive; a damaged list of other machines does) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given, or `import` needs a choice; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change or `sync` finishes it. After `sync` or `join`: not everything was done with every machine, no machine is connected that could be sent what only this one has, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out. `import --dry-run` ends with 0 whatever it finds: go by its closing words, or by `comparison.allHeld` with `--json` |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change or `sync` finishes it. After `sync` or `join`: not everything was done with every machine, no other machine is connected, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out. `import --dry-run` ends with 0 whatever it finds: go by its closing words, or by `comparison.allHeld` with `--json` |
 
 ## Tests
 
