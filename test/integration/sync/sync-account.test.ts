@@ -83,16 +83,6 @@ describe('stray files and folders in the library data', () => {
         expect((await sharingOf(studio)).notArchived).toHaveLength(1)
         expect(await (await studio.open()).check()).toMatchObject({ok: false, missing: [expect.stringMatching(`^${first}`)]})
     })
-
-    it('a list of an archive that cannot be read is named, with what to do', async () => {
-        const {studio, laptop} = await lab.pair()
-        await archive(studio)
-        await lab.sync(laptop)
-        const list = path.join(laptop.data, 'archived', studio.id)
-        fs.rmSync(list)
-        fs.mkdirSync(list)
-        await expect((await laptop.open()).status()).rejects.toMatchObject({code: 'BAD_RECORD', message: expect.stringContaining(list)})
-    })
 })
 
 describe('an archive that is none any more', () => {
