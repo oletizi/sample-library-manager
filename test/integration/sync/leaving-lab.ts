@@ -49,4 +49,8 @@ export async function whileReading(machines: MachineLab, lab: SyncLab, laptop: L
 /** A command that the owner types on a machine, for `whileReading`. The words need no quotes. */
 export const typedOn = ({peer: {program}}: LabMachine, ...words: readonly string[]): string => `cd / && '${program}' ${words.join(' ')}`
 
+/** The files with which this machine shows whether it shares its store with another one. */
+export const marksIn = ({data}: LabMachine): readonly string[] =>
+    fs.readdirSync(path.join(data, 'store')).filter(name => name.startsWith('.asking-'))
+
 export const damagedListOf = (machine: LabMachine): string => path.join(machine.data, 'damaged-audio')

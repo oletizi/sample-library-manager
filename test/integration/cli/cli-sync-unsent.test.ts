@@ -121,7 +121,7 @@ describe('no other machine is connected', () => {
         }
         const [released, stillLeaving] = [{files: 0, bytes: 0}, {files: 0, bytes: 0}]
         const report = {
-            head: '', affected: 0, missing: [], missingOldVersions: [], kept: [], damagedList: null, unrecorded: NONE, released, stillLeaving, notConfirmed: [],
+            head: '', affected: 0, missing: [], missingOldVersions: [], kept: [], damagedList: null, unrecorded: NONE, released, stillLeaving, notConfirmed: [], notRemoved: [],
         }
         expect(syncLines({...report, machines: [stranger]}).join('\n')).toMatch(/^Nothing was sent[^]*attic: not reached.*cannot be merged/)
         expect(syncLines({...report, machines: [stranger, {...stranger, address: 'studio'}]}).join('\n')).not.toContain('Nothing was sent')

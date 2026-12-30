@@ -5,6 +5,7 @@ import {setTimeout as sleep} from "node:timers/promises"
 import {inboxRef} from "@/manager/journal/passing-refs"
 import {withLock} from "@/manager/lock"
 import {ManagerError} from "@/manager/errors"
+import {markFor} from "@/manager/sync/store-mark"
 import {createPeerLink, PeerLink} from "@/manager/sync/peer-link"
 import {Content} from "@/manager/types"
 import {carryOut, refusal, runner} from "../manager/library-lab"
@@ -241,7 +242,7 @@ describe('asking another machine', () => {
         for (const [ask, time] of [
             [() => hanging.hello(), '1 s'], [() => hanging.lacking([contentOf('kick')]), '1.5 s'],
             [() => hanging.accept(inboxRef(laptop.id, new Date())), '2 s'], [() => hanging.adopt([contentOf('kick')]), '2.5 s'],
-            [() => hanging.confirm([contentOf('kick')]), '3 s'],
+            [() => hanging.confirm([contentOf('kick')], markFor(laptop.id)), '3 s'],
         ] as const) {
             const error = await refusal(ask())
             expect(error.code).toBe('UNREACHABLE')
@@ -266,7 +267,7 @@ describe('asking another machine', () => {
         // A short question is gone before that shows, but the answer tells how much of it arrived.
         const noInput = createPeerLink(studio.peer, laptop.id, {runner, ssh: [...lab.ssh, '-o', 'StdinNull=yes']})
         expectNamed(await refusal(noInput.lacking([contentOf('kick')])), 'studio', 'did not take the whole question')
-        expectNamed(await refusal(noInput.confirm([contentOf('kick')])), 'studio', 'did not take the whole question')
+        expectNamed(await refusal(noInput.confirm([contentOf('kick')], markFor(laptop.id))), 'studio', 'did not take the whole question')
     })
 
     it('where ssh says nothing, the message names the command that makes it speak', async () => {

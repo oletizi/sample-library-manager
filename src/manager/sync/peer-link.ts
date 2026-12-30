@@ -27,8 +27,11 @@ export interface PeerLink {
     accept(ref: string): Promise<void>
     /** Has it check and take in the audio that was sent, and tell which of these contents its store now holds. */
     adopt(expected: readonly Content[]): Promise<Adoption>
-    /** Has it read these contents now, and tell which are sound, and who it is. All of them are one batch: see `toBatches`. */
-    confirm(contents: readonly Content[]): Promise<ConfirmAnswer>
+    /**
+     * Has it read these contents now, and tell which are sound, and who it is. All of them are one batch: see `toBatches`. `mark` is the
+     * name of a file in our store, for which it looks in its own: see `withMark`.
+     */
+    confirm(contents: readonly Content[], mark: string): Promise<ConfirmAnswer>
     /** The machine that is asked, and the ID of the one that asks. */
     readonly peer: PeerAddress
     readonly asker: string
@@ -130,8 +133,8 @@ export function createPeerLink(peer: PeerAddress, asker: string,
             }
             return {held: value.held, refused: value.refused}
         },
-        async confirm(contents) {
-            const value = await ask('confirm', {input: listOf(contents), maxAnswer: ANSWER_LIMIT + CONTENT_LIMIT * contents.length})
+        async confirm(contents, mark) {
+            const value = await ask('confirm', {words: [mark], input: listOf(contents), maxAnswer: ANSWER_LIMIT + CONTENT_LIMIT * contents.length})
             const hashes = new Set(contents.map(({hash}) => hash))
             if (isConfirmAnswer(value) && value.asked !== contents.length) {
                 throw questionCutOff(peer)

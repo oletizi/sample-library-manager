@@ -2,6 +2,7 @@
 import {execFileSync, spawnSync} from "node:child_process"
 import {randomUUID} from "node:crypto"
 import {runPeer} from "@/cli/peer-command"
+import {markFor} from "@/manager/sync/store-mark"
 import {serverArguments} from "@/manager/sync/rsync"
 import {MOST_CONTENTS, readContents} from "@/manager/sync/wire"
 import {createLibraryLab, LibraryLab} from "../manager/library-lab"
@@ -44,7 +45,7 @@ const failed = (code: string, message = '') =>
 
 test('words that are too few, too many or unknown are refused', async () => {
     for (const words of [[], ['hello'], ['hello', asker, 'x'], ['lacking', asker, 'x'], ['accept', asker], ['nope', asker], ['adopt', asker, 'x'],
-        ['confirm'], ['confirm', asker, 'x'], ['toString', asker], ['--help']]) {
+        ['confirm'], ['confirm', asker], ['confirm', asker, markFor(asker), 'x'], ['toString', asker], ['--help']]) {
         expect(await peer(words)).toEqual({...failed('BAD_USAGE'), code: 2})
     }
 })
@@ -52,7 +53,7 @@ test('words that are too few, too many or unknown are refused', async () => {
 test('an ID that is not one is refused by every verb, and nothing is changed', async () => {
     const before = refs()
     for (const id of ['', '../../heads/main', '-x', 'A'.repeat(36), `${asker}\n`, 'x y']) {
-        for (const words of [['hello', id], ['lacking', id], ['accept', id, `refs/inbox/${id}/1-${randomUUID()}`], ['adopt', id], ['confirm', id]]) {
+        for (const words of [['hello', id], ['lacking', id], ['accept', id, `refs/inbox/${id}/1-${randomUUID()}`], ['adopt', id], ['confirm', id, markFor(asker)]]) {
             expect(await peer(words)).toEqual(failed('PEER_FAILED', 'Not the ID of a machine'))
         }
     }
@@ -61,7 +62,7 @@ test('an ID that is not one is refused by every verb, and nothing is changed', a
 
 test('its own ID is refused', async () => {
     const own = machineOf(lab)
-    for (const words of [['hello', own], ['accept', own, `refs/inbox/${own}/1-${randomUUID()}`], ['adopt', own], ['confirm', own]]) {
+    for (const words of [['hello', own], ['accept', own, `refs/inbox/${own}/1-${randomUUID()}`], ['adopt', own], ['confirm', own, markFor(own)]]) {
         expect(await peer(words)).toEqual(failed('PEER_FAILED', 'copy'))
     }
 })
@@ -82,8 +83,8 @@ test('the list of contents is read whatever its pieces are, and anything odd in 
     expect(await peer(['lacking', asker])).toEqual({code: 0, answer: {asked: 0, lacking: []}})
     for (const bad of [`${kick} 4`, `${kick}\n`, `${kick} 04\n`, `${kick} -1\n`, `${kick} 99999999999999999999\n`, '\n',
         `${kick.toUpperCase()} 4\n`, `../../${kick.slice(6)} 4\n`, 'x'.repeat(500)]) {
-        for (const verb of ['lacking', 'confirm']) {
-            expect(await peer([verb, asker], bad)).toEqual(failed('PEER_FAILED', 'list'))
+        for (const words of [['lacking', asker], ['confirm', asker, markFor(asker)]]) {
+            expect(await peer(words, bad)).toEqual(failed('PEER_FAILED', 'list'))
         }
     }
 })
@@ -103,11 +104,11 @@ test('adopt takes in what the asker has delivered, and holds of what is expected
 test('confirm tells what it has read, each once, and who it is; another size is not confirmed', async () => {
     const machine = {id: machineOf(lab), name: 'studio', archive: false}
     const [kick, other] = [hashOf('kick'), hashOf('other')]
-    expect(await peer(['confirm', asker], `${kick} 4\n${other} 5\n${kick} 4\n`))
-        .toEqual({code: 0, answer: {asked: 3, machine, sound: [kick]}})
-    expect(await peer(['confirm', asker], `${kick} 5\n`)).toEqual({code: 0, answer: {asked: 1, machine, sound: []}})
-    expect(await peer(['confirm', asker], `${kick} 4\n${kick} 5\n`)).toEqual({code: 0, answer: {asked: 2, machine, sound: []}})
-    expect(await peer(['confirm', asker])).toEqual({code: 0, answer: {asked: 0, machine, sound: []}})
+    expect(await peer(['confirm', asker, markFor(asker)], `${kick} 4\n${other} 5\n${kick} 4\n`))
+        .toEqual({code: 0, answer: {asked: 3, machine, sharesStore: false, sound: [kick]}})
+    expect(await peer(['confirm', asker, markFor(asker)], `${kick} 5\n`)).toEqual({code: 0, answer: {asked: 1, machine, sharesStore: false, sound: []}})
+    expect(await peer(['confirm', asker, markFor(asker)], `${kick} 4\n${kick} 5\n`)).toEqual({code: 0, answer: {asked: 2, machine, sharesStore: false, sound: []}})
+    expect(await peer(['confirm', asker, markFor(asker)])).toEqual({code: 0, answer: {asked: 0, machine, sharesStore: false, sound: []}})
 })
 
 /** What each rsync gives to the other side for our commands. */

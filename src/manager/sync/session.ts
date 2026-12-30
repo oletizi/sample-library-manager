@@ -10,6 +10,7 @@ import {storedOf} from "@/manager/sync/contents"
 import {archiveLost, replacedNote, requireSameLibrary} from "@/manager/sync/known-machines"
 import {placingThere} from "@/manager/sync/placing"
 import type {PeerLink} from "@/manager/sync/peer-link"
+import {StoreMark, withMark} from "@/manager/sync/store-mark"
 import {historyFailure, isToldBy} from "@/manager/sync/ssh"
 import {Hello, MachineOutcome, Peer} from "@/manager/sync/types"
 import {ConfirmAnswer} from "@/manager/sync/wire"
@@ -52,7 +53,8 @@ export interface Session {
     send(contents: readonly Content[]): Promise<void>
     /**
      * Has it read these contents now, and gives those that it found sound. Only this shows that we can let go of our own copy. Empty
-     * if it is no archive, at the end of the reading too, or is not open. If it fails on the way, what it had answered before counts.
+     * if it is no archive, at the end of the reading too, or is not open, or if both machines have one store folder. If it fails on the way, what it had answered before counts. Rejects also if this
+     * machine cannot find out about its own store: then nothing is confirmed.
      */
     confirm(contents: readonly Content[]): Promise<ReadonlySet<ContentHash>>
     /** Has it take in our history up to this change. */
@@ -236,9 +238,9 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     }
 
     /** The answer of the machine that this session is with, or what to tell if it is not that one which is asked now. */
-    async function confirmBatch(batch: readonly Content[]): Promise<ConfirmAnswer | string> {
+    async function confirmBatch(batch: readonly Content[], mark: string): Promise<ConfirmAnswer | string> {
         try {
-            const answer = await link.confirm(batch)
+            const answer = await link.confirm(batch, mark)
             return answer.machine.id === peer.machine.id ? answer : anotherAnswers()
         } catch (e) {
             // This machine itself, or a copy of it: it refuses to answer.
@@ -250,9 +252,16 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     }
 
     /** Adds to `confirmed` after each batch, so that a connection that breaks costs only one. */
-    async function askToConfirm(contents: readonly Content[], confirmed: Set<ContentHash>): Promise<void> {
+    async function askToConfirm(contents: readonly Content[], confirmed: Set<ContentHash>, mark: StoreMark): Promise<void> {
         for (const batch of toBatches(unique(contents), transfer.limits ?? DEFAULT_LIMITS)) {
-            const answer = await confirmBatch(batch)
+            const answer = await confirmBatch(batch, mark.name)
+            await mark.requireThere()
+            if (typeof answer !== 'string' && answer.sharesStore) {
+                confirmed.clear()
+                tell(`This library and that of ${peer.address} use one store folder, on this machine ${layout.store}, so there is only one copy `
+                    + 'of the audio, and it does not count as an archive. Nothing was removed on its word. Give each library a store folder of its own')
+                return
+            }
             if (typeof answer === 'string' || !answer.machine.archive) {
                 // Then what was said before is not worth anything either.
                 confirmed.clear()
@@ -361,7 +370,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         async confirm(contents) {
             const confirmed = new Set<ContentHash>()
             if (isOpen() && peer.machine.archive) {
-                await trying(() => askToConfirm(contents, confirmed), isAboutAudio)
+                await trying(() => withMark(layout.store, link.asker, mark => askToConfirm(contents, confirmed, mark)), isAboutAudio)
             }
             return confirmed
         },

@@ -1,11 +1,12 @@
 /** What keeps stored audio from going, whatever happens to the archive, the store or the library meanwhile. */
 import fs from "node:fs"
 import path from "node:path"
+import {release} from "../manager/holding-lab"
 import {hashOf} from "../manager/sample-folder"
 import {edit} from "../manager/twin-lab"
 import {overwrite, put, storedAt, withProgram} from "./audio-lab"
 import {
-    amountOf, damagedListOf, NONE, setArchive, storedOf, syncAgreed, typedOn, whileReading, withoutDrums,
+    amountOf, damagedListOf, NONE, setArchive, storedOf, syncAgreed, typedOn, whileReading, withArchive, withoutDrums,
 } from "./leaving-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {createSyncLab, doOn, FILES, KICK, outcomeOf, peersOf, SyncLab} from "./sync-lab"
@@ -94,6 +95,45 @@ describe('what is done here while the archive reads', () => {
         await whileReading(machines, lab, laptop, studio, typedOn(laptop, 'release', 'Bass'))
         expect(await syncAgreed(lab, laptop)).toMatchObject({released: BOTH, stillLeaving: amountOf('sub'), notConfirmed: []})
         expect(storedOf(laptop, ...ALL)).toEqual(['sub'])
+    })
+})
+
+describe('trouble with a file on this machine', () => {
+    it('a stored file that cannot be removed stays and is named with the reason, the rest goes, and the sync tells all else', async () => {
+        const {studio, laptop} = await withoutDrums(lab)
+        const folder = path.dirname(storedAt(laptop, 'kick'))
+        fs.chmodSync(folder, 0o555)
+        try {
+            const {code, out} = await lab.cli(laptop, 'sync', '--json')
+            expect([code, JSON.parse(out)]).toEqual([4, expect.objectContaining({
+                released: amountOf('snare'), stillLeaving: amountOf('kick'), notConfirmed: [],
+                notRemoved: [{path: KICK, reason: expect.stringContaining('EACCES')}],
+                machines: [expect.objectContaining({address: studio.name, delivered: true, problem: null})],
+            })])
+            const again = await lab.cli(laptop, 'sync')
+            expect([again.code, again.out]).toEqual([4, expect.stringMatching(/could not be removed .*\(1\):\n {2}Drums\/kick\.wav: .*EACCES/)])
+            expect(storedOf(laptop, ...ALL)).toEqual(['kick', 'sub'])
+        } finally {
+            fs.chmodSync(folder, 0o755)
+        }
+        expect(await syncAgreed(lab, laptop)).toMatchObject({released: amountOf('kick'), notRemoved: []})
+    })
+
+    it('a file that could not leave the folder at first, and has left it by the end, is not told as kept', async () => {
+        const {studio, laptop} = await withArchive(lab, {...FILES, 'Drums/Locked/ride.wav': 'ride', 'Drums/Shut/hat.wav': 'hat'})
+        const [locked, shut] = ['Locked', 'Shut'].map(name => path.join(laptop.folder, 'Drums', name))
+        const quoted = `'${locked.replaceAll("'", "'\\''")}'`
+        await whileReading(machines, lab, laptop, studio, `chmod 755 ${quoted}`)
+        fs.chmodSync(locked, 0o555)
+        fs.chmodSync(shut, 0o555)
+        try {
+            await doOn(laptop, release('Drums'))
+            const report = await syncAgreed(lab, laptop)
+            expect(report).toMatchObject({released: BOTH, kept: ['Drums/Shut/hat.wav']})
+            expect([laptop.has('Drums/Locked/ride.wav'), laptop.has('Drums/Shut/hat.wav')]).toEqual([false, true])
+        } finally {
+            fs.chmodSync(shut, 0o755)
+        }
     })
 })
 

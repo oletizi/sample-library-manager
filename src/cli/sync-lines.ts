@@ -1,6 +1,6 @@
 /** What is said about other machines. */
 import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
-import {leavingLines, NOT_CONFIRMED, notHeldLines, releasedLines} from "@/cli/holding-lines"
+import {leavingLines, NOT_CONFIRMED, NOT_REMOVED, notHeldLines, releasedLines} from "@/cli/holding-lines"
 import {sizeText} from "@/manager/sizes"
 import {Joined, Reading, TakenAudio} from "@/manager/join"
 import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport, Unrecorded} from "@/manager/sync/types"
@@ -66,9 +66,10 @@ const KEPT = 'Left as they were in the folder: another file or an edit is there,
 const UNREAD = 'Cannot be read in the older copy, so nobody can tell what they hold; what the library needs was fetched if it could be'
 
 /** `isWhole` says whether everything was done, which the exit code tells too. */
-export function joinedLines({folder, samples, notHeld, report: {machines, missing, kept, damagedList, unrecorded}, taken}: {
+export function joinedLines({folder, samples, notHeld, report, taken}: {
     readonly folder: string; readonly samples: number; readonly notHeld: Joined['notHeld']; readonly report: SyncReport; readonly taken: TakenAudio | null
 }, isWhole: boolean): string[] {
+    const {machines, missing, kept, damagedList, unrecorded} = report
     return [
         `This machine is a member of the library now: ${folder}`,
         `Samples: ${samples}`,
@@ -79,6 +80,7 @@ export function joinedLines({folder, samples, notHeld, report: {machines, missin
         ...group(NOWHERE, missing),
         ...skippedByImport(missing),
         ...group(KEPT, kept),
+        ...lettingGoLines(report),
         ...unrecordedLines(unrecorded),
         ...noteLines(damagedList),
         isWhole ? 'From now on, this exchanges changes with the other machine: sample-library sync'
@@ -104,8 +106,10 @@ function unrecordedLines({files, unreadable, unsupported, problem}: Unrecorded):
     ]
 }
 
+/** What came of the audio that this machine does not hold. */
 const lettingGoLines = (report: SyncReport): string[] =>
-    [...releasedLines(report), ...leavingLines(report), ...group(NOT_CONFIRMED, report.notConfirmed, true)]
+    [...releasedLines(report), ...leavingLines(report), ...group(NOT_CONFIRMED, report.notConfirmed, true),
+        ...group(NOT_REMOVED, report.notRemoved.map(({path, reason}) => `${path}: ${reason}`), true)]
 
 export function syncLines(report: SyncReport): string[] {
     const {affected, machines, missing, missingOldVersions, kept, damagedList, unrecorded} = report

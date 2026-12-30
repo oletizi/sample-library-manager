@@ -6,12 +6,14 @@ import {damagedOf, listDamaged} from "@/manager/damaged-audio"
 import {errorCode, identity, mapLimited} from "@/manager/files"
 import {Layout} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
+import {hasMark} from "@/manager/sync/store-mark"
 import {MachineIdentity} from "@/manager/sync/types"
 import {Content, ContentHash} from "@/manager/types"
 
 export interface Confirmation {
     /** As it is once everything was read. */
     readonly machine: MachineIdentity
+    readonly sharesStore: boolean
     /** Each once. */
     readonly sound: readonly ContentHash[]
 }
@@ -54,13 +56,30 @@ async function lookAt(store: BlobStore, root: string, hash: ContentHash): Promis
     }
 }
 
+async function whoAnswers(layout: Pick<Layout, 'machine'>): Promise<MachineIdentity> {
+    const {id, name, archive} = await loadMachine(layout.machine)
+    return {id, name, archive}
+}
+
 /**
  * Reads each of the contents from the store now, whatever is known of it, and tells which are there with the right hash and size, as
  * files of the store itself, and durable. Lists those that are damaged, for the next sync of this machine. If that list cannot be used,
  * whatever its owner runs here tells so: the answer has no place for it.
+ *
+ * `mark` is the name of a file that the asker has in its store now, which `requireMark` has let pass. If that is in our store too, both
+ * are one, and what is read here is what the asker is about to remove: then nothing is sound.
  */
 export async function readToConfirm(layout: Pick<Layout, 'machine' | 'damaged' | 'store'>, store: BlobStore,
-                                    contents: readonly Content[]): Promise<Confirmation> {
+                                    contents: readonly Content[], mark: string): Promise<Confirmation> {
+    const sharedWith = async (): Promise<Confirmation | null> => {
+        const sharesStore = await hasMark(layout.store, mark)
+        return sharesStore ? {machine: await whoAnswers(layout), sharesStore, sound: []} : null
+    }
+    // First, as reading takes long.
+    const known = await sharedWith()
+    if (known) {
+        return known
+    }
     const hashes = [...new Set(contents.map(({hash}) => hash))]
     const look = async () => {
         const found = await mapLimited(hashes, FILES_AT_ONCE, hash => lookAt(store, layout.store, hash))
@@ -84,7 +103,7 @@ export async function readToConfirm(layout: Pick<Layout, 'machine' | 'damaged' |
         return !!was && !!is && was !== 'linked' && is !== 'linked' && was.mark === is.mark && is.size === size
     }
     const wrong = new Set(contents.filter(content => !isOwn(content)).map(({hash}) => hash))
-    // Last of all, as the role can have been taken away during the reading.
-    const {id, name, archive} = await loadMachine(layout.machine)
-    return {machine: {id, name, archive}, sound: hashes.filter(hash => read.has(hash) && !wrong.has(hash))}
+    // Last of all, as the role can have been taken away during the reading, or another folder put in the place of the store.
+    return await sharedWith()
+        ?? {machine: await whoAnswers(layout), sharesStore: false, sound: hashes.filter(hash => read.has(hash) && !wrong.has(hash))}
 }

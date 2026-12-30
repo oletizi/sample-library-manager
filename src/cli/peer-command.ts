@@ -107,10 +107,10 @@ const VERBS: ReadonlyMap<string, Verb> = new Map([
         const expected = await readContents(call.io.input)
         return {asked: expected.length, ...await service.adopt(asker, expected)}
     })],
-    ['confirm', answering([], async (call, asker): Promise<ConfirmAnswer> => {
+    ['confirm', answering(['<mark>'], async (call, asker, [mark]): Promise<ConfirmAnswer> => {
         const service = await openService(call)
         const contents = await readContents(call.io.input)
-        return {asked: contents.length, ...await service.confirm(asker, contents)}
+        return {asked: contents.length, ...await service.confirm(asker, mark, contents)}
     })],
     ['rsync-out', moving('rsync-out')],
     ['rsync-in', moving('rsync-in')],

@@ -96,6 +96,8 @@ export async function hashFile(file: string): Promise<Content> {
 export function createBlobStore(deps: {dir: string; staging: string; cloner: FileCloner}): BlobStore {
     const {staging, cloner} = deps
     const dir = path.resolve(deps.dir)
+    /** By folder. A flush takes far longer than what is flushed. */
+    const [nextFlush, runningFlush] = [new Map<string, Promise<void>>(), new Map<string, Promise<void>>()]
 
     function pathOf(hash: ContentHash): string {
         if (!CONTENT_HASH.test(hash)) {
@@ -370,7 +372,24 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
             await unlink(file)
         }
         // Also if it was gone: whoever removed it may not have come to this.
-        await flushPath(folder)
+        await flushSoon(folder)
+    }
+
+    /** Flushes a folder from now on: with the next flush that begins, which others that alter it at the same time wait for too. */
+    function flushSoon(folder: string): Promise<void> {
+        const waiting = nextFlush.get(folder)
+        if (waiting) {
+            return waiting
+        }
+        const flush = (runningFlush.get(folder) ?? Promise.resolve()).catch(() => undefined).then(() => {
+            // Who comes from here on may be too late for this one.
+            nextFlush.delete(folder)
+            const running = flushPath(folder).finally(() => runningFlush.get(folder) === running && runningFlush.delete(folder))
+            runningFlush.set(folder, running)
+            return running
+        })
+        nextFlush.set(folder, flush)
+        return flush
     }
 
     return {has, holds, list, pathOf, ingest, ingestIfRight, adopt, confirm, verify, condition, drop}

@@ -2,12 +2,15 @@
 import {createHash, randomUUID} from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import {BlobStore} from "@/manager/blob-store"
+import {Layout} from "@/manager/layout"
 import {openParts} from "@/manager/library-parts"
 import {saveMachine} from "@/manager/machine-file"
 import {readToConfirm} from "@/manager/sync/confirming"
 import {TransferLimits} from "@/manager/sync/audio-transfer"
 import {createPeerLink, PeerLink} from "@/manager/sync/peer-link"
 import {createSession, Session} from "@/manager/sync/session"
+import {markFor} from "@/manager/sync/store-mark"
 import {Content} from "@/manager/types"
 import {refusal, runner} from "../manager/library-lab"
 import {hashOf} from "../manager/sample-folder"
@@ -30,6 +33,10 @@ afterAll(async () => {
     await machines?.cleanUp()
 })
 
+/** Asks as a session does. */
+const ask = (link: PeerLink, contents: readonly Content[]) => link.confirm(contents, markFor(link.asker))
+const reading = (layout: Layout, store: BlobStore, contents: readonly Content[]) =>
+    readToConfirm(layout, store, contents, markFor(randomUUID()))
 const partsOf = (machine: LabMachine) => openParts(machine.folder, runner, () => new Date())
 const damagedList = (machine: LabMachine): string => path.join(machine.data, 'damaged-audio')
 const hashesOf = (...texts: readonly string[]): ReadonlySet<string> => new Set(texts.map(hashOf))
@@ -87,9 +94,10 @@ describe('what an archive confirms', () => {
         const asked: readonly Content[] = [
             ...['kick', 'sound', 'spoiled', 'short', 'closed', 'gone'].map(contentOf), {hash: hashOf('other size'), size: 9},
         ]
-        const answer = await machines.link(laptop, studio).confirm(asked)
+        const answer = await ask(machines.link(laptop, studio), asked)
         expect(answer).toEqual({
-            asked: asked.length, machine: {id: studio.id, name: 'studio', archive: true}, sound: [hashOf('kick'), hashOf('sound')],
+            asked: asked.length, machine: {id: studio.id, name: 'studio', archive: true}, sharesStore: false,
+            sound: [hashOf('kick'), hashOf('sound')],
         })
         expect(await (await sessionOf(laptop)).confirm(asked)).toEqual(hashesOf('kick', 'sound'))
     })
@@ -109,14 +117,14 @@ describe('what an archive confirms', () => {
     it('changes nothing there if nothing is damaged', async () => {
         const {studio, laptop} = await archiveAnd()
         const before = traceOf(studio)
-        expect(await machines.link(laptop, studio).confirm([contentOf('kick'), contentOf('gone')])).toMatchObject({sound: [hashOf('kick')]})
+        expect(await ask(machines.link(laptop, studio), [contentOf('kick'), contentOf('gone')])).toMatchObject({sound: [hashOf('kick')]})
         expect(traceOf(studio)).toEqual(before)
     })
 
     it('notes the damage there, so that its next sync fetches that anew', async () => {
         const {studio, laptop} = await archiveAnd()
         overwrite(storedAt(studio, 'kick'), '#ick')
-        await machines.link(laptop, studio).confirm(['kick', 'snare', 'gone'].map(contentOf))
+        await ask(machines.link(laptop, studio), ['kick', 'snare', 'gone'].map(contentOf))
         expect(fs.readFileSync(damagedList(studio), 'utf8')).toBe(`${hashOf('kick')}\n`)
         expectDone(await lab.sync(studio))
         expect(fs.readFileSync(storedAt(studio, 'kick'), 'utf8')).toBe('kick')
@@ -126,7 +134,7 @@ describe('what an archive confirms', () => {
         const {studio, laptop} = await archiveAnd()
         overwrite(storedAt(studio, 'kick'), '#ick')
         fs.mkdirSync(damagedList(studio))
-        expect(await machines.link(laptop, studio).confirm([contentOf('kick'), contentOf('snare')])).toMatchObject({sound: [hashOf('snare')]})
+        expect(await ask(machines.link(laptop, studio), [contentOf('kick'), contentOf('snare')])).toMatchObject({sound: [hashOf('snare')]})
     })
 })
 
@@ -140,7 +148,7 @@ describe('a link is no proof that the archive has the audio itself', () => {
     }
 
     const soundOf = async (from: LabMachine, to: LabMachine, ...asked: readonly string[]): Promise<ReadonlySet<string>> =>
-        new Set((await machines.link(from, to).confirm(asked.map(contentOf))).sound)
+        new Set((await ask(machines.link(from, to), asked.map(contentOf))).sound)
 
     it('a link to the same audio elsewhere is not confirmed, also if that is in the store of the machine that asks', async () => {
         const {studio, laptop} = await archiveAnd()
@@ -179,7 +187,7 @@ describe('a link is no proof that the archive has the audio itself', () => {
     it('a file that a link or another file takes the place of while it is read is not confirmed', async () => {
         const {studio} = await archiveAnd()
         const {layout, store} = await partsOf(studio)
-        const {sound} = await readToConfirm(layout, {
+        const {sound} = await reading(layout, {
             ...store,
             async confirm(hashes) {
                 const read = await store.confirm(hashes)
@@ -198,7 +206,7 @@ describe('a link is no proof that the archive has the audio itself', () => {
         const file = storedAt(studio, 'sub')
         // Whole milliseconds, so that the time can be put back exactly.
         fs.utimesSync(file, WRITTEN, WRITTEN)
-        const {sound} = await readToConfirm(layout, {
+        const {sound} = await reading(layout, {
             ...store,
             async confirm(hashes) {
                 const read = await store.confirm(hashes)
@@ -228,12 +236,12 @@ it('reads only what it is asked for, however long the list of damaged audio is',
             return store.condition(hash)
         },
     }
-    await readToConfirm(layout, counting, ['snare', 'gone'].map(contentOf))
+    await reading(layout, counting, ['snare', 'gone'].map(contentOf))
     expect(read.filter(hash => hash !== hashOf('gone'))).toEqual([])
     expect(fs.readFileSync(damagedList(studio), 'utf8')).toBe(listed(known))
 
     overwrite(storedAt(studio, 'kick'), '#ick')
-    await readToConfirm(layout, counting, ['kick', 'gone'].map(contentOf))
+    await reading(layout, counting, ['kick', 'gone'].map(contentOf))
     expect(new Set(read)).toEqual(hashesOf('gone', 'kick'))
     expect(fs.readFileSync(damagedList(studio), 'utf8')).toBe(listed([...known, 'kick']))
 })
@@ -243,7 +251,7 @@ describe('who confirms', () => {
         const {studio, laptop} = await archiveAnd()
         const session = await sessionOf(laptop)
         await setArchive(studio, false)
-        expect(await machines.link(laptop, studio).confirm([contentOf('kick')])).toMatchObject({machine: {id: studio.id, archive: false}})
+        expect(await ask(machines.link(laptop, studio), [contentOf('kick')])).toMatchObject({machine: {id: studio.id, archive: false}})
         expect(session.isArchive()).toBe(true)
         expect(await session.confirm([contentOf('kick')])).toEqual(new Set())
     })
@@ -251,7 +259,7 @@ describe('who confirms', () => {
     it('tells its role as it is after it has read, not before', async () => {
         const {studio} = await archiveAnd()
         const {layout, store, machine} = await partsOf(studio)
-        const {machine: told, sound} = await readToConfirm(layout, {
+        const {machine: told, sound} = await reading(layout, {
             ...store,
             async confirm(hashes) {
                 const read = await store.confirm(hashes)
@@ -331,10 +339,10 @@ describe('answers that are not whole', () => {
         const [known] = await peersOf(laptop)
         const link = createPeerLink(known, laptop.id, {runner, ssh: machines.ssh})
         const [kick, snare] = [contentOf('kick'), contentOf('snare')]
-        const right = {asked: 2, machine: {id: studio.id, name: 'studio', archive: true}, sound: [kick.hash]}
+        const right = {asked: 2, machine: {id: studio.id, name: 'studio', archive: true}, sharesStore: false, sound: [kick.hash]}
         const answerWith = (value: unknown): void => fs.writeFileSync(answer, JSON.stringify(value))
         answerWith(right)
-        expect(await link.confirm([kick, snare])).toEqual(right)
+        expect(await ask(link, [kick, snare])).toEqual(right)
         const session = await sessionOf(laptop)
         expect(await session.confirm([kick, snare])).toEqual(new Set([kick.hash]))
         for (const wrong of [
@@ -342,10 +350,12 @@ describe('answers that are not whole', () => {
             {...right, asked: 1}, {...right, asked: 3}, {...right, asked: '2'},
             {...right, sound: kick.hash}, {...right, sound: [`${kick.hash} 4`]}, {...right, sound: [1]}, {...right, more: 1},
             {...right, machine: null}, {...right, machine: {...right.machine, archive: 1}}, {...right, machine: {...right.machine, id: 'x'}},
+            // It has to say that it has looked whether both use one store, and then has nothing to confirm if they do.
+            {asked: 2, machine: right.machine, sound: [kick.hash]}, {...right, sharesStore: null}, {...right, sharesStore: true},
             {asked: 2, sound: [kick.hash]}, {asked: 2, held: [kick.hash], refused: []}, {}, null, [kick.hash],
         ]) {
             answerWith(wrong)
-            const {code} = await refusal(link.confirm([kick, snare]))
+            const {code} = await refusal(ask(link, [kick, snare]))
             expect([wrong, code]).toEqual([wrong, 'PEER_FAILED'])
         }
         expect(session.peer().problem).toBeNull()
@@ -382,7 +392,7 @@ it('asks for at most 1,000 files or 1 GiB at once, for a larger file alone, and 
             ...link,
             async confirm(contents) {
                 batches.push(contents)
-                return {asked: contents.length, machine: {id: studio.id, name: 'studio', archive: true}, sound: contents.map(({hash}) => hash)}
+                return {asked: contents.length, machine: {id: studio.id, name: 'studio', archive: true}, sharesStore: false, sound: contents.map(({hash}) => hash)}
             },
         }),
     })

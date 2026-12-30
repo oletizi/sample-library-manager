@@ -50,6 +50,8 @@ export interface ConfirmAnswer {
     readonly asked: number
     /** As it is now, so that a role that was taken away meanwhile counts. */
     readonly machine: MachineIdentity
+    /** Whether the file that shows it is in the store there too, so that both machines have only one store. Then nothing is sound. */
+    readonly sharesStore: boolean
     /** Read just now, with the right hash and size. */
     readonly sound: readonly ContentHash[]
 }
@@ -132,10 +134,11 @@ export function isAdoptAnswer(value: unknown): value is AdoptAnswer {
 
 export function isConfirmAnswer(value: unknown): value is ConfirmAnswer {
     return typeof value === 'object' && value !== null
-        && Object.keys(value).length === 3
+        && Object.keys(value).length === 4
         && 'asked' in value && typeof value.asked === 'number'
         && 'machine' in value && isIdentity(value.machine)
-        && 'sound' in value && areHashes(value.sound)
+        && 'sharesStore' in value && typeof value.sharesStore === 'boolean'
+        && 'sound' in value && Array.isArray(value.sound) && areHashes(value.sound) && !(value.sharesStore && value.sound.length > 0)
 }
 
 export function isAcceptAnswer(value: unknown): value is AcceptAnswer {

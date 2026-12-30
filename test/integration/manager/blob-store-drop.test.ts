@@ -8,6 +8,8 @@ import {createCloner} from "@/manager/file-cloner"
 import {refusal, runner} from "./library-lab"
 
 const flushed: string[] = []
+/** What happened to files and folders, in order. */
+const events: string[] = []
 jest.mock('node:fs/promises', () => {
     const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
     return {
@@ -17,9 +19,15 @@ jest.mock('node:fs/promises', () => {
             const sync = handle.sync.bind(handle)
             handle.sync = async () => {
                 flushed.push(file)
+                events.push('flush begins')
                 await sync()
+                events.push('flush ends')
             }
             return handle
+        },
+        unlink: async (file: string) => {
+            await actual.unlink(file)
+            events.push(`gone ${file}`)
         },
     }
 })
@@ -66,6 +74,23 @@ it('removes the one file and nothing else, also what is kept beside it, and its 
     expect(flushed).toEqual([path.dirname(store.pathOf(hashOf('kick')))])
     expect(before.filter(line => !everything().includes(line))).toEqual([expect.stringMatching(new RegExp(`/${hashOf('kick')} kick$`))])
     expect([await store.has(hashOf('kick')), await store.verify(hashOf('snare'))]).toEqual([false, true])
+})
+
+it('of many at once in one folder each waits for a flush that began once it was gone, and they share those', async () => {
+    const names = Array.from({length: 40}, (_, index) => `ab${hashOf(`${index}`).slice(2)}`)
+    fs.mkdirSync(path.join(dir, 'ab'), {recursive: true})
+    names.forEach(name => fs.writeFileSync(store.pathOf(name), 'x'))
+    events.length = 0
+    await Promise.all(names.map(async name => {
+        await store.drop(name)
+        events.push(`done ${name}`)
+    }))
+    for (const name of names) {
+        const after = events.slice(events.indexOf(`gone ${store.pathOf(name)}`), events.indexOf(`done ${name}`))
+        expect(after.indexOf('flush ends', after.indexOf('flush begins'))).toBeGreaterThan(after.indexOf('flush begins'))
+        expect(after).toContain('flush begins')
+    }
+    expect(events.filter(event => event === 'flush begins').length).toBeLessThan(names.length / 2)
 })
 
 it('one that is gone already is no error, nor one whose folder never was, and a damaged one goes like any other', async () => {

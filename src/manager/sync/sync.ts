@@ -8,7 +8,7 @@ import {Layout} from "@/manager/layout"
 import {withLock, withLockInTime} from "@/manager/lock"
 import {loadMachine} from "@/manager/machine-file"
 import {Merging} from "@/manager/merging"
-import {alteredBetween, alteredHere, NOTHING_LEFT, PendingChanges, union} from "@/manager/pending-changes"
+import {alteredBetween, alteredHere, isTaken, NOTHING_LEFT, PendingChanges, union} from "@/manager/pending-changes"
 import {TransferDeps} from "@/manager/sync/audio-transfer"
 import {contentsOf, contentsOfSamples, storedOf} from "@/manager/sync/contents"
 import {chooseMachines, connectLocked, disconnectLocked, KnownMachinesDeps} from "@/manager/sync/known-machines"
@@ -16,6 +16,7 @@ import {allVersionsOf, neededBy, versionsBy} from "@/manager/sync/needed"
 import {foreseenHere, placingHere, StillToPlace} from "@/manager/sync/placing"
 import {loadPeers, savePeers} from "@/manager/sync/peers"
 import {createSession, Session} from "@/manager/sync/session"
+import {sweepMarks} from "@/manager/sync/store-mark"
 import {unrecordedFiles} from "@/manager/sync/unrecorded-files"
 import {Connected, MachineOutcome, Peer, PeerAddress, SyncOptions, SyncReport} from "@/manager/sync/types"
 import {ChangeId, Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -173,12 +174,24 @@ export function createSyncing(deps: SyncDeps): Syncing {
             }
         }
         try {
+            await sweepMarks(layout.store, machine)
             return await syncWith(sessionOf, peers, {isArchive, allVersions, sound, damage}, save)
         } catch (e) {
             // What was found wrong with other machines would be lost. If that fails too, the first error is the one to know.
             await save().catch(() => undefined)
             throw e
         }
+    }
+
+    /** Those of the paths that were kept which still are: a file that has left the folder since, and that is to be gone, is not. */
+    async function notLeft(kept: readonly LibraryPath[]): Promise<readonly LibraryPath[]> {
+        if (kept.length === 0) {
+            return kept
+        }
+        const head = await journal.head()
+        const wanted = new Set(Array.from((await pending.here(head, await journal.records(head))).values(), ({path: name}) => name))
+        const files = await Promise.all(kept.map(name => wanted.has(name) || isTaken(layout.folder, name)))
+        return kept.filter((_, index) => files[index])
     }
 
     /** `save` writes down what is known of the machines so far. */
@@ -260,7 +273,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
 
         // Last of all, once whatever another machine lacked was sent from here.
         const {finish, peekState} = pending
-        const {released, stillLeaving, notConfirmed, kept: keptAtLast} = await letGo({
+        const {released, stillLeaving, notConfirmed, notRemoved, kept: keptAtLast} = await letGo({
             layout, machine, journal, store, finish, peekState, withLibrary: work => withLibrary(work, 'letting go of audio that is not held here'),
         }, sessions)
         // What is gone is not damaged any more.
@@ -284,8 +297,8 @@ export function createSyncing(deps: SyncDeps): Syncing {
             ],
             missing: part.of(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
             missingOldVersions: [...lacking].filter(hash => isMissing(hash) && isMissed.has(hash) && !isShown.has(hash)).sort(),
-            kept: union(union(stillKept, placed?.kept ?? []), keptAtLast), damagedList: damage.trouble ?? noteTrouble ?? goneTrouble, unrecorded,
-            released, stillLeaving, notConfirmed,
+            kept: union(await notLeft(union(stillKept, placed?.kept ?? [])), keptAtLast), damagedList: damage.trouble ?? noteTrouble ?? goneTrouble, unrecorded,
+            released, stillLeaving, notConfirmed, notRemoved,
         }
     }
 

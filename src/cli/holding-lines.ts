@@ -45,5 +45,8 @@ export const leavingLines = ({stillLeaving}: Pick<Sharing, 'stillLeaving'>): str
 /** An archive says no more than that, so nothing is said of why. */
 export const NOT_CONFIRMED = 'No archive has confirmed that it has the audio of these, so it stays on this machine; the next sync asks again'
 
+/** Followed by the samples, each with the reason. */
+export const NOT_REMOVED = 'The audio of these, which this machine does not hold, could not be removed from it, for the reason that follows each'
+
 /** What follows the samples that a hold could not put into the folder. */
 export const FETCHED_BY_SYNC = 'A connected machine that has the audio sends it with: sample-library sync'

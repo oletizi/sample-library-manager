@@ -162,6 +162,19 @@ function shownAt({id, path}: SampleRecord, {entries}: FolderState): ContentHash 
     return entry?.id === id ? entry.hash : null
 }
 
+/** Whether a file of the owner is at a path of the sample folder, or something else that may be in the way there. */
+export async function isTaken(folder: string, name: LibraryPath): Promise<boolean> {
+    try {
+        return await statsIfAny(lstat, path.join(folder, name)) !== null
+    } catch (e) {
+        if (errorCode(e) === undefined) {
+            throw e
+        }
+        // It cannot be looked at, or its name is too long. Projecting judges that.
+        return true
+    }
+}
+
 /** Null if there is no usable state file, which `isDamaged` tells apart. */
 async function readState(file: string): Promise<{state: FolderState | null; isDamaged: boolean}> {
     try {
@@ -315,7 +328,7 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const behind = live.filter(record => shownAt(record, state) !== record.content.hash)
         return (await mapLimited(behind, FILES_AT_ONCE, async ({path: name, content}) => {
             const entry = state.entries.get(name)
-            if (entry === undefined ? await isTaken(name) : isEdited(entry)) {
+            if (entry === undefined ? await isTaken(folder, name) : isEdited(entry)) {
                 return true
             }
             // A damaged copy cannot be put in place, so there is nothing to look at the folder for.
@@ -346,19 +359,6 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const damaged = await damagedOf(store, [...suspects.values()].flatMap(hashes => [...hashes]))
         return new Map([...suspects].map(([name, hashes]): [LibraryPath, readonly ContentHash[]] =>
             [name, [...hashes].filter(hash => damaged.has(hash))]).filter(([, hashes]) => hashes.length > 0))
-    }
-
-    /** Whether a file of the owner is at a path, or something else that may be in the way there. */
-    async function isTaken(name: LibraryPath): Promise<boolean> {
-        try {
-            return await statsIfAny(lstat, path.join(folder, name)) !== null
-        } catch (e) {
-            if (errorCode(e) === undefined) {
-                throw e
-            }
-            // It cannot be looked at, or its name is too long. Projecting judges that.
-            return true
-        }
     }
 
     async function noteCurrent(state: FolderState, records: Records): Promise<FolderState> {

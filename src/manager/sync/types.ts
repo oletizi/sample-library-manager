@@ -47,6 +47,10 @@ export interface SyncOptions {
     /** Called after each batch of audio. */
     readonly onProgress?: (step: SyncProgress) => void
 }
+export interface NotRemoved {
+    readonly path: LibraryPath
+    readonly reason: string
+}
 /** Some stored audio: how many contents, and their size. */
 export interface AudioAmount {
     readonly files: number
@@ -80,6 +84,8 @@ export interface SyncReport {
      * it. Why is not known: an archive also gives no reason. Empty if no archive could be asked.
      */
     readonly notConfirmed: readonly LibraryPath[]
+    /** The samples whose audio stays because of trouble with the store of this machine, by the same paths, and what that is. */
+    readonly notRemoved: readonly NotRemoved[]
 }
 /** Files in the sample folder that are not recorded as they are. */
 export interface Unrecorded {
