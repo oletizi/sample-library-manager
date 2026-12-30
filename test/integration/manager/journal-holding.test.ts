@@ -87,6 +87,20 @@ it('writes, reads and removes the rules of a machine, and tells which change wro
     expect((await refusal(journal.writtenRules('My Mac'))).code).toBe('BAD_RECORD')
 })
 
+it('does not read the whole history as long as no machine has written rules', async () => {
+    const asked: string[] = []
+    const watched = await openJournal({run: (command, args, options) => {
+        asked.push(args.join(' '))
+        return runner.run(command, args, options)
+    }}, a.dir, a.machine, () => new Date())
+    await a.change(sample(U, 'u.wav'))
+    expect(await watched.writtenRules(a.machine.id)).toEqual({rules: [], writtenBy: null})
+    expect(asked.filter(line => line.includes('rev-list --parents'))).toEqual([])
+    const first = await a.hold(DRUMS)
+    expect(await watched.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: first})
+    expect(asked.filter(line => line.includes('rev-list --parents'))).toHaveLength(1)
+})
+
 it('goes by the history and not by the clocks to tell which change wrote the rules last', async () => {
     a.clock.now = new Date(2_000_000_000_000)
     await a.hold(DRUMS)

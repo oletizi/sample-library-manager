@@ -75,7 +75,9 @@ export async function lastWritesUpTo(git: Git, head: ChangeId, history: Parents)
 }
 
 async function lastWritesAt(git: Git, head: ChangeId): Promise<LastWrites> {
-    return (await lastWritesUpTo(git, head, await historyOf(git, head))).get(head) ?? NO_WRITES
+    const writers = await ruleWriters(git, head)
+    // The whole history is only read if there are any: most libraries have none, and every command asks.
+    return writers.size === 0 ? NO_WRITES : lastWritesIn(await historyOf(git, head), writers).get(head) ?? NO_WRITES
 }
 
 /** The rules of a machine that count in the history of a change, and the change that wrote them. */

@@ -49,6 +49,14 @@ it('takes rules that neither side shows, where one side replaced those that had 
     expect(merge(a, b).shown.holdings).toEqual(new Map([[ONE, DRUMS]]))
 })
 
+it('takes rules that both sides had before they parted, once each has replaced those that had hidden them on the other', () => {
+    const before = write(start, 'c', DRUMS)
+    const [one, other] = [write(start, 'd', BASS), write(start, 'e', null)]
+    const [a, b] = [merge(merge(before, one), write(other, '0', null)), merge(merge(before, other), write(one, '2', BASS))]
+    expect([a.shown.holdings, b.shown.holdings]).toEqual([new Map([[ONE, BASS]]), new Map()])
+    expect(merge(a, b).shown.holdings).toEqual(new Map([[ONE, DRUMS]]))
+})
+
 it('refuses sides that contradict what they are said to have written', () => {
     const [a, b] = [write(start, '9', BASS), hold(start, TWO, DRUMS)]
     const saying = (...writes: readonly (readonly [string, Rules | null])[]): Side =>
