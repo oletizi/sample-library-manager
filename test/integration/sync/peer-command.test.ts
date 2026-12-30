@@ -44,7 +44,7 @@ const failed = (code: string, message = '') =>
 
 test('words that are too few, too many or unknown are refused', async () => {
     for (const words of [[], ['hello'], ['hello', asker, 'x'], ['lacking', asker, 'x'], ['accept', asker], ['nope', asker], ['adopt', asker, 'x'],
-        ['confirm'], ['confirm', asker, 'x'],        ['toString', asker], ['--help']]) {
+        ['confirm'], ['confirm', asker, 'x'], ['toString', asker], ['--help']]) {
         expect(await peer(words)).toEqual({...failed('BAD_USAGE'), code: 2})
     }
 })

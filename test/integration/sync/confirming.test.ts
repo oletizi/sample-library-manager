@@ -129,6 +129,95 @@ describe('what an archive confirms', () => {
     })
 })
 
+describe('a link is no proof that the archive has the audio itself', () => {
+    /** Moves something out of the store, and leaves a link to it in its place. */
+    function moveOut(machine: LabMachine, file: string): void {
+        const away = path.join(machine.root, 'away', path.basename(file))
+        fs.mkdirSync(path.dirname(away), {recursive: true})
+        fs.renameSync(file, away)
+        fs.symlinkSync(away, file)
+    }
+
+    const soundOf = async (from: LabMachine, to: LabMachine, ...asked: readonly string[]): Promise<ReadonlySet<string>> =>
+        new Set((await machines.link(from, to).confirm(asked.map(contentOf))).sound)
+
+    it('a link to the same audio elsewhere is not confirmed, also if that is in the store of the machine that asks', async () => {
+        const {studio, laptop} = await archiveAnd()
+        moveOut(studio, storedAt(studio, 'kick'))
+        fs.rmSync(storedAt(studio, 'sub'))
+        fs.symlinkSync(storedAt(laptop, 'sub'), storedAt(studio, 'sub'))
+        expect(await soundOf(laptop, studio, 'kick', 'snare', 'sub')).toEqual(hashesOf('snare'))
+    })
+
+    it('a link to another file in the store, to nothing, or to itself is not confirmed, and what is beside it is', async () => {
+        const {studio, laptop} = await archiveAnd()
+        const second = path.join(studio.data, 'store', 'second')
+        fs.renameSync(storedAt(studio, 'kick'), second)
+        fs.symlinkSync(second, storedAt(studio, 'kick'))
+        put(studio, ['nothing', 'itself'])
+        for (const [text, to] of [['nothing', '/nowhere'], ['itself', storedAt(studio, 'itself')]]) {
+            fs.rmSync(storedAt(studio, text))
+            fs.symlinkSync(to, storedAt(studio, text))
+        }
+        expect(await soundOf(laptop, studio, 'kick', 'snare', 'nothing', 'itself')).toEqual(hashesOf('snare'))
+    })
+
+    it('a file below a folder of the store that is a link leading out of it is not confirmed', async () => {
+        const {studio, laptop} = await archiveAnd()
+        moveOut(studio, path.dirname(storedAt(studio, 'kick')))
+        expect(fs.lstatSync(storedAt(studio, 'kick')).isFile()).toBe(true)
+        expect(await soundOf(laptop, studio, 'kick', 'snare')).toEqual(hashesOf('snare'))
+    })
+
+    it('the store as a whole can be a link', async () => {
+        const {studio, laptop} = await archiveAnd()
+        moveOut(studio, path.join(studio.data, 'store'))
+        expect(await soundOf(laptop, studio, 'kick', 'snare', 'gone')).toEqual(hashesOf('kick', 'snare'))
+    })
+
+    it('a file that a link or another file takes the place of while it is read is not confirmed', async () => {
+        const {studio} = await archiveAnd()
+        const {layout, store} = await partsOf(studio)
+        const {sound} = await readToConfirm(layout, {
+            ...store,
+            async confirm(hashes) {
+                const read = await store.confirm(hashes)
+                moveOut(studio, storedAt(studio, 'kick'))
+                fs.renameSync(storedAt(studio, 'sub'), path.join(studio.root, 'sub'))
+                overwrite(storedAt(studio, 'sub'), 'sUb')
+                return read
+            },
+        }, ['kick', 'snare', 'sub'].map(contentOf))
+        expect(sound).toEqual([hashOf('snare')])
+    })
+})
+
+it('reads only what it is asked for, however long the list of damaged audio is', async () => {
+    const {studio} = await archiveAnd()
+    const {layout, store} = await partsOf(studio)
+    const known = Array.from({length: 50}, (_, index) => `known ${index}`)
+    put(studio, known)
+    known.forEach(text => overwrite(storedAt(studio, text), 'spoiled'))
+    const listed = (texts: readonly string[]): string => texts.map(hashOf).sort().map(hash => `${hash}\n`).join('')
+    fs.writeFileSync(damagedList(studio), listed(known))
+    const read: string[] = []
+    const counting = {
+        ...store,
+        async condition(hash: string) {
+            read.push(hash)
+            return store.condition(hash)
+        },
+    }
+    await readToConfirm(layout, counting, ['snare', 'gone'].map(contentOf))
+    expect(read.filter(hash => hash !== hashOf('gone'))).toEqual([])
+    expect(fs.readFileSync(damagedList(studio), 'utf8')).toBe(listed(known))
+
+    overwrite(storedAt(studio, 'kick'), '#ick')
+    await readToConfirm(layout, counting, ['kick', 'gone'].map(contentOf))
+    expect(new Set(read)).toEqual(hashesOf('gone', 'kick'))
+    expect(fs.readFileSync(damagedList(studio), 'utf8')).toBe(listed([...known, 'kick']))
+})
+
 describe('who confirms', () => {
     it('a machine that is no archive any more confirms nothing', async () => {
         const {studio, laptop} = await archiveAnd()
@@ -174,6 +263,15 @@ describe('who confirms', () => {
         const session = await sessionOf(laptop, {limits: {files: 1, bytes: GIB}})
         expect(await session.confirm(['kick', 'snare', 'sub'].map(contentOf))).toEqual(new Set())
         expect([session.isOpen(), session.peer().problem]).toEqual([false, expect.stringContaining('Another machine answers')])
+    })
+
+    it('this machine itself, or a copy with its ID, voids what was answered before, and ends the work', async () => {
+        const {studio, laptop} = await archiveAnd()
+        await lab.connect(laptop, withProgram(machines, studio, `self-${studio.name}`,
+            `if [ "$2" = confirm ] && [ $n -eq 2 ]; then exec ${laptop.peer.program} "$@"; fi`, 'exec $real "$@"'))
+        const session = await sessionOf(laptop, {limits: {files: 1, bytes: GIB}})
+        expect(await session.confirm(['kick', 'snare', 'sub'].map(contentOf))).toEqual(new Set())
+        expect([session.isOpen(), session.peer().problem]).toEqual([false, expect.stringContaining('the same ID')])
     })
 
     it('one that is no archive, was not greeted, or is out of reach is not asked', async () => {

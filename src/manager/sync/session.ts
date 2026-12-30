@@ -12,6 +12,7 @@ import {placingThere} from "@/manager/sync/placing"
 import type {PeerLink} from "@/manager/sync/peer-link"
 import {historyFailure, isToldBy} from "@/manager/sync/ssh"
 import {Hello, MachineOutcome, Peer} from "@/manager/sync/types"
+import {ConfirmAnswer, SAME_ID} from "@/manager/sync/wire"
 import {ChangeId, Content, ContentHash} from "@/manager/types"
 
 export interface SessionDeps {
@@ -234,20 +235,33 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         isOver = trouble.problem?.code === 'UNREACHABLE' && lacking.length > 0
     }
 
+    /** The answer of the machine that this session is with, or what to tell if it is not that one which is asked now. */
+    async function confirmBatch(batch: readonly Content[]): Promise<ConfirmAnswer | string> {
+        try {
+            const answer = await link.confirm(batch)
+            return answer.machine.id === peer.machine.id ? answer : anotherAnswers()
+        } catch (e) {
+            // This machine itself, or a copy of it: it refuses to answer.
+            if (e instanceof ManagerError && isToldBy(peer, e) && e.details.includes(SAME_ID)) {
+                return `${anotherAnswers()}. ${e.message}`
+            }
+            throw e
+        }
+    }
+
     /** Adds to `confirmed` after each batch, so that a connection that breaks costs only one. */
     async function askToConfirm(contents: readonly Content[], confirmed: Set<ContentHash>): Promise<void> {
         for (const batch of toBatches(unique(contents), transfer.limits ?? DEFAULT_LIMITS)) {
-            const {machine, sound} = await link.confirm(batch)
-            const isSame = machine.id === peer.machine.id
-            if (!isSame || !machine.archive) {
+            const answer = await confirmBatch(batch)
+            if (typeof answer === 'string' || !answer.machine.archive) {
                 // Then what was said before is not worth anything either.
                 confirmed.clear()
-                if (!isSame) {
-                    refuse(anotherAnswers())
+                if (typeof answer === 'string') {
+                    refuse(answer)
                 }
                 return
             }
-            sound.forEach(hash => confirmed.add(hash))
+            answer.sound.forEach(hash => confirmed.add(hash))
         }
     }
 

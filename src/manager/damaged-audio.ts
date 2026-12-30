@@ -81,6 +81,19 @@ export async function noteDamage(layout: Place, store: Reading, found: Iterable<
         + `what this check has found: ${layout.damaged}`)
 }
 
+/**
+ * Only adds what was just found damaged, and reads nothing: what is on the list is read again anyway before it counts. Gives what to tell
+ * the owner of the list, or null. A list that cannot be used is left to `check`, as with `noteDamage`.
+ */
+export async function listDamaged(layout: Place, damaged: Iterable<ContentHash>): Promise<string | null> {
+    const {hashes, trouble} = await loadDamage(layout)
+    if (trouble !== null) {
+        return trouble
+    }
+    const next = new Set([...hashes, ...damaged])
+    return next.size === hashes.size ? null : save(layout, next)
+}
+
 /** The same store for whoever goes by name and size: what is damaged counts as lacking there. The set may change later. */
 export const withoutDamaged = (store: BlobStore, damaged: ReadonlySet<ContentHash>): BlobStore =>
     ({...store, holds: async content => !damaged.has(content.hash) && await store.holds(content)})
