@@ -133,8 +133,14 @@ export function previewLines(lines: readonly string[], skipped: readonly Skip[])
     return [...shortened(lines).map(line => `  ${line}`), ...group('Would be left out', skipLines(skipped), true)]
 }
 
+/** What only an archive has, of a plan and of what came of it. */
+export const toFetchLines = ({toFetch}: Pick<ApplyResult, 'toFetch'>): string[] =>
+    group('The audio of these is not on this machine, but an archive has confirmed that it has it. The next sync that reaches it puts them in '
+        + 'place; until then their place in the folder stays as it is: sample-library sync', toFetch, true)
+
 /** `settled` is how many conflicts the change settled. What a hold or release records need not affect a sample. */
-export function resultLines({change, affected, skipped, kept, missing}: ApplyResult, settled = 0, isRecorded = affected > 0): string[] {
+export function resultLines(result: ApplyResult, settled = 0, isRecorded = result.affected > 0): string[] {
+    const {change, affected, skipped, kept, missing} = result
     return [
         settled > 0 ? `Done: change ${short(change)}, ${conflictCount(settled)} settled.`
             : !isRecorded ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
@@ -142,6 +148,7 @@ export function resultLines({change, affected, skipped, kept, missing}: ApplyRes
         ...group('Left as they were in the folder: another file or an edit is there, the file is locked, in a '
             + 'read-only folder or cannot be read, or the path is too long for this disk (see status)', kept),
         ...group('The stored audio is missing, so these were not written (see check)', missing),
+        ...toFetchLines(result),
     ]
 }
 

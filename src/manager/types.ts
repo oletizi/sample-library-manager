@@ -161,6 +161,11 @@ export interface Plan extends SkippedMetadata {
    * many samples begin to belong here. A sample that is added and not counted as arriving does not belong here.
    */
   readonly here: { readonly leaving: number; readonly arriving: number }
+  /**
+   * Samples that will belong here and whose audio an archive has, but not this machine: their files come with the next `sync`. Also those that
+   * were waiting for theirs before. Sorted. The result of `apply` tells the same.
+   */
+  readonly toFetch: readonly LibraryPath[]
   /** If more than 100 samples are affected, more than one conflict is settled, or anything is uncertain. */
   readonly needsConfirmation: boolean
 }

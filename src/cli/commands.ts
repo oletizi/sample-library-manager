@@ -10,7 +10,8 @@ import {FolderOnDisk, isAtSkipped, lookInto} from "@/cli/at-skipped"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
-    changeLines, checkLines, count, leftOutLines, planLines, previewLines, resultLines, showLines, skippedLines, statusLines, toJson,
+    changeLines, checkLines, count, leftOutLines, planLines, previewLines, resultLines, showLines, skippedLines, statusLines, toFetchLines,
+    toJson,
 } from "@/cli/output"
 import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
@@ -135,7 +136,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const plan = await library.plan(operation)
     const known = new Set((await library.list()).map(record => record.id))
     const {lines, preview, affects, warnings, total} = effectOf(plan, known, library.folder)
-    const effect = isHolding(operation) ? [] : await effectLines(library, plan)
+    const effect = [...isHolding(operation) ? [] : await effectLines(library, plan), ...toFetchLines(plan)]
     const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
@@ -152,7 +153,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
         }
     }
     const result = await library.apply(plan)
-    const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
+    const isPartial = result.skipped.length + result.kept.length + result.missing.length + result.toFetch.length > 0
     // With --json nothing was listed before, so the result tells what cannot be undone.
     const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
     const isFetched = operation.kind === 'hold' && result.missing.length > 0

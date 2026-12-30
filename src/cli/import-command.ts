@@ -4,7 +4,7 @@ import {Arguments, UsageError} from "@/cli/args"
 import {Context, done, Outcome} from "@/cli/context"
 import {effectLines} from "@/cli/holding-commands"
 import {comparisonLines, importedLines, Later, laterLines, progressLine, standingLines} from "@/cli/import-lines"
-import {count, planLines} from "@/cli/output"
+import {count, planLines, toFetchLines} from "@/cli/output"
 import {ManagerError} from "@/manager/errors"
 import {requireDecided} from "@/manager/importing"
 import {LibraryStatus} from "@/manager/library-status"
@@ -90,7 +90,7 @@ export async function importFolder(context: Context, library: SampleLibrary): Pr
     const samples = await library.list()
     const later = laterOf(plan, samples, await library.status())
     const preview = [...comparisonLines({...plan, comparison}, choices, folder), ...laterLines(later, false), ...standingLines(comparison, folder),
-        ...await effectLines(library, plan)]
+        ...await effectLines(library, plan), ...toFetchLines(plan)]
     const affected = plan.deltas.length + plan.ingests.length
     if (args.dryRun) {
         return done({...plan, later}, [...preview, `Dry run: nothing was changed. Samples that would be affected: ${affected}`])
@@ -108,9 +108,9 @@ export async function importFolder(context: Context, library: SampleLibrary): Pr
         }
     }
     const result = await library.apply(plan, showProgress(context))
-    const {skipped, kept, missing, comparison: after} = result
+    const {skipped, kept, missing, toFetch, comparison: after} = result
     const laterNow = await stillLater(library, later)
-    const isWhole = skipped.length + kept.length + missing.length === 0 && after?.allHeld === true
+    const isWhole = skipped.length + kept.length + missing.length + toFetch.length === 0 && after?.allHeld === true
     const stored = after === null ? comparison.notHeld.length : comparison.notHeld.length - after.notHeld.length
     return done({...result, later: laterNow}, ['', ...importedLines(result, stored, laterNow, folder)], isWhole ? 0 : 4)
 }

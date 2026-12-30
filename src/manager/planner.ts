@@ -29,7 +29,7 @@ export interface PlanInput {
 
 /** What a planner knows of a file to take in; how it looks, and what it is for this machine, is added when the plan is finished. */
 export type DraftIngest = Omit<Ingest, 'seen'>
-export interface DraftPlan extends Omit<Plan, 'ingests' | 'here'> {
+export interface DraftPlan extends Omit<Plan, 'ingests' | 'here' | 'toFetch'> {
     readonly ingests: readonly DraftIngest[]
 }
 

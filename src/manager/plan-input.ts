@@ -193,7 +193,7 @@ export function requireAllSeen(paths: readonly LibraryPath[] | undefined, {gone}
 }
 
 /** A plan that has yet to tell what it does to the folder of this machine. */
-export type SeenPlan = Omit<Plan, 'here'>
+export type SeenPlan = Omit<Plan, 'here' | 'toFetch'>
 
 /** Notes how each source looked, for apply to compare. */
 export function withSeen(plan: DraftPlan, seenAt: ReadonlyMap<string, Seen>): SeenPlan {

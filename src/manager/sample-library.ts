@@ -23,7 +23,7 @@ import {loadMachine, saveMachine} from "@/manager/machine-file"
 import {settleChange} from "@/manager/merge/settle"
 import {ShownDelta, ShownSamples} from "@/manager/merge/types"
 import {createMerging, MergeResult, receiveFrom} from "@/manager/merging"
-import {requireContent} from "@/manager/needed-audio"
+import {createNeededAudio, NeededAudio, recordsNothing} from "@/manager/needed-audio"
 import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {
     ApplyResult, ApplyStep, createPendingChanges, Followed, NOTHING_LEFT, recording, Settled, union,
@@ -67,7 +67,8 @@ export interface SampleLibrary {
     /**
      * Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. What fails
      * once the change is recorded gives RECORDED_NOT_APPLIED, with its ID; any other error means that nothing was. NO_SPACE if samples
-     * that come back into the folder do not fit there.
+     * that come back into the folder do not fit there. MISSING_CONTENT if it brings back audio that is neither sound here nor confirmed
+     * by an archive. What only an archive has comes with the next `sync`, and is in `toFetch` until then.
      *
      * An import is refused with NEEDS_CONFIRMATION while a choice is open. It also stores audio for which nothing is to be
      * recorded. If that is all it does, it leaves the head and the folder as they are: the next sync or change places it.
@@ -210,13 +211,16 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         return {view, input: {head, records, machine: machine.id, part, scan: view.scan, skipped: view.skipped, newId: randomUUID}}
     }
 
+    const neededAudio = (): NeededAudio => createNeededAudio({layout, machine: machine.id, store})
+
     const heldLibrary = async (records: HeldLibrary['records'], part: Part): Promise<HeldLibrary> =>
         ({records, part, isArchive: (await loadMachine(layout.machine)).archive, folder})
 
     async function planFor(operation: Operation, settled: Settled, onProgress?: OnImportProgress): Promise<Plan> {
         const looked = await lookAt(settled)
         const {records, part} = looked.input
-        return withEffect(await draftFor(operation, looked, onProgress), looked.input, settled.state, await heldLibrary(records, part), journal)
+        return withEffect(await draftFor(operation, looked, onProgress), looked.input, settled.state, await heldLibrary(records, part), journal,
+            neededAudio().foresee)
     }
 
     async function draftFor(operation: Operation, {view, input}: Looked, onProgress?: OnImportProgress): Promise<SeenPlan> {
@@ -307,15 +311,18 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const {operation, deltas, ingests, skipped, metadataFiles, unreadableMetadataFolders, meta} = plan
         const metadata = {metadataFiles, unreadableMetadataFolders}
         const earlier = finished ?? NOTHING_LEFT
-        const isEmpty = operation.kind !== 'resolve' && !isHolding(operation) && deltas.length + ingests.length === 0
-        const nothing = {change: head, affected: 0, skipped, ...metadata, kept: earlier.kept, missing: earlier.missing}
+        const isEmpty = recordsNothing(plan)
+        const records = await journal.records(head)
+        const part = await partOf(journal, machine.id, head, records)
+        const audio = neededAudio()
+        const nothing = {
+            change: head, affected: 0, skipped, ...metadata, kept: earlier.kept, ...await audio.sortOut(earlier.missing, recordsHere(part, records)),
+        }
         if (isEmpty && operation.kind !== 'import') {
             return {...nothing, comparison: null, notCompared: null}
         }
-        const records = await journal.records(head)
-        const part = await partOf(journal, machine.id, head, records)
         requireNoClashes(records, plan)
-        const read = await requireContent(store, records, deltas)
+        const read = await audio.require(records, deltas, part)
         // Before anything is stored, and with the role as it is now, as this machine can have become an archive since the plan was made.
         const library = await heldLibrary(records, part)
         const held = isHolding(operation) ? holdingDelta(operation, machine.id, library) : null
@@ -353,7 +360,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             new Set([...read, ...added.map(({content}) => content.hash)]))
         return {
             change, affected: held?.affected ?? changed.length, skipped, ...metadata,
-            kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
+            kept: union(earlier.kept, kept), ...await audio.sortOut(union(earlier.missing, missing), recordsHere(next, result)),
             ...await compareAgain({head: change, state: last}),
         }
     }

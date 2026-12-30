@@ -2,8 +2,11 @@
 import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import {saveArchived} from "@/manager/sync/archived"
+import {savePeers} from "@/manager/sync/peers"
 import {depsWith, stoppingAt} from "../manager/library-lab"
 import {damage, forget, storedFile} from "../manager/import-lab"
+import {hashOf} from "../manager/sample-folder"
 import {CliLab, createCliLab, Ran, run} from "./cli-lab"
 import {commandsAfter, wordsOf} from "./printed-commands"
 
@@ -98,6 +101,52 @@ it('hold says that a sync brings the audio that is not here', async () => {
     expect(held.out).toContain('Drums/kick.wav')
     expect(held.out).toMatch(/A connected machine that has the audio sends it with: sample-library sync$/)
     expect(lab.snapshot()).toEqual(BASS)
+})
+
+it('what only an archive has is told as to be fetched, before a change and after it', async () => {
+    // As after a sync with an archive that has everything, of which this machine has let go of the drums.
+    const data = `${lab.folder}.library-data`
+    const id = '11111111-1111-4111-8111-111111111111'
+    await savePeers(path.join(data, 'peers.json'),
+        [{address: 'attic', program: 'sample-library', machine: {id, name: 'attic', archive: true}, lastSync: null, delivered: null, applied: false, problem: null}])
+    await saveArchived({archived: path.join(data, 'archived')}, id, new Set(Object.values(FILES).map(hashOf)))
+    await lab.ok('release', 'Drums')
+    forget({data}, 'kick', 'snare')
+    const told = ['The audio of these is not on this machine, but an archive has confirmed that it has it. The next sync that reaches it puts '
+        + 'them in place; until then their place in the folder stays as it is: sample-library sync (1):', '  Bass/kick.wav'].join('\n')
+
+    const dry = await lab.ok('mv', 'Drums/kick.wav', 'Bass/kick.wav', '--dry-run')
+    expect(dry).toContain(`${told}\nDry run: nothing was changed.`)
+    expect(JSON.parse(await lab.ok('mv', 'Drums/kick.wav', 'Bass/kick.wav', '--dry-run', '--json'))).toMatchObject({toFetch: ['Bass/kick.wav']})
+    const moved = await lab.cli('mv', 'Drums/kick.wav', 'Bass/kick.wav')
+    // As with all else that is not in the folder yet.
+    expect(moved.code).toBe(4)
+    expect(moved.out.split(told)).toHaveLength(3)
+    expect(moved.out).not.toMatch(/missing|see check/)
+    expect(lab.snapshot()).toEqual(BASS)
+
+    const removed = await lab.ok('rm', 'Bass/kick.wav')
+    expect(removed).not.toContain('an archive has')
+    const change = await lastChange()
+    const undone = await lab.cli('undo', change, '--json')
+    expect([undone.code, JSON.parse(undone.out)]).toMatchObject([4, {affected: 1, missing: [], toFetch: ['Bass/kick.wav']}])
+    const held = await lab.cli('hold', 'Drums')
+    expect(held.code).toBe(4)
+    expect(held.out).toContain('(2):\n  Bass/kick.wav\n  Drums/snare.wav')
+    expect(held.out).not.toMatch(/missing|see check|A connected machine/)
+
+    // An import that says that the folder is up to date would be wrong.
+    lab.write('Old/new.wav', 'new')
+    const imported = await lab.cli('import', path.join(lab.root, 'Old'))
+    expect(imported.out).toContain('(2):\n  Bass/kick.wav\n  Drums/snare.wav')
+    expect(imported.code).toBe(4)
+
+    // In a folder that is not held nothing is to be fetched.
+    expect((await lab.cli('release', 'Drums')).out).toContain(told)
+    await lab.cli('rm', 'Drums/snare.wav')
+    const away = await lab.cli('undo', await lastChange())
+    expect(away.out).toContain('restore Drums/snare.wav')
+    expect(away.out).toContain(told)
 })
 
 it('a file of the owner where a sample is not held is told of without promising that sample, and what is printed can be typed', async () => {

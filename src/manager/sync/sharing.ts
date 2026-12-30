@@ -1,6 +1,8 @@
 /** What `status` tells of other machines. It goes by what was true at the last sync with each, and asks nobody. */
 import {BlobStore} from "@/manager/blob-store"
 import {damagedOf, loadDamage} from "@/manager/damaged-audio"
+import {ManagerError} from "@/manager/errors"
+import {errorCode} from "@/manager/files"
 import {amountOf, findLeaving, LeavingDeps} from "@/manager/holding/leaving"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
@@ -42,6 +44,31 @@ export async function heldByOtherArchives(layout: Layout, peers: readonly Peer[]
     return {
         held: lists.length === 0 ? null : new Set(lists.flatMap(({hashes}) => [...hashes])), troubles: lists.flatMap(({trouble}) => trouble ?? []),
     }
+}
+
+/** What archives had at the last sync with each. */
+export interface ArchivesWord {
+    readonly confirmed: ReadonlySet<ContentHash>
+    /** What is wrong with the lists of that, and what to do. */
+    readonly troubles: readonly string[]
+}
+
+/**
+ * The word of the archives, for a change that needs audio which this machine lacks. Asks nobody. What this machine is noted for itself
+ * does not count, as its own store is what tells, and a list that cannot be read is no word: it stops no change that can do without.
+ */
+export async function wordOfArchives(layout: Layout, machine: string): Promise<ArchivesWord> {
+    let peers: readonly Peer[]
+    try {
+        peers = await loadPeers(layout.peers)
+    } catch (e) {
+        if (!(e instanceof Error) || (!(e instanceof ManagerError) && errorCode(e) === undefined)) {
+            throw e
+        }
+        return {confirmed: new Set(), troubles: [e.message]}
+    }
+    const {held, troubles} = await heldByOtherArchives(layout, peers.filter(peer => peer.machine.id !== machine))
+    return {confirmed: held ?? new Set(), troubles}
 }
 
 /** What archives have confirmed, this machine included if it is one, but not with what it has found damaged; null if no archive is known. */

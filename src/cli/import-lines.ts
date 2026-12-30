@@ -171,7 +171,7 @@ export function laterLines({placed, broughtBack}: Later, isDone: boolean): strin
 
 /** `stored` is how many files had no sound stored copy of their audio before. */
 export function importedLines(result: ApplyResult, stored: number, later: Later, folder: string): string[] {
-    const {affected, comparison, notCompared, kept, missing} = result
+    const {affected, comparison, notCompared, kept, missing, toFetch} = result
     const [first, ...others] = resultLines(result)
     return [
         affected > 0 ? first : stored > 0 ? `Nothing was recorded. The audio of ${files(stored)} was stored.` : 'Nothing was changed.',
@@ -180,7 +180,7 @@ export function importedLines(result: ApplyResult, stored: number, later: Later,
         ...comparison === null
             ? [
                 ...skippedLines(result),
-                ...affected === 0 ? [] : kept.length + missing.length > 0 ? ['The import is recorded.']
+                ...affected === 0 ? [] : kept.length + missing.length + toFetch.length > 0 ? ['The import is recorded.']
                     : ['The import is recorded, and the library folder is up to date with it.'],
                 `How ${folder} stands now is not known, as the comparison after the import did not come to its end: ${notCompared}. `
                     + `Compare it again with: sample-library import --dry-run ${quoted(folder)}`,

@@ -44,6 +44,11 @@ export interface Followed {
 
 /** What was skipped is as in the plan. */
 export interface ApplyResult extends Followed, SkippedMetadata {
+    /**
+     * Samples that belong here and whose audio this machine lacks, but an archive has, by what it said at the last sync with it: it comes with
+     * the next `sync`. Until then they are left as they are. None of them is in `missing`. Sorted.
+     */
+    readonly toFetch: readonly LibraryPath[]
     /** For an import, how the older copy stands after it, read anew. Null if it could not be read any more, and for other changes. */
     readonly comparison: Comparison | null
     /** For an import, why there is no comparison although the import itself is done; else null. */
