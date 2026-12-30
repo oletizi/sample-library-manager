@@ -207,8 +207,8 @@ The full machine is marked as such on that machine, and the others learn it when
 | Local only | Not yet synced to any machine |
 | Not archived | Shared, but the full machine has not verified the audio |
 | Archived | The full machine has verified the audio |
-| Not held | Archived, not wanted here, and not in this machine's store any more |
-| Leaving | Not wanted here, but no archive has confirmed it since |
+| Not held | Archived, not wanted here, and not in this machine's store any more, or there only because a sample that is held has, or had, the same audio |
+| Leaving | Not wanted here and needed by nothing here, but still in the store, as no archive has confirmed it since |
 | Missing | No reachable machine has the audio |
 
 The tool cannot see the remote backup, so it never claims that something is backed up. A machine has another's changes only once its own head includes them, and `sync` reports "delivered" and "applied" separately.

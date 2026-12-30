@@ -47,6 +47,11 @@ export interface SyncOptions {
     /** Called after each batch of audio. */
     readonly onProgress?: (step: SyncProgress) => void
 }
+/** Some stored audio: how many contents, and their size. */
+export interface AudioAmount {
+    readonly files: number
+    readonly bytes: number
+}
 export interface SyncReport {
     readonly head: ChangeId
     readonly affected: number                // samples that belong here and are shown differently since, or that begin or cease to belong here
@@ -66,6 +71,15 @@ export interface SyncReport {
     readonly damagedList: string | null
     /** What was not sent as it is not recorded. */
     readonly unrecorded: Unrecorded
+    /** Audio that this sync has let go of, as this machine does not hold it and an archive has it. */
+    readonly released: AudioAmount
+    /** Audio that this machine does not hold, and that stays until an archive confirms in a sync that it has it. That is no trouble. */
+    readonly stillLeaving: AudioAmount
+    /**
+     * The samples that such audio is of, by their present or last path, if an archive was asked for it in this sync and none has confirmed
+     * it. Why is not known: an archive also gives no reason. Empty if no archive could be asked.
+     */
+    readonly notConfirmed: readonly LibraryPath[]
 }
 /** Files in the sample folder that are not recorded as they are. */
 export interface Unrecorded {
@@ -92,4 +106,6 @@ export interface Sharing {
     readonly damagedList: string | null
     /** The same for the lists of what archives have confirmed. What was on one that cannot be read is in `notArchived`. */
     readonly archivedLists: readonly string[]
+    /** Stored audio that this machine does not hold. It goes with the next sync in which an archive confirms that it has it. */
+    readonly stillLeaving: AudioAmount
 }

@@ -162,7 +162,7 @@ export async function readStatus({layout, machine, journal, store}: StatusDeps,
             const scan = {...found, missing}
             const changed = new Set([...found.missing, ...[...found.edited, ...found.unjudged].map(file => file.path)])
             const waiting = await findWaiting(folder, here, state, changed, store.holds)
-            const sharing = await readSharing({layout, journal, store}, {head, records, here, waiting: waiting.waiting})
+            const sharing = await readSharing({layout, machine, journal, store, peekState: readState}, {head, records, here, waiting: waiting.waiting})
             const live = [...records.values()].filter(record => !record.deleted)
             const inTheWay = await withSameAudio(folder, findInTheWay(live, part, scan.unknown), listing.files, live, store)
             const updating = await progressOf(aside) !== progress

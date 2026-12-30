@@ -1,6 +1,6 @@
 /** What is said about other machines. */
 import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
-import {notHeldLines} from "@/cli/holding-lines"
+import {leavingLines, NOT_CONFIRMED, notHeldLines, releasedLines} from "@/cli/holding-lines"
 import {sizeText} from "@/manager/sizes"
 import {Joined, Reading, TakenAudio} from "@/manager/join"
 import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport, Unrecorded} from "@/manager/sync/types"
@@ -104,6 +104,9 @@ function unrecordedLines({files, unreadable, unsupported, problem}: Unrecorded):
     ]
 }
 
+const lettingGoLines = (report: SyncReport): string[] =>
+    [...releasedLines(report), ...leavingLines(report), ...group(NOT_CONFIRMED, report.notConfirmed, true)]
+
 export function syncLines(report: SyncReport): string[] {
     const {affected, machines, missing, missingOldVersions, kept, damagedList, unrecorded} = report
     // What cannot be merged can also have come from a machine that is not connected. It has no address then.
@@ -116,6 +119,7 @@ export function syncLines(report: SyncReport): string[] {
         ...skippedByImport(missing),
         ...group(OLD_NOWHERE, missingOldVersions, true),
         ...group(KEPT, kept),
+        ...lettingGoLines(report),
         ...unrecordedLines(unrecorded),
         ...noteLines(damagedList),
     ]

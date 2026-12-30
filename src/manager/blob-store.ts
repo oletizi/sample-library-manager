@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from "node:crypto"
 import {createReadStream} from "node:fs"
-import {chmod, link, lstat, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat} from "node:fs/promises"
+import {chmod, link, lstat, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, unlink} from "node:fs/promises"
 import path from "node:path"
 import {Arrived, FIRST_DIGITS, listArrived, removeArrived} from "@/manager/arrivals"
 import {ManagerError} from "@/manager/errors"
@@ -55,6 +55,14 @@ export interface BlobStore {
 
     /** Reads the stored copy. It is damaged if it does not match its name or cannot be read. */
     condition(hash: ContentHash): Promise<ContentCondition>
+
+    /**
+     * Removes the one stored file of a content, sound or damaged, and nothing beside it. When it returns, that is on the disk. One that
+     * is gone already is no error. BAD_RECORD for what is no content hash, or no file of the store itself, such as a link.
+     *
+     * Only `letGo` in holding/leaving.ts may call this, as it alone knows that nothing here needs the audio and that an archive has it.
+     */
+    drop(hash: ContentHash): Promise<void>
 }
 
 export type ContentCondition = 'sound' | 'missing' | 'damaged'
@@ -347,5 +355,23 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return confirmed
     }
 
-    return {has, holds, list, pathOf, ingest, ingestIfRight, adopt, confirm, verify, condition}
+    async function drop(hash: ContentHash): Promise<void> {
+        const file = pathOf(hash)
+        const folder = path.dirname(file)
+        const [around, found] = [await statsIfAny(lstat, folder), await statsIfAny(lstat, file)]
+        if (around === null) {
+            return
+        }
+        if (!around.isDirectory() || (found !== null && !found.isFile())) {
+            throw new ManagerError('BAD_RECORD', `This is no file of the store, but a link or a folder, or is reached through a link, so it was `
+                + `not removed: ${file}`, [file])
+        }
+        if (found !== null) {
+            await unlink(file)
+        }
+        // Also if it was gone: whoever removed it may not have come to this.
+        await flushPath(folder)
+    }
+
+    return {has, holds, list, pathOf, ingest, ingestIfRight, adopt, confirm, verify, condition, drop}
 }

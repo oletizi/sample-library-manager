@@ -4,6 +4,7 @@ import {LibraryStatus} from "@/manager/library-status"
 import {pathKey} from "@/manager/paths"
 import {ListedSample} from "@/manager/sample-library"
 import {sizeText} from "@/manager/sizes"
+import {AudioAmount, Sharing, SyncReport} from "@/manager/sync/types"
 import {Plan} from "@/manager/types"
 
 /** The folders, each after those that it is in. */
@@ -29,6 +30,20 @@ export const listedLines = (samples: readonly ListedSample[]): string[] =>
 /** Nothing on a machine that holds everything. */
 export const notHeldLines = ({notHeld: {samples, bytes}}: Pick<LibraryStatus, 'notHeld'>): string[] => samples === 0 ? []
     : [`Not held on this machine: ${samples} ${samples === 1 ? 'sample' : 'samples'}, ${sizeText(bytes)}; to see which folders, type: sample-library hold`]
+
+const audioText = ({files, bytes}: AudioAmount): string => `${files} ${files === 1 ? 'file' : 'files'} of audio (${sizeText(bytes)})`
+
+/** What a sync has let go of. */
+export const releasedLines = ({released}: Pick<SyncReport, 'released'>): string[] => released.files === 0 ? []
+    : [`${audioText(released)} that this machine does not hold ${released.files === 1 ? 'was' : 'were'} removed from it, as an archive has just read its own copy.`]
+
+/** What is still here for want of an archive that confirms it. This is no trouble. */
+export const leavingLines = ({stillLeaving}: Pick<Sharing, 'stillLeaving'>): string[] => stillLeaving.files === 0 ? []
+    : [`${audioText(stillLeaving)} that this machine does not hold still ${stillLeaving.files === 1 ? 'takes' : 'take'} up space here, until an archive `
+        + 'confirms that it has it. A sync that reaches one asks for that: sample-library sync']
+
+/** An archive says no more than that, so nothing is said of why. */
+export const NOT_CONFIRMED = 'No archive has confirmed that it has the audio of these, so it stays on this machine; the next sync asks again'
 
 /** What follows the samples that a hold could not put into the folder. */
 export const FETCHED_BY_SYNC = 'A connected machine that has the audio sends it with: sample-library sync'

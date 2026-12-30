@@ -1,6 +1,7 @@
 /** A whole sync: this machine with all the others that it can reach. */
 import {BlobStore} from "@/manager/blob-store"
 import {damagedOf, knownDamage, noteDamage, withoutDamaged} from "@/manager/damaged-audio"
+import {letGo} from "@/manager/holding/leaving"
 import {Part, partOf} from "@/manager/holding/part"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
@@ -87,8 +88,8 @@ export function createSyncing(deps: SyncDeps): Syncing {
     const {store} = transfer
     const stillToPlace = placingHere({journal, machine, store, pending})
 
-    const withLibrary = <T>(work: () => Promise<T>): Promise<T> =>
-        withLockInTime(layout.lock, 'merging what other machines have changed', deps.lockMs, work)
+    const withLibrary = <T>(work: () => Promise<T>, purpose = 'merging what other machines have changed'): Promise<T> =>
+        withLockInTime(layout.lock, purpose, deps.lockMs, work)
 
     async function loadDamage(): Promise<Damage> {
         const known = await knownDamage(layout, store)
@@ -257,6 +258,16 @@ export function createSyncing(deps: SyncDeps): Syncing {
         // Also if the list was bad at the start: a check can have made a new one since.
         const noteTrouble = await noteDamage(layout, store, damage.hashes)
 
+        // Last of all, once whatever another machine lacked was sent from here.
+        const {finish, peekState} = pending
+        const {released, stillLeaving, notConfirmed, kept: keptAtLast} = await letGo({
+            layout, machine, journal, store, finish, peekState, withLibrary: work => withLibrary(work, 'letting go of audio that is not held here'),
+        }, sessions)
+        // What is gone is not damaged any more.
+        const goneTrouble = released.files === 0 ? null : await noteDamage(layout, store, [])
+        // An archive can have been lost while it read.
+        await save()
+
         // If our copy is damaged, one that came damaged from another machine is no better than none.
         const isMissing = (hash: ContentHash): boolean => lacking.has(hash)
             && !sessions.some(session => session.mayHave(hash) && !(damage.hashes.has(hash) && session.hasSpoiled(hash)))
@@ -273,7 +284,8 @@ export function createSyncing(deps: SyncDeps): Syncing {
             ],
             missing: part.of(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
             missingOldVersions: [...lacking].filter(hash => isMissing(hash) && isMissed.has(hash) && !isShown.has(hash)).sort(),
-            kept: union(stillKept, placed?.kept ?? []), damagedList: damage.trouble ?? noteTrouble, unrecorded,
+            kept: union(union(stillKept, placed?.kept ?? []), keptAtLast), damagedList: damage.trouble ?? noteTrouble ?? goneTrouble, unrecorded,
+            released, stillLeaving, notConfirmed,
         }
     }
 

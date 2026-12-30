@@ -37,7 +37,7 @@ describe('what status tells of other machines', () => {
     it('knows nobody: all changes are unsent, and nothing is said of an archive', async () => {
         const studio = await lab.machine('studio')
         expect(await sharingOf(studio)).toEqual({
-            unsent: 2, notArchived: null, missing: [], unmerged: [], machines: [], damagedList: null, archivedLists: [],
+            unsent: 2, notArchived: null, missing: [], unmerged: [], machines: [], damagedList: null, archivedLists: [], stillLeaving: {files: 0, bytes: 0},
         })
     })
 

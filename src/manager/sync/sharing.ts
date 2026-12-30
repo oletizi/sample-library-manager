@@ -1,6 +1,7 @@
 /** What `status` tells of other machines. It goes by what was true at the last sync with each, and asks nobody. */
 import {BlobStore} from "@/manager/blob-store"
 import {damagedOf, loadDamage} from "@/manager/damaged-audio"
+import {amountOf, findLeaving, LeavingDeps} from "@/manager/holding/leaving"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
@@ -14,6 +15,9 @@ export interface SharingDeps {
     readonly layout: Layout
     readonly journal: Journal
     readonly store: BlobStore
+    /** The ID of this machine. */
+    readonly machine: string
+    readonly peekState: LeavingDeps['peekState']
 }
 
 /** The library at the head that the status is about. */
@@ -89,5 +93,6 @@ export async function readSharing(deps: SharingDeps, shown: Shown): Promise<Shar
         journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, others, noted),
         missingOf(store, shown), unmergedOf(journal, shown.head, peers),
     ])
-    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList, archivedLists}
+    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList, archivedLists,
+        stillLeaving: amountOf(await findLeaving(deps, shown.head))}
 }
