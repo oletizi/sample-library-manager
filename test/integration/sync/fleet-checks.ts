@@ -241,7 +241,7 @@ export function earlierOf(from: Station, fleet: Fleet, isDisturbed: boolean, isS
 
 /** Everything that a sync says is compared with what the machines have at this moment. */
 export function checkReport(from: Station, report: SyncReport, fleet: Fleet, earlier: Earlier, stores: Stores): void {
-    const {stores: before, heads, own, doubtful, noted: notedBefore} = earlier
+    const {stores: before, heads, own, doubtful, noted: notedBefore, isSteady} = earlier
     const {stations} = fleet
     const ours = storeIn(stores, from)
     const reached: Station[] = []
@@ -280,8 +280,9 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
             && ours.has(hash) && belongingOf(fleet, from).idle.has(hash)
         if (problem === null && to.isArchive) {
             const list = claimed(from.lab, to.lab.id)
-            const wrong = [...versions(from.lab, report.head)]
-                .filter(hash => list.has(hash) !== holds(to, theirs, hash, fleet) && !(list.has(hash) && isFoundLate(hash)))
+            // A third machine that syncs at the same time can send the archive something after it was asked. Too much is never on the list.
+            const wrong = [...versions(from.lab, report.head)].filter(hash => list.has(hash)
+                ? !holds(to, theirs, hash, fleet) && !isFoundLate(hash) : isSteady && holds(to, theirs, hash, fleet))
             expect({from: from.name, archive: address, wrong}).toEqual({from: from.name, archive: address, wrong: []})
         }
         if (problem === null) {
@@ -290,7 +291,10 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
             expect({from: from.name, to: address, without}).toEqual({from: from.name, to: address, without: []})
         }
     }
-    checkMissing(from, report, fleet, stores, reached)
+    // What a third machine has brought there at the same time can have come too late.
+    const throughout = isSteady ? [stores] : [before, stores]
+    checkMissing(from, report, fleet, stores, hash =>
+        reached.some(station => throughout.every(at => storeIn(at, station).get(hash)?.isSound)))
     checkLetGo(from, report, fleet, earlier, stores, reached)
     if (report.kept.length > 0) {
         const unsound = new Set([...versions(from.lab)].filter(hash => !ours.get(hash)?.isSound))
@@ -300,11 +304,11 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
 }
 
 /** What is told as missing no machine had that was reached, and what lacks here is told as missing or as trouble with a machine. */
-function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: Stores, reached: readonly Station[]): void {
+function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: Stores, wasThere: (hash: ContentHash) => boolean): void {
     const ours = storeIn(stores, from)
     const shown = samples(from.lab, report.head)
     const told = new Set([...report.missingOldVersions, ...shown.filter(({path: at}) => report.missing.includes(at)).map(({hash}) => hash)])
-    const wrongly = [...told].filter(hash => reached.some(station => storeIn(stores, station).get(hash)?.isSound))
+    const wrongly = [...told].filter(wasThere)
     expect({name: from.name, wrongly}).toEqual({name: from.name, wrongly: []})
     if (report.machines.every(({problem}) => problem === null)) {
         const {own, removed, damaged} = from.known
