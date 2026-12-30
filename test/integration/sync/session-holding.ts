@@ -100,7 +100,9 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             }
             const before = idleOn(from)
             const trouble = await sync(from, [], {ssh: without(fleet, [archive])})
-            expect({trouble, left: before.filter(hash => idleOn(from).includes(hash))}).toEqual({trouble: 1, left: before})
+            // Another machine can have brought a sample that belongs here and has some of it, so it is the store that counts.
+            const store = storeIn(storesOf(fleet), from)
+            expect({trouble, left: before.filter(hash => store.has(hash))}).toEqual({trouble: 1, left: before})
             tell('nothing let go of without the archive', before.length)
             return `${names([from])} syncs while the archive cannot be reached, with ${before.length} files to let go of`
         },
@@ -109,6 +111,7 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             if (from === null) {
                 return null
             }
+            const before = idleOn(from)
             const doing = meanwhileOn(from)
             let said: string | null = null
             let wasAsked = false
@@ -124,7 +127,8 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
                 },
             }
             const trouble = await sync(from, [archive], deps, {isDisturbed: false, isChanged: true})
-            if (!wasAsked && trouble === 0) {
+            // What the sync has brought can need all of it.
+            if (!wasAsked && trouble === 0 && before.some(hash => idleOn(from).includes(hash))) {
                 throw new Error(`${from.name} had something to let go of, and has not asked the archive`)
             }
             tell('changed while the archive reads', said === null ? 0 : 1)
@@ -167,7 +171,8 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             if (!isKilled && code !== 0 && code !== 4) {
                 throw new Error(`The sync ended with ${code}: ${said}`)
             }
-            const left = before.filter(hash => idleOn(from).includes(hash)).length
+            const store = storeIn(storesOf(fleet), from)
+            const left = before.filter(hash => store.has(hash)).length
             tell('killed as it lets go', isKilled ? 1 : 0)
             tell('killed with a part let go of', isKilled && left > 0 && left < before.length ? 1 : 0)
             const haste = isKilled ? await afterKill(from, archive) : ''
