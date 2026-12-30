@@ -4,7 +4,7 @@ import {quoted} from "@/cli/args"
 import {plain} from "@/cli/plain"
 import {FolderScan} from "@/manager/folder-scanner"
 import {FileInTheWay} from "@/manager/library-status"
-import {ancestors, isUnder, pathKey} from "@/manager/paths"
+import {ancestors, isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {isOnList} from "@/manager/skipped-files"
 import {LibraryPath} from "@/manager/types"
 
@@ -38,8 +38,12 @@ const SKIPPED: Kind = {
     commandsFor: old => [`mv -i ${quoted(old)} ${quoted('<a folder outside the library>')}`, 'sample-library sync'],
 }
 
-/** What has to go: if the sample needs the name of a folder that the file is in, it is that folder. */
-const toMove = ({path: file, samples: [sample]}: FileInTheWay): LibraryPath => file !== sample && isUnder(file, sample) ? sample : file
+/**
+ * What has to go: if the sample needs the name of a folder that the file is in, it is that folder. Always as the file's path has it:
+ * where a disk tells upper from lower case, the name as the sample has it can be that of the sample's own file.
+ */
+const toMove = ({path: file, samples: [sample]}: FileInTheWay): LibraryPath =>
+    isUnder(file, sample) ? toLibraryPath(file.split('/').slice(0, sample.split('/').length).join('/')) : file
 
 /** Only absolute paths mean the same to the shell's mv and to us, wherever they are typed. */
 const commandLines = (folder: string, file: FileInTheWay, {commandsFor}: Kind): readonly string[] =>

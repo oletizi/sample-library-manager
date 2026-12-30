@@ -129,7 +129,7 @@ test.each(['SCALE_RUN_FOLDER', 'SCALE_PARENT_FOLDER'])('refuses to start with %s
 }, 60000)
 
 test('a sync that reached no machine is not as expected where one is known', () => {
-    const report = {head: '', affected: 0, machines: [], missing: [], missingOldVersions: [], kept: [], damagedList: null}
+    const report = {head: '', affected: 0, machines: [], missing: [], missingOldVersions: [], kept: [], damagedList: null, unrecorded: {files: [], unreadable: [], unsupported: [], problem: null}}
     expect(syncDifference(report, 0, 0)).toBeNull()
     expect(syncDifference(report, 0, 1)).not.toBeNull()
 })

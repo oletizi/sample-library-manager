@@ -28,7 +28,9 @@ const showProgress = ({io, json}: Pick<Context, 'io' | 'json'>) => (step: SyncPr
 
 /** Whether everything that was asked for was done. */
 function isDone({machines, missing, missingOldVersions, kept}: SyncReport): boolean {
-    return machines.every(({problem}) => problem === null) && missing.length + missingOldVersions.length + kept.length === 0
+    // With no machine connected nothing is sent, and what others have of this one's audio cannot be known here.
+    return machines.length > 0 && machines.every(({problem}) => problem === null)
+        && missing.length + missingOldVersions.length + kept.length === 0
 }
 
 export async function syncMachines({args: {positionals, allVersions}, io, json}: Context, library: SampleLibrary): Promise<Outcome> {

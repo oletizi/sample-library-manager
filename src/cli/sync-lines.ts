@@ -2,7 +2,7 @@
 import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
 import {sizeText} from "@/manager/sizes"
 import {Reading, TakenAudio} from "@/manager/join"
-import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport} from "@/manager/sync/types"
+import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport, Unrecorded} from "@/manager/sync/types"
 
 const nameOf = (name: string, address: string): string => address === '' || address === name ? name : `${name} (${address})`
 
@@ -61,7 +61,7 @@ const KEPT = 'Left as they were in the folder: another file or an edit is there,
 const UNREAD = 'Cannot be read in the older copy, so nobody can tell what they hold; what the library needs was fetched if it could be'
 
 /** `isWhole` says whether everything was done, which the exit code tells too. */
-export function joinedLines({folder, samples, report: {machines, missing, kept, damagedList}, taken}: {
+export function joinedLines({folder, samples, report: {machines, missing, kept, damagedList, unrecorded}, taken}: {
     readonly folder: string; readonly samples: number; readonly report: SyncReport; readonly taken: TakenAudio | null
 }, isWhole: boolean): string[] {
     return [
@@ -73,21 +73,44 @@ export function joinedLines({folder, samples, report: {machines, missing, kept, 
         ...group(NOWHERE, missing),
         ...skippedByImport(missing),
         ...group(KEPT, kept),
+        ...unrecordedLines(unrecorded),
         ...noteLines(damagedList),
         isWhole ? 'From now on, this exchanges changes with the other machine: sample-library sync'
             : 'Not everything is here yet. To go on, run: sample-library sync',
     ]
 }
 
-export function syncLines({affected, machines, missing, missingOldVersions, kept, damagedList}: SyncReport): string[] {
+const ALONE = 'Nothing was sent, as no other machine is connected here. To connect one, run: sample-library connect <address>'
+
+/** What is not recorded was not sent, which nobody would notice otherwise. */
+function unrecordedLines({files, unreadable, unsupported, problem}: Unrecorded): string[] {
+    const found = [
+        ...files.length === 0 ? [] : [`${some(files.length, 'new or edited file')} in the folder ${files.length === 1 ? 'is not recorded, so it was'
+            : 'are not recorded, so they were'} not sent.`],
+        ...unreadable.length === 0 ? [] : [`${some(unreadable.length, 'file or folder', 'files or folders')} in the folder cannot be read, so nobody `
+            + 'can tell whether something there is not recorded.'],
+        ...unsupported.length === 0 ? [] : [`${some(unsupported.length, 'file, folder or link', 'files, folders or links')} in the folder cannot be recorded, `
+            + 'and so not sent either.'],
+    ]
     return [
-        ...machines.length > 0 ? machines.flatMap(machineLines)
-            : ['No other machine is connected. To add one, run: sample-library connect <address>'],
+        ...found.length === 0 ? [] : [...found, 'To see which, and what to do, run: sample-library status'],
+        ...problem === null ? [] : [`It could not be found out whether files in the folder are not recorded, and so were not sent: ${problem}`],
+    ]
+}
+
+export function syncLines(report: SyncReport): string[] {
+    const {affected, machines, missing, missingOldVersions, kept, damagedList, unrecorded} = report
+    // What cannot be merged can also have come from a machine that is not connected. It has no address then.
+    const isAlone = machines.every(({address}) => address === '')
+    return [
+        ...isAlone ? [ALONE] : [],
+        ...machines.flatMap(machineLines),
         affected === 0 ? 'Nothing changed here.' : `${some(affected, 'sample')} changed here.`,
         ...group(NOWHERE, missing),
         ...skippedByImport(missing),
         ...group(OLD_NOWHERE, missingOldVersions, true),
         ...group(KEPT, kept),
+        ...unrecordedLines(unrecorded),
         ...noteLines(damagedList),
     ]
 }

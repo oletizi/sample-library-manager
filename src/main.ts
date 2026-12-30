@@ -26,7 +26,7 @@ export type {FolderEntry} from "@/manager/folder-state"
 export type {Joined, JoinOptions, Reading, TakenAudio} from "@/manager/join"
 export type {InitOptions} from "@/manager/library-init"
 export type {
-  Connected, MachineIdentity, MachineOutcome, Peer, PeerAddress, Sharing, SyncOptions, SyncProgress, SyncReport
+  Connected, MachineIdentity, MachineOutcome, Peer, PeerAddress, Sharing, SyncOptions, SyncProgress, SyncReport, Unrecorded
 } from "@/manager/sync/types"
 export type {FileInTheWay, LibraryStatus} from "@/manager/library-status"
 export type {CommandRunner, RunOptions} from "@/manager/process"

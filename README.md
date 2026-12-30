@@ -6,9 +6,9 @@ command moves, deletes and records them, keeps every version of their audio, and
 ## Before you use it
 
 - **Do not use it on your real library yet. Try it on a copy first.**
-- **Working on several machines is new, and has not been tried between real machines yet.** So far it was tested only between
-  libraries on one computer, over real SSH: not between two computers, not between a Mac and Linux, and not over a slow or
-  unsteady network. See [Several machines](#several-machines).
+- **Working on several machines is new, and has hardly been tried between real machines.** Most tests are between libraries on one
+  computer, over real SSH. One trial, with a copy of a library, was between a Mac and a Linux machine in one home network. A slow
+  network and two different Macs have not been tried. See [Several machines](#several-machines).
 - **Back up the library data folder along with the samples.** It is beside your sample folder, named after it:
   `Samples` has `Samples.library-data`. It holds the history and the stored audio, also of the older
   versions that this machine has. Without it there is no history and nothing to undo.
@@ -220,7 +220,7 @@ that time, also with `--dry-run`: other commands that change it, and the part of
 ### Several machines
 
 Machines sync over SSH, directly with each other. There is no server in between: any machine can sync with any other that it can
-reach, and one connection serves both directions. Nothing has been tried between real machines yet, so begin with a copy.
+reach, and one connection serves both directions. Little has been tried between real machines yet, so begin with a copy.
 
 Do not copy `Samples.library-data` to a second computer as a short cut: such a copy is refused when it syncs with the first. Use `join`, which can
 take the audio from a copy of the samples. Only if the first computer is no longer in use may another one
@@ -258,6 +258,10 @@ sample-library join studio --to ~/Audio/Samples --program "/opt/node/bin/node /s
 
 It is remembered. To change it, run `connect` again with another `--program`.
 
+**If each connection from a Mac takes 5 s longer than it should.** That is so for a name in your SSH config with a `HostName` that ends with
+`.local`, if that machine has no IPv6 address: macOS waits for one. Add `AddressFamily inet` to that entry. If the address that you give to
+`sample-library` ends with `.local` itself, this is done for you.
+
 **If something is printed at login.** A greeting from a file such as `~/.zshenv` or `~/.bashrc` is in the way, and is quoted in the
 message. Have that file print only in a terminal.
 
@@ -286,8 +290,11 @@ sample-library sync                   # with every machine that this one knows
 sample-library sync studio            # only with that one
 ```
 
-**Only what is recorded is sent.** If you edited or added files, run `sample-library record` first. `sync` does not mention files that are not
-recorded, and can end with 0 all the same; `status` lists them.
+**Only what is recorded is sent.** If you edited or added files, run `sample-library record` first. `sync` says how
+many new or edited files in the folder are not recorded, or cannot be read, and can end with 0 all the same; `status` lists them.
+
+**If no other machine is connected**, `sync` says that nothing was sent, and ends with exit code 4. That is so too on a machine to
+which others connect, if it is connected to none itself: it takes in what they have sent, but cannot know whether they have all that it has.
 
 `sync` fetches what the other machines have changed, merges it, and brings your sample folder up to date. It also sends them the
 changes recorded here and the audio for them. It never touches their sample folders: they show your changes once `sync` is run there. If one
@@ -313,7 +320,7 @@ What was found damaged is noted in the file `damaged-audio` of the library data.
 `check` say so and go on; the exit code does not change for it. `check` makes a new one, or says that it cannot.
 
 A sync goes through the whole library each time, also if nothing has changed. With 20,000 small invented files that took 3 s, and with 260,000 it took
-40 s, or 55 s if the other one is an [archive](#one-machine-keeps-everything). That was between two libraries on one computer; a real network
+50 s, or 65 s if the other one is an [archive](#one-machine-keeps-everything). That was between two libraries on one computer; a real network
 adds to it. More figures are in [Scale measurements](docs/scale-results.md).
 
 #### One machine keeps everything
@@ -358,12 +365,12 @@ reach, take that one.
 1. On `studio`: `sample-library machine --archive`, if it is not the archive yet. It needs space for every version.
 2. On the machine that goes: `sample-library machine --no-archive`. From then on its `status` counts only what others have.
 3. There: `sample-library status`. If it does not list `studio` under "Other machines", run `sample-library connect studio`, for which
-   `ssh studio` has to [work from here](#set-up-another-machine). If no machine is connected, nothing is sent, and `status` does not warn of it.
+   `ssh studio` has to [work from here](#set-up-another-machine). If no machine is connected, nothing is sent, and only `sync` says so.
    If it lists unrecorded files, run `sample-library record`.
 4. There: `sample-library sync studio`. It has to end with 0, so not with "Not everything was done" or files left as they were.
 5. There: `sample-library status` again. It has to say "Nothing unrecorded.", show `studio` as an archive, and list no changes that no other machine
    has, and no samples of which no archive has every version.
-6. On `studio`: `sample-library sync`, then `sample-library check`. The sync may end with 4 only because another machine was not reached, and not because
+6. On `studio`: `sample-library sync`, then `sample-library check`. The sync may end with 4 only because another machine was not reached or none is connected there, and not because
    what was received from one cannot be merged: that can stand in the same line. `check` has to end with 0.
 7. Wipe the machine. Then run `sample-library disconnect <machine>` on each machine that knew it, and connect those that knew only that one to another.
 
@@ -457,7 +464,7 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive; a damaged list of other machines does) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given, or `import` needs a choice; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change or `sync` finishes it. After `sync` or `join`: not everything was done with every machine, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out. `import --dry-run` ends with 0 whatever it finds: go by its closing words, or by `comparison.allHeld` with `--json` |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change or `sync` finishes it. After `sync` or `join`: not everything was done with every machine, no other machine is connected, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out. `import --dry-run` ends with 0 whatever it finds: go by its closing words, or by `comparison.allHeld` with `--json` |
 
 ## Tests
 

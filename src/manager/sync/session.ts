@@ -293,7 +293,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
                 }
                 try {
                     receivedHead = await journal.receive({
-                        kind: 'ssh', address: peer.address, journal: folder, ssh: link.ssh,
+                        kind: 'ssh', address: peer.address, journal: folder, ssh: await link.ssh(),
                         limits: historyFailure(peer, 'fetch', deps.gitMs),
                     }, id)
                 } catch (e) {
@@ -327,7 +327,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             // Also if its library has all of this already: only from what was delivered does it know that its changes are here.
             if (now.received !== head) {
                 await journal.deliver(head, {
-                    address: peer.address, journal: now.journal, ssh: link.ssh, limits: historyFailure(peer, 'push', deps.gitMs),
+                    address: peer.address, journal: now.journal, ssh: await link.ssh(), limits: historyFailure(peer, 'push', deps.gitMs),
                 }, now.inbox)
                 try {
                     await link.accept(now.inbox)

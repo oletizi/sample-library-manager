@@ -186,7 +186,7 @@ Each machine moves only its own head of the journal. Each machine has a permanen
 2. Fetch the others' history, and the audio for the folders held here, and merge. The full machine fetches every version in the merged history, also of deleted samples, so it does not matter which machine connects. Then update the folder. An old file stays until its replacement has arrived and been verified.
 3. Send the others the audio they need, then the merged history.
 
-Audio counts as delivered only once the receiving machine has confirmed that it is stored and verified. If anything asked of a machine was not done, `sync` goes on with the others and ends with an error code.
+Audio counts as delivered only once the receiving machine has confirmed that it is stored and verified. If anything asked of a machine was not done, `sync` goes on with the others and ends with an error code. It does so too if no other machine is connected, as nothing is sent then. It says how many new or edited files are not recorded and so were not sent; that is no error.
 
 The full machine is marked as such on that machine, and the others learn it when they sync. If it is unreachable, history is still exchanged, so a record can arrive before its audio. `status` therefore tells these apart:
 

@@ -198,7 +198,7 @@ describe('asking another machine', () => {
         expect(before.journal).toBe(journal)
 
         // To us, by a fetch.
-        const source = {kind: 'ssh', address: studio.name, journal: before.journal, ssh: link.ssh} as const
+        const source = {kind: 'ssh', address: studio.name, journal: before.journal, ssh: await link.ssh()} as const
         expect(await ours.receive(source, before.machine.id)).toBe(before.head)
         expect((await ours.received()).get(studio.id)).toBe(await theirs.head())
 
@@ -338,7 +338,7 @@ describe('asking another machine', () => {
                 expect((await link.hello()).machine.id).toBe(studio.id)
                 expect(await link.lacking([contentOf('kick')])).toEqual([])
                 const [journal, {inbox}] = [await laptop.journal(), await link.hello()]
-                await journal.deliver(await journal.head(), {address: 'studio', journal: journalOf(studio), ssh: link.ssh}, inbox)
+                await journal.deliver(await journal.head(), {address: 'studio', journal: journalOf(studio), ssh: await link.ssh()}, inbox)
                 await link.accept(inbox)
             }))
     })
@@ -350,13 +350,14 @@ describe('asking another machine', () => {
         expect(() => asking({}, "x'; y")).toThrow(ManagerError)
     })
 
-    it('gives rsync and git the options that every connection has', () => {
-        expect(link.ssh.slice(0, lab.ssh.length)).toEqual(lab.ssh)
+    it('gives rsync and git the options that every connection has', async () => {
+        const ssh = await link.ssh()
+        expect(ssh.slice(0, lab.ssh.length)).toEqual(lab.ssh)
         for (const option of ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'ConnectTimeout=10', 'ServerAliveInterval=15',
             'ServerAliveCountMax=4', 'ClearAllForwardings=yes']) {
-            expect(link.ssh[link.ssh.indexOf(option) - 1]).toBe('-o')
+            expect(ssh[ssh.indexOf(option) - 1]).toBe('-o')
         }
-        expect(link.ssh).toContain('-T')
+        expect(ssh).toContain('-T')
     })
 })
 
