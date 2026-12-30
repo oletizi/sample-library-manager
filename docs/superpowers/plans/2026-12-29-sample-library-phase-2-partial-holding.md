@@ -51,8 +51,9 @@ A rule is a folder and whether it is held. For a path, the rule with the longest
 **Following moves.** Let C be the change that last wrote the machine's rules. The moves that count are those in the history of the head and not in that of C, each after those it was made after.
 
 - A `move` maps `from` to `to`. An `undo` or `redo` without a path maps the other way round from the change in its `target`, which can itself be an undo. One with a path maps nothing.
-- Each rule starts with the name that it was written with. A move adds a name for each name at or below `from`.
-- A rule that holds counts at each of its names that has live samples, or at its last name if none has. A rule that releases counts at its last name only.
+- Each rule starts with the name that it was written with.
+- For a rule that holds, a move adds a name for each name at or below `from`. It counts at each of its names that has live samples, or at its last name if none has.
+- A rule that releases has one name at a time. A move changes it if that name is at or below `from`, and other moves do not concern it. So a new folder that later gets the old name, and is moved in its turn, does not take the rule along.
 - If two rules end at one folder, the one that holds wins.
 
 So if two machines moved a held folder to two places, both are held. If an undo could not take every sample back, both places are held.
@@ -124,7 +125,8 @@ it('two places after moves that knew nothing of each other: both are held', () =
     expect(followMoves([release(''), hold('A')], [{from: 'A', to: 'B'}, {from: 'A', to: 'C'}], ['C/x.wav', 'B/y.wav']))
         .toEqual([release(''), hold('B'), hold('C')])
 })
-it('the same for a released folder: only the last place is released')
+it('the same for a released folder: only the first of the two places is released')
+it('a released folder was moved, and a new one with its old name is moved too: the rule stays with the first one')
 it('a move there and back gives the rules as they were')
 it('two rules that end at one folder: held wins')
 it('refuses any text but its own: another order, a rule twice, a rule that changes nothing, no last line break, another form of Unicode')
