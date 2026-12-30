@@ -129,10 +129,15 @@ describe('what still refers to stored audio', () => {
     })
 
     it('a link in the store of this machine is not the store\'s own file: it stays with what it leads to, and stops nothing', async () => {
-        const {laptop} = await withoutDrums(lab)
+        const {laptop} = await withoutDrums(lab, {...FILES, 'Drums/ride.wav': 'ride'})
         const away = linkOut(laptop, 'kick')
-        expect(await syncAgreed(lab, laptop)).toMatchObject({released: amountOf('snare'), stillLeaving: NONE, notConfirmed: []})
+        // The same for a whole folder of the store: what is listed there looks like files of the store.
+        const [folder, elsewhere] = [path.dirname(storedAt(laptop, 'snare')), path.join(laptop.root, 'elsewhere')]
+        fs.renameSync(folder, elsewhere)
+        fs.symlinkSync(elsewhere, folder)
+        expect(await syncAgreed(lab, laptop)).toMatchObject({released: amountOf('ride'), stillLeaving: NONE, notConfirmed: []})
         expect([fs.readFileSync(away, 'utf8'), fs.readlinkSync(storedAt(laptop, 'kick'))]).toEqual(['kick', away])
+        expect([storedOf(laptop, 'snare', 'ride'), fs.readlinkSync(folder)]).toEqual([['snare'], elsewhere])
     })
 })
 
