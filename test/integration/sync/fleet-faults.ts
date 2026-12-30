@@ -29,26 +29,30 @@ export function without({machines: {sshLab: {home}, ssh}}: Fleet, down: readonly
 
 export interface Damaging {
     readonly runner: CommandRunner
-    /** How many files were damaged. */
-    count(): number
+    /** The files that were damaged, by machine and path. */
+    readonly brought: readonly string[]
+    /** The same of those that lay there from an earlier sync, of which this one may tell nothing. */
+    readonly leftOver: readonly string[]
 }
 
 /** Damages audio that rsync has just brought, here or there, before the machine that received it looks at it. */
 export function damagingOnTheWay({stations}: Fleet, random: Random): Damaging {
-    let count = 0
+    const arrived = (): readonly {name: string; file: string}[] => stations.flatMap(({name: machine, lab}) => filesBelow(lab, 'incoming')
+        .filter(file => /\/[0-9a-f]{64}$/.test(file) && !file.includes('.adopt'))
+        .map(name => ({name: `${machine}: ${name}`, file: path.join(lab.data, 'incoming', name)})))
+    const earlier = new Set(arrived().map(({name}) => name))
+    const [brought, leftOver]: [string[], string[]] = [[], []]
     function damageArrived(): void {
-        for (const {lab} of stations) {
-            for (const name of filesBelow(lab, 'incoming').filter(file => /\/[0-9a-f]{64}$/.test(file) && !file.includes('.adopt'))) {
-                if (random.chance(0.5)) {
-                    const file = path.join(lab.data, 'incoming', name)
-                    overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8')))
-                    count++
-                }
+        for (const {name, file} of arrived()) {
+            if (random.chance(0.5)) {
+                overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8')))
+                const those = earlier.has(name) ? leftOver : brought
+                those.push(name)
             }
         }
     }
     return {
-        count: () => count,
+        brought, leftOver,
         runner: {
             async run(command, args, options) {
                 try {

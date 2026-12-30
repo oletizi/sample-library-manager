@@ -210,9 +210,11 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             await stir(from)
             const damaging = damagingOnTheWay(fleet, random)
             const trouble = await sync(from, some(from), {runner: damaging.runner})
-            expect({damaged: damaging.count(), isTold: damaging.count() === 0 || trouble > 0}).toEqual({damaged: damaging.count(), isTold: true})
-            tell('damaged on the way', damaging.count())
-            return `${names([from])} syncs, and ${damaging.count()} files are damaged on the way`
+            const {brought, leftOver} = damaging
+            expect({brought, isTold: brought.length === 0 || trouble > 0}).toEqual({brought, isTold: true})
+            tell('damaged on the way', brought.length)
+            tell('damaged where an earlier sync left it', leftOver.length)
+            return `${names([from])} syncs, and ${brought.length + leftOver.length} files are damaged on the way`
         },
         async damagedInStore() {
             const station = random.pick(stations)
