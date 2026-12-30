@@ -146,9 +146,12 @@ export function createNeededAudio({layout, machine, store}: NeededAudioDeps): Ne
         const isWaiting = new Set(waiting)
         const hashAt = new Map([...here.values()].filter(({path}) => isWaiting.has(path)).map(({path, content}) => [path, content.hash]))
         const awaited = await awaitedOf([...hashAt.values()])
-        const isAwaited = (name: LibraryPath): boolean => awaited.has(hashAt.get(name) ?? '')
-        const still = [...isWaiting].filter(name => hashAt.has(name))
-        return {missing: still.filter(name => !isAwaited(name)), toFetch: still.filter(isAwaited).sort()}
+        const still = [...isWaiting].flatMap(name => {
+            const hash = hashAt.get(name)
+            return hash === undefined ? [] : [{name, isAwaited: awaited.has(hash)}]
+        })
+        const those = (isAwaited: boolean): readonly LibraryPath[] => still.filter(each => each.isAwaited === isAwaited).map(({name}) => name)
+        return {missing: those(false), toFetch: [...those(true)].sort()}
     }
 
     return {require, foresee, sortOut}
