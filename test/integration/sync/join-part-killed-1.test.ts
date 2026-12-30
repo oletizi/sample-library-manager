@@ -11,7 +11,7 @@ beforeAll(async () => {
 afterAll(() => machines?.cleanUp())
 
 describe('join --hold, part 1 of 3', () => {
-    it('that join killed at every step and run again brings just that folder, and records once that this machine holds it', async () => {
+    it('that join killed at every step and run again; with other folders it is refused', async () => {
         expect(await killEachJoin(machines, 0, 3, 'Drums')).toBeGreaterThan(20)
     }, 900_000)
 })

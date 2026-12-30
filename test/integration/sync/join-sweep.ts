@@ -57,9 +57,22 @@ async function expectWholeOrNothing(laptop: LabMachine, studio: LabMachine, need
     }
 }
 
+/** What is left of a join for one folder is not gone on with for another, and stays as it is. */
+async function expectOthersRefused(laptop: LabMachine, run: () => ReturnType<typeof cliWith>): Promise<void> {
+    const left = () => [laptop.data, `${laptop.data}.partial`].filter(name => fs.existsSync(name)).map(pictureOf)
+    const before = left()
+    const {code, out} = await run()
+    expect([code, JSON.parse(out).error]).toEqual([1, expect.objectContaining({
+        code: 'ALREADY_EXISTS', message: expect.stringContaining('It was begun with --hold for'),
+    })])
+    expect(left()).toEqual(before)
+}
+
 /**
- * Kills the join before one program that it runs to alter something, folder that it makes, or file that it renames, links or removes, and does so
- * for each `parts`th of them. With `hold` the join is for that folder alone. What is only passing is left out. How many there are shows when a join comes to its end. The file with the test has to mock node:fs/promises.
+ * Kills the join before one program that it runs to alter something, folder that it makes, or file that it renames, links or removes,
+ * and does so for each `parts`th of them. With `hold` the join is for that folder alone, and is refused for another before it goes on.
+ * What is only passing is left out. How many there are shows when a join comes to its end. The file with the test has to mock
+ * node:fs/promises.
  */
 export async function killEachJoin(machines: MachineLab, part: number, parts: number, hold?: string): Promise<number> {
     const needed = filesOf(hold)
@@ -75,11 +88,16 @@ export async function killEachJoin(machines: MachineLab, part: number, parts: nu
             const laptop = lab.newcomer('laptop')
             const old = oldCopy(laptop, OLD)
             const before = pictureOf(old)
-            const words = [...joinWords(laptop, studio, '--audio-from', old), ...hold === undefined ? [] : ['--hold', hold], '--json']
+            const wordsFor = (folder?: string) =>
+                [...joinWords(laptop, studio, '--audio-from', old), ...folder === undefined ? [] : ['--hold', folder], '--json']
+            const words = wordsFor(hold)
             wasKilled = await runAndKill({left: step, afterwards: false, only: ['command', 'mkdir', 'rm', 'rename', 'link']},
                 () => cliWith(machines, laptop, {runner: killable, limits: LIMITS}, ...words))
             await expectWholeOrNothing(laptop, studio, needed, hold)
             const id = idOfUnfinished(laptop)
+            if (id !== null && hold !== undefined) {
+                await expectOthersRefused(laptop, () => cliWith(machines, laptop, {limits: LIMITS}, ...wordsFor('Bass')))
+            }
             if (id === null && fs.existsSync(laptop.config)) {
                 // Only tidying up was left.
                 expect((await lab.cli(laptop, 'sync')).code).toBe(0)
