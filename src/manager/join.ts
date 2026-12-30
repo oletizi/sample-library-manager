@@ -151,7 +151,8 @@ async function recordChoice(folders: readonly LibraryPath[], journal: Journal, h
         change = planChoice(folders, id, {records: await journal.records(head), folder: layout.folder})
     } catch (e) {
         if (e instanceof ManagerError && (e.code === 'NOT_FOUND' || e.code === 'BAD_PATH')) {
-            await withdraw()
+            // Why it is refused is the error to report. What stays is removed by the next join.
+            await withdraw().catch(() => undefined)
         }
         throw e
     }
@@ -209,9 +210,14 @@ async function makeMember(peer: PeerAddress, hello: Hello, asked: Joining, layou
         if (hold !== null) {
             // Before any audio is fetched, and in the same moment as the library gets its name.
             await recordChoice(hold, journal, head, id, layout, async () => {
+                // First what tells of a join: without it, whatever stays if this is cut off is removed by the next one.
+                await rm(at.joining, {force: true})
+                await flushPath(partial)
                 await removeCopies(runner, partial)
                 await onWithdrawn?.()
-                // Last, as from then on another join can begin.
+                // Last, as from then on another join can begin. Elsewhere it goes only once the library exists: of three joins at the same
+                // moment, one could have opened the removed file while another locks a new one, and both would build. That is accepted
+                // here, so that a mistyped name leaves nothing. The folder is still empty, so all that can be spoilt is a join.
                 await rm(makingLock(layout), {force: true})
             })
         }
