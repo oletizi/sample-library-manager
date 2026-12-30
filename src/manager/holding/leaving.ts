@@ -133,35 +133,41 @@ interface Asked {
     readonly confirmed: ReadonlySet<ContentHash>
     /** For what is told in the end, and for nothing else. */
     readonly hadArchive: boolean
-    /** What was wrong on this machine, so that it could not ask; null if nothing was. */
+    /** What was wrong on this machine, so that it could not ask one of them; null if nothing was. */
     readonly trouble: string | null
+    /** Whether nothing may go, whatever was confirmed: one of them has our store folder, or that could not be found out here. */
+    readonly isBarred: boolean
 }
 
-type Asking = Pick<Session, 'confirm' | 'isOpen' | 'isArchive'>
+type Asking = Pick<Session, 'confirm' | 'isOpen' | 'isArchive' | 'sharesStore'>
 
+/**
+ * Asks each of them, also once everything is confirmed: any of them can turn out to have our store folder. An archive that cannot be
+ * reached, or fails, does not stop the others.
+ */
 async function askAll(sessions: readonly Asking[], contents: readonly Content[]): Promise<Asked> {
     const confirmed = new Set<ContentHash>()
-    let [hadArchive, trouble]: [boolean, string | null] = [false, null]
+    let hadArchive = false
     for (const session of sessions) {
-        const open = contents.filter(({hash}) => !confirmed.has(hash))
-        if (open.length === 0) {
-            break
-        }
         hadArchive = hadArchive || (session.isOpen() && session.isArchive())
         try {
-            const sound = await session.confirm(open)
+            const sound = await session.confirm(contents.filter(({hash}) => !confirmed.has(hash)))
             sound.forEach(hash => confirmed.add(hash))
         } catch (e) {
             // Of this machine: a session keeps what is wrong with the other one to itself.
-            trouble = trouble ?? reasonOf(e)
+            return {confirmed, hadArchive, trouble: reasonOf(e), isBarred: true}
+        }
+        if (session.sharesStore()) {
+            // Nothing goes now, so the others need not read for hours.
+            return {confirmed, hadArchive, trouble: null, isBarred: true}
         }
     }
-    return {confirmed, hadArchive, trouble}
+    return {confirmed, hadArchive, trouble: null, isBarred: false}
 }
 
 /**
  * The last step of a sync, by whoever holds `sync.lock`. Has the archives among these machines read what may go, and lets go of what at
- * least one of them confirms. That can take hours, in which the owner can work here, so what may go is found anew afterwards, and
+ * least one of them confirms, unless one of them turns out to have the store folder of this machine. That can take hours, in which the owner can work here, so what may go is found anew afterwards, and
  * nothing goes that was not to go before as well. Only that second look and the removal need the library's lock.
  */
 export async function letGo(deps: LettingGoDeps, sessions: readonly Asking[]): Promise<LetGo> {
@@ -172,7 +178,7 @@ export async function letGo(deps: LettingGoDeps, sessions: readonly Asking[]): P
         return NOTHING
     }
     const wasAsked = new Set(asked.map(({hash}) => hash))
-    const {confirmed, hadArchive, trouble} = await askAll(sessions, asked)
+    const {confirmed, hadArchive, trouble, isBarred} = await askAll(sessions, asked)
 
     const removeConfirmed = async () => {
         // The folder first: a file that has yet to leave it needs its audio for that.
@@ -186,7 +192,7 @@ export async function letGo(deps: LettingGoDeps, sessions: readonly Asking[]): P
         const head = await journal.head()
         return {head, now: await findLeaving(deps, head), going: [], kept: [], failed: new Map<ContentHash, string>()}
     }
-    const {head, now, going, kept, failed} = confirmed.size > 0 ? await withLibrary(removeConfirmed) : await lookOnly()
+    const {head, now, going, kept, failed} = confirmed.size > 0 && !isBarred ? await withLibrary(removeConfirmed) : await lookOnly()
 
     const isGone = new Set(going.filter(({hash}) => !failed.has(hash)).map(({hash}) => hash))
     const staying: Content[] = []
@@ -196,8 +202,9 @@ export async function letGo(deps: LettingGoDeps, sessions: readonly Asking[]): P
             staying.push(content)
         }
     }
-    const unconfirmed = staying.filter(({hash}) => wasAsked.has(hash) && !confirmed.has(hash)).map(({hash}) => hash)
-    const reasons = new Map([...failed, ...trouble === null ? [] : unconfirmed.map((hash): [ContentHash, string] => [hash, trouble])])
+    const waited = staying.filter(({hash}) => wasAsked.has(hash)).map(({hash}) => hash)
+    const unconfirmed = waited.filter(hash => !confirmed.has(hash))
+    const reasons = new Map([...failed, ...trouble === null ? [] : waited.map((hash): [ContentHash, string] => [hash, trouble])])
     return {
         released: amountOf(going.filter(({hash}) => isGone.has(hash))), stillLeaving: amountOf(staying), kept,
         notConfirmed: hadArchive && trouble === null ? [...(await samplesWith(deps, head, new Set(unconfirmed))).keys()] : [],

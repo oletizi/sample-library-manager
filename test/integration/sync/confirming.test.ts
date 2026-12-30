@@ -402,6 +402,7 @@ it('asks for at most 1,000 files or 1 GiB at once, for a larger file alone, and 
     expect(await session.confirm([...asked, ...small])).toEqual(new Set(asked.map(({hash}) => hash)))
     expect(batches.map(batch => batch.length)).toEqual([1000, 2, 2, 1, 1])
     batches.length = 0
+    // Whether both use one store is asked all the same.
     expect(await session.confirm([])).toEqual(new Set())
-    expect(batches).toEqual([])
+    expect(batches).toEqual([[]])
 })

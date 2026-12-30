@@ -47,16 +47,27 @@ it.each(['the archive', 'the machine that asks'])('if the store of %s is a link 
     expect([storedOf(laptop, ...ALL), storedOf(studio, ...ALL), marksIn(laptop)]).toEqual([ALL, ALL, []])
 })
 
-it('of two archives, one that shares the store does not count, and the other does', async () => {
+it.each(['first', 'last'])('if one of two archives shares the store, and is asked %s, nothing goes, though the other one has it all', async order => {
     const {studio, laptop} = await withoutDrums(lab)
     const attic = lab.twin(studio, 'attic')
     await setArchive(attic, true)
     await lab.connect(laptop, attic)
-    shareStore(studio, laptop)
+    const [sharing, sound] = order === 'first' ? [studio, attic] : [attic, studio]
+    shareStore(sharing, laptop)
+    // It would be gone from the one that shares it too.
     const report = await syncAgreed(lab, laptop)
-    expect(report).toMatchObject({released: BOTH, stillLeaving: NONE, notConfirmed: []})
-    expect(outcomeOf(report, studio).problem).toContain('use one store folder')
-    expect([outcomeOf(report, attic).problem, storedOf(attic, ...ALL), storedOf(laptop, ...ALL)]).toEqual([null, ALL, ['sub']])
+    expect(report).toMatchObject({released: NONE, stillLeaving: BOTH, notRemoved: []})
+    expect(report.machines.map(({address}) => address)).toEqual([studio.name, attic.name])
+    expect(outcomeOf(report, sharing).problem).toMatch(/use one store folder.*no stored audio was removed/)
+    expect(outcomeOf(report, sound).problem).toBeNull()
+    for (const machine of [laptop, studio, attic]) {
+        expect(storedOf(machine, ...ALL)).toEqual(ALL)
+    }
+    expect((await lab.cli(laptop, 'sync')).code).toBe(4)
+
+    // One that cannot be reached does not stop the other.
+    fs.renameSync(sharing.peer.program, `${sharing.peer.program}.away`)
+    expect(await syncAgreed(lab, laptop)).toMatchObject({released: BOTH, stillLeaving: NONE})
 })
 
 it('a store that comes to be shared while the archive reads proves nothing either', async () => {

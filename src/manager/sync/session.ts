@@ -54,9 +54,12 @@ export interface Session {
     /**
      * Has it read these contents now, and gives those that it found sound. Only this shows that we can let go of our own copy. Empty if it
      * is no archive, at the end of the reading too, or is not open, or if both machines have one store folder. If it fails on the way, what
-     * it had answered before counts. Rejects also if this machine cannot find out about its own store: then nothing is confirmed.
+     * it had answered before counts. Rejects also if this machine cannot find out about its own store: then nothing is confirmed. With no
+     * contents it is still asked whether both have one store folder.
      */
     confirm(contents: readonly Content[]): Promise<ReadonlySet<ContentHash>>
+    /** Whether an answer to `confirm` has shown that both machines have one store folder. What is removed here is then gone there too. */
+    sharesStore(): boolean
     /** Has it take in our history up to this change. */
     deliver(head: ChangeId): Promise<void>
     /** Ends the work with it, as something is wrong with what came from it. That is told beside what was wrong before. */
@@ -88,7 +91,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     const {store} = transfer
     let peer = known
     let hello: Hello | null = null
-    let [isOver, reached, isRecognized] = [false, false, false]
+    let [isOver, reached, isRecognized, sharesStore] = [false, false, false, false]
     let [problem, note]: (string | null)[] = [null, null]
     let receivedHead: ChangeId | null = null
     let delivered = false
@@ -253,13 +256,16 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
 
     /** Adds to `confirmed` after each batch, so that a connection that breaks costs only one. */
     async function askToConfirm(contents: readonly Content[], confirmed: Set<ContentHash>, mark: StoreMark): Promise<void> {
-        for (const batch of toBatches(unique(contents), transfer.limits ?? DEFAULT_LIMITS)) {
+        const batches = toBatches(unique(contents), transfer.limits ?? DEFAULT_LIMITS)
+        for (const batch of batches.length > 0 ? batches : [[]]) {
             const answer = await confirmBatch(batch, mark.name)
             await mark.requireThere()
             if (typeof answer !== 'string' && answer.sharesStore) {
                 confirmed.clear()
+                sharesStore = true
                 tell(`This library and that of ${peer.address} use one store folder, on this machine ${layout.store}, so there is only one copy `
-                    + 'of the audio, and it does not count as an archive. Nothing was removed on its word. Give each library a store folder of its own')
+                    + 'of the audio. So no stored audio was removed, whatever other archives have: it would be gone from there too. Give each library '
+                    + 'a store folder of its own')
                 return
             }
             if (typeof answer === 'string' || !answer.machine.archive) {
@@ -303,6 +309,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     return {
         isOpen,
         isArchive: () => peer.machine.archive,
+        sharesStore: () => sharesStore,
         peer: () => peer,
         mayHave: hash => offered.has(hash) || (reached && problem !== null && !answered.has(hash)),
         hasSpoiled: hash => spoiled.has(hash),
