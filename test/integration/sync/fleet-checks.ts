@@ -219,6 +219,8 @@ export interface Earlier {
     readonly own: ReadonlyMap<LibraryPath, OwnFile>
     /** The machines with which there may be trouble. */
     readonly doubtful: ReadonlySet<Station>
+    /** What each machine had written down as damaged of its own audio, by its name. */
+    readonly noted: ReadonlyMap<string, ReadonlySet<ContentHash>>
     /** Whether nothing else happens on any machine during the sync. */
     readonly isSteady: boolean
 }
@@ -226,12 +228,13 @@ export interface Earlier {
 /** `isDisturbed`: the test does something to the sync, or what it has stopped may still run. */
 export const earlierOf = (from: Station, fleet: Fleet, isDisturbed: boolean, isSteady: boolean): Earlier => ({
     isSteady, stores: storesOf(fleet), heads: headsOf(fleet), own: new Map(from.known.own),
+    noted: new Map(fleet.stations.map(({name, lab}) => [name, noted(lab)])),
     doubtful: new Set(fleet.stations.filter(to => to !== from && (isDisturbed || mayHaveTrouble(from, to)))),
 })
 
 /** Everything that a sync says is compared with what the machines have at this moment. */
 export function checkReport(from: Station, report: SyncReport, fleet: Fleet, earlier: Earlier, stores: Stores): void {
-    const {stores: before, heads, own, doubtful} = earlier
+    const {stores: before, heads, own, doubtful, noted: notedBefore} = earlier
     const {stations} = fleet
     const ours = storeIn(stores, from)
     const reached: Station[] = []
@@ -264,17 +267,19 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
             const head = heads.get(to)
             expect({address, isMerged: head !== undefined && contains(from.lab, report.head, head)}).toEqual({address, isMerged: true})
         }
+        // An archive tells what it lacks, and is sent that, before it is asked to read what may go. If it finds a copy damaged only by that, the next
+        // sync sends it. No loss can hide here: ours has to be there still, and to have been found damaged before the sync is no excuse.
+        const isFoundLate = (hash: ContentHash): boolean => to.isArchive && to.known.damaged.has(hash) && !notedBefore.get(address)?.has(hash)
+            && ours.has(hash) && belongingOf(fleet, from).idle.has(hash)
         if (problem === null && to.isArchive) {
             const list = claimed(from.lab, to.lab.id)
-            // The list is written before the archive is asked to read what may go, by which it can find a copy damaged. That is told as not
-            // confirmed, and ours stays: were it gone, that would be wrong here too.
-            const isFoundLate = (hash: ContentHash): boolean => to.known.damaged.has(hash) && ours.has(hash) && belongingOf(fleet, from).idle.has(hash)
             const wrong = [...versions(from.lab, report.head)]
                 .filter(hash => list.has(hash) !== holds(to, theirs, hash, fleet) && !(list.has(hash) && isFoundLate(hash)))
             expect({from: from.name, archive: address, wrong}).toEqual({from: from.name, archive: address, wrong: []})
         }
         if (problem === null) {
-            const without = [...stillNeededBy(fleet, to, from, report.head)].filter(hash => ours.get(hash)?.isSound && !holds(to, theirs, hash, fleet))
+            const without = [...stillNeededBy(fleet, to, from, report.head)]
+                .filter(hash => ours.get(hash)?.isSound && !holds(to, theirs, hash, fleet) && !isFoundLate(hash))
             expect({from: from.name, to: address, without}).toEqual({from: from.name, to: address, without: []})
         }
     }
