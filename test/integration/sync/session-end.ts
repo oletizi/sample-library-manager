@@ -13,22 +13,29 @@ import {SessionTools} from "./session-tools"
 const MOST_ROUNDS = 8
 const DAY_MS = 25 * 60 * 60 * 1000
 
-export async function finish({fleet, random, owners, names, note, tell, sync, findDamage}: SessionTools): Promise<void> {
+export async function finish({fleet, random, owners, names, note, tell, sync, findDamage}: SessionTools, isShort: boolean): Promise<void> {
     const {stations} = fleet
     const [archive] = stations
 
-    /** Each syncs until nothing is new. */
+    /** Each syncs until, since anything was new or there was trouble, all have done so with nothing new. */
     async function settle(): Promise<Stores> {
+        const idle = new Set<Station>()
+        let picture = pictureOf(fleet, storesOf(fleet))
         for (let round = 1; round <= MOST_ROUNDS; round++) {
-            const before = pictureOf(fleet, storesOf(fleet))
-            let trouble = 0
             for (const station of [...stations].sort(() => random.below(3) - 1)) {
-                trouble += await sync(station, [])
-            }
-            const stores = storesOf(fleet)
-            if (trouble === 0 && pictureOf(fleet, stores) === before) {
-                tell('rounds', round)
-                return stores
+                const trouble = await sync(station, [])
+                const stores = storesOf(fleet)
+                const now = pictureOf(fleet, stores)
+                if (trouble > 0 || now !== picture) {
+                    idle.clear()
+                } else {
+                    idle.add(station)
+                }
+                picture = now
+                if (idle.size === stations.length) {
+                    tell('rounds', round)
+                    return stores
+                }
             }
         }
         throw new Error(`After ${MOST_ROUNDS} rounds of syncs there is still something new, or trouble with a machine`)
@@ -77,12 +84,17 @@ export async function finish({fleet, random, owners, names, note, tell, sync, fi
     }
     await checkEnd(settled, false)
     tell('unrecorded at the end', stations.reduce((sum, {known: {own}}) => sum + own.size, 0))
+    tell('files of other programs at the end', stations.reduce((sum, {known: {metadata}}) => sum + metadata.size, 0))
     tell('samples at the end', samples(archive.lab).length)
+
+    tell('machines with rules at the end', stations.filter(station => belongingOf(fleet, station).rules.length > 0).length)
+    if (isShort) {
+        return
+    }
 
     // What was not recorded was all there. Without it, the folders are just what the library is.
     note('a day later, the owners take away what they did not record and what is in the way, one makes a change, and each syncs until nothing is new')
     fleet.wait(DAY_MS)
-    tell('files of other programs at the end', stations.reduce((sum, {known: {metadata}}) => sum + metadata.size, 0))
     stations.forEach(clearTheWay)
     for (const {lab, known: {own, removed}} of stations) {
         for (const [at, {sample}] of own) {
@@ -99,5 +111,4 @@ export async function finish({fleet, random, owners, names, note, tell, sync, fi
     // By now every folder has followed a change, which brings back what was removed by hand.
     stations.forEach(({known: {removed}}) => removed.clear())
     await checkEnd(stores, true)
-    tell('machines with rules at the end', stations.filter(station => belongingOf(fleet, station).rules.length > 0).length)
 }

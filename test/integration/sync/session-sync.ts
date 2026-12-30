@@ -26,19 +26,21 @@ const FILES: Contents = {
     'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Drums/Kicks/low.wav': 'low', 'Drums/Kicks/high.wav': 'high', 'Bass/sub.wav': 'sub',
     'Bass/deep.wav': 'deep', 'again.wav': 'kick',
 }
+/** What a short session has, in any order: a bit of everything that can go wrong. */
+const SHORT = ['editBoth', 'leaveEdit', 'killedThere', 'damagedOnTheWay', 'outAndIn']
 /** Makes other numbers than those of any seed of a session. */
 const ASIDE = 1_000_000
 
 export interface SessionPlan {
     readonly seed: number
-    /** Three machines and seven steps, instead of up to five and eighteen. */
+    /** Three machines and a step of each kind in `SHORT`, instead of up to five and eighteen of any kind. It ends when all is the same everywhere. */
     readonly isShort: boolean
 }
 
 export async function session(machines: MachineLab, {seed, isShort}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
     const random = createRandom(seed)
     const shape = SHAPES[seed % SHAPES.length]
-    const [count, steps] = isShort ? [3, 7] : [3 + random.below(3), 18]
+    const [count, steps] = isShort ? [3, SHORT.length] : [3 + random.below(3), 18]
     const fleet = await createFleet(machines, random, `s${seed}-${process.pid}`, count, shape, FILES)
     const {stations} = fleet
     const [archive] = stations
@@ -323,8 +325,11 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     const all = [...Object.keys(kinds.alone), ...Object.keys(kinds.together), ...Object.keys(syncs)]
     const left = all.flatMap(kind => Array.from({length: timesOf.get(kind) ?? 1}, () => kind))
     const bag: string[] = []
-    while (left.length > 0) {
-        bag.push(...left.splice(random.below(left.length), 1))
+    // The last ones come first.
+    for (const kindsLeft of [left, ...isShort ? [[...SHORT]] : []]) {
+        while (kindsLeft.length > 0) {
+            bag.push(...kindsLeft.splice(random.below(kindsLeft.length), 1))
+        }
     }
 
     async function tellUnsent(station: Station): Promise<void> {
@@ -378,6 +383,6 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     }
 
     await quiet()
-    await finish(tools)
+    await finish(tools, isShort)
     fleet.counts.forEach((times, what) => tell(what, times))
 }

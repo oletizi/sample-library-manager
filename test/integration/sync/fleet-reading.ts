@@ -43,8 +43,10 @@ export function refs(lab: LibraryLab): ReadonlyMap<string, ChangeId> {
     }))
 }
 
+/** Asked for so often that starting git each time took a tenth of a session. Git has a ref in a file of its own, or else among the packed ones. */
 export function headOf(lab: LibraryLab): ChangeId {
-    const head = refs(lab).get(MAIN)
+    const file = path.join(lab.data, 'journal', MAIN)
+    const head = fs.existsSync(file) ? /^([0-9a-f]{40})\n$/.exec(fs.readFileSync(file, 'utf8'))?.[1] : refs(lab).get(MAIN)
     if (head === undefined) {
         throw new Error(`The journal of ${lab.root} has no head`)
     }
