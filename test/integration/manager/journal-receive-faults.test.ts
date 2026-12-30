@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import {conflictFile, serializeConflict} from "@/manager/conflict-record"
 import {show} from "@/manager/merge/show"
-import {SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {SampleWrites, ShownSamples, Write} from "@/manager/merge/types"
 import {readWrites} from "@/manager/merge/writes"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {ChangeId, Content, SampleId, SampleRecord} from "@/manager/types"
@@ -58,7 +58,7 @@ async function expectRefused(details: unknown, message = ''): Promise<void> {
 }
 
 /** Commits to b, without any check, whatever turns what it shows into this. */
-async function commitShown(shown: Shown, options?: RawOptions): Promise<ChangeId> {
+async function commitShown(shown: ShownSamples, options?: RawOptions): Promise<ChangeId> {
     const before = await b.shown()
     const files: Record<string, string | null> = {}
     for (const id of new Set([...before.records.keys(), ...shown.records.keys()])) {

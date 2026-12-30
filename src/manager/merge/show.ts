@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from "node:util"
 import {ManagerError} from "@/manager/errors"
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
-import {ConflictEntry, Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {ConflictEntry, Field, SampleWrites, ShownSamples, Write} from "@/manager/merge/types"
 import {isLive, lowestPath, readWrites} from "@/manager/merge/writes"
 import {ancestors, pathKey} from "@/manager/paths"
 import {Content, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -80,7 +80,7 @@ export function findCopy(samples: ReadonlyMap<SampleId, SampleWrites>, source: S
  * What the owner sees of a library, worked out only from the writes that no later change has replaced, so that
  * machines with the same writes show the same. Nothing with a live write is out of sight.
  */
-export function show(samples: ReadonlyMap<SampleId, SampleWrites>): Shown {
+export function show(samples: ReadonlyMap<SampleId, SampleWrites>): ShownSamples {
     const records = new Map<SampleId, SampleRecord>()
     const conflicts = new Map<SampleId, ConflictEntry>()
 
@@ -155,7 +155,7 @@ export function show(samples: ReadonlyMap<SampleId, SampleWrites>): Shown {
 }
 
 /** The samples of a library that are not shown as its own writes would have them. There are none in a sound one. */
-export function findMisshown(shown: Shown): readonly SampleRecord[] {
+export function findMisshown(shown: ShownSamples): readonly SampleRecord[] {
     const expected = show(readWrites(shown))
     const wrong: SampleRecord[] = []
     for (const [id, record] of new Map([...expected.records, ...shown.records])) {

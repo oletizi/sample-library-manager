@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from "node:util"
 import {ManagerError} from "@/manager/errors"
 import {conflictName} from "@/manager/merge/conflict-names"
 import {show} from "@/manager/merge/show"
-import {ConflictEntry, Field, SampleWrites, Shown, ShownDelta} from "@/manager/merge/types"
+import {ConflictEntry, Field, SampleWrites, ShownSamples, ShownDelta} from "@/manager/merge/types"
 import {alteredFields, FIELDS, isLive, loneWrites, lowestPath, readWrites} from "@/manager/merge/writes"
 import {ancestors, pathKey} from "@/manager/paths"
 import {SampleId, SampleRecord} from "@/manager/types"
@@ -21,7 +21,7 @@ interface Settling {
     count(): number
 }
 
-function startSettling(before: Shown, wanted: readonly SampleRecord[]): Settling {
+function startSettling(before: ShownSamples, wanted: readonly SampleRecord[]): Settling {
     const samples = readWrites(before)
     const expected = new Map(before.records)
     wanted.forEach(record => expected.set(record.id, record))
@@ -69,7 +69,7 @@ function isShownAs(a: SampleRecord | undefined, b: SampleRecord | undefined): bo
     return a !== undefined && b !== undefined && alteredFields(a, b).length === 0
 }
 
-function deltaBetween(before: Shown, after: Shown): ShownDelta {
+function deltaBetween(before: ShownSamples, after: ShownSamples): ShownDelta {
     const conflicts = new Map<SampleId, ConflictEntry | null>()
     for (const [id, entry] of after.conflicts) {
         if (!isDeepStrictEqual(before.conflicts.get(id), entry)) {
@@ -97,7 +97,7 @@ function deltaBetween(before: Shown, after: Shown): ShownDelta {
  * Every sample that is wrong in a round is written, though another write of the same round might have put it right.
  * So now and then a conflict ends that could have been left alone. What is shown is right all the same.
  */
-function finish(before: Shown, settling: Settling): ShownDelta {
+function finish(before: ShownSamples, settling: Settling): ShownDelta {
     const {samples, expected} = settling
     for (;;) {
         const now = show(samples)
@@ -125,7 +125,7 @@ function finish(before: Shown, settling: Settling): ShownDelta {
  * sees nothing else change: where the change would let something else be shown, what was shown is written too, and
  * so the conflicts that it touches are settled as they were shown.
  */
-export function settleChange(before: Shown, wanted: readonly SampleRecord[]): ShownDelta {
+export function settleChange(before: ShownSamples, wanted: readonly SampleRecord[]): ShownDelta {
     const ids = new Set<SampleId>()
     for (const {id} of wanted) {
         if (ids.has(id)) {
@@ -146,7 +146,7 @@ export function settleChange(before: Shown, wanted: readonly SampleRecord[]): Sh
  * The samples whose conflicts end with those of the given ones: their copies, their sources, and whatever wants the
  * same name as one of these, or has a name that one of these needs as a folder.
  */
-function involved({records, conflicts}: Shown, samples: ReadonlyMap<SampleId, SampleWrites>,
+function involved({records, conflicts}: ShownSamples, samples: ReadonlyMap<SampleId, SampleWrites>,
                   ids: ReadonlySet<SampleId>): ReadonlySet<SampleId> {
     const sources = new Set<SampleId>()
     for (const id of ids) {
@@ -191,7 +191,7 @@ function involved({records, conflicts}: Shown, samples: ReadonlyMap<SampleId, Sa
  * What to record to end the conflicts of these samples as they are shown, with those of their copies and sources, and
  * of the samples that they share a contested name with. No record changes.
  */
-export function settleAsShown(before: Shown, ids: ReadonlySet<SampleId>): ShownDelta {
+export function settleAsShown(before: ShownSamples, ids: ReadonlySet<SampleId>): ShownDelta {
     const settling = startSettling(before, [])
     for (const id of involved(before, settling.samples, ids)) {
         const {copyOf, path, content, state} = before.conflicts.get(id) ?? {id}

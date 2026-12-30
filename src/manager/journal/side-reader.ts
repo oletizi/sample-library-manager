@@ -1,11 +1,12 @@
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {changesSince, LoggedChange} from "@/manager/journal/altered-files"
-import {CONFLICTS, Entry, Kind, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
+import {CONFLICTS, Entry, HOLDINGS, isIn, Kind, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
 import {lookedUp} from "@/manager/journal/sample-reader"
+import {newestRules} from "@/manager/journal/written-rules"
 import {Side} from "@/manager/merge/merge"
-import {ConflictEntry, Field, Shown} from "@/manager/merge/types"
+import {ConflictEntry, Field, ShownSamples} from "@/manager/merge/types"
 import {writtenFields} from "@/manager/merge/writes"
 import {UUID} from "@/manager/record"
 import {ChangeId, SampleId, SampleRecord} from "@/manager/types"
@@ -44,11 +45,14 @@ function* alteredSamples(changes: readonly LoggedChange[]): Generator<Altered> {
     for (const change of changes) {
         const ids = new Set<SampleId>()
         for (const file of change.files.keys()) {
+            if (isIn(HOLDINGS, file)) {
+                continue
+            }
             const id = path.posix.basename(file)
             // The ID becomes part of the names that git is asked for.
             if (!UUID.test(id) || (file !== RECORDS.fileOf(id) && file !== CONFLICTS.fileOf(id))) {
                 throw new ManagerError('BAD_RECORD',
-                    `Change ${change.id} alters ${JSON.stringify(file)}, which is neither a record nor a conflict entry`, [file])
+                    `Change ${change.id} alters ${JSON.stringify(file)}, which is no record, conflict entry or file of rules`, [file])
             }
             ids.add(id)
         }
@@ -63,7 +67,7 @@ function* alteredSamples(changes: readonly LoggedChange[]): Generator<Altered> {
 
 /**
  * One side of a merge: the library at `head`, the ordinary changes that `other` lacks, and for each sample and field
- * the newest of those that wrote it. Merges are left out, as they write nothing, but not what they brought.
+ * the newest of those that wrote it, and so for the rules of each machine. Merges are left out, as they write nothing, but not what they brought.
  */
 export async function readSide(git: Git, head: ChangeId, other: ChangeId): Promise<Side> {
     const changes = await changesSince(git, [other], head, ['--no-merges'])
@@ -87,7 +91,7 @@ export async function readSide(git: Git, head: ChangeId, other: ChangeId): Promi
             ? new Map() : new Map([[id, readEntry(kind, version, bytes)]])
     }
 
-    function shown(id: SampleId, record: Wanted | null, entry: Wanted | null): Shown {
+    function shown(id: SampleId, record: Wanted | null, entry: Wanted | null): ShownSamples {
         return {
             records: parsed<SampleRecord>(RECORDS, id, record),
             conflicts: parsed<ConflictEntry>(CONFLICTS, id, entry),
@@ -109,5 +113,8 @@ export async function readSide(git: Git, head: ChangeId, other: ChangeId): Promi
             }
         }
     }
-    return {shown: await readShown(git, head), own: new Set(changes.map(({id}) => id)), newest}
+    return {
+        shown: await readShown(git, head), own: new Set(changes.map(({id}) => id)), newest,
+        holdings: await newestRules(git, changes),
+    }
 }

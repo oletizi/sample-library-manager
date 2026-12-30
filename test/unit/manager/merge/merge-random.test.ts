@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from "node:util"
 import {findClashes, pathKey} from "@/manager/paths"
 import {ChangeId, LibraryPath, SampleId} from "@/manager/types"
 import {EMPTY, startHistory, State} from "./merge-fixtures"
-import {CONTENTS, randomChange, startGraph} from "./random-change"
+import {CONTENTS, randomChange, randomRules, startGraph} from "./random-change"
 import {generator, pick} from "./random-library"
 import {seedsFrom} from "./seeds"
 
@@ -13,7 +13,7 @@ const KINDS = ['added', 'edited', 'moved', 'folder moved', 'deleted', 'brought b
     'edited twice', 'edited and deleted', 'moved to two places', 'contested name', 'identical at one path',
     'names that differ only in spelling', 'one content written twice', 'one copy settled twice',
     'machine away for most of the run', 'both sides have changes', 'nothing new to merge', 'criss-cross merge',
-    'copy dropped by a merge']
+    'copy dropped by a merge', 'rules on both sides', 'rules removed']
 
 type History = ReturnType<typeof startHistory>
 
@@ -64,6 +64,8 @@ function check(history: History, state: State, settled: Settled, kinds: Set<stri
 
 function run(seed: number, kinds: Set<string>): void {
     const random = generator(seed)
+    // Of its own, so that the seeds go on giving the same samples and merges.
+    const choices = generator(-seed)
     const history = startHistory(`${seed}`)
     const settled: Settled = new Map()
     const graph = startGraph()
@@ -82,6 +84,7 @@ function run(seed: number, kinds: Set<string>): void {
         kinds.add(isMerge ? 'both sides have changes' : 'nothing new to merge')
         if (isMerge && graph.isCrissCross(a, b)) kinds.add('criss-cross merge')
         const merged = history.merge(a, b)
+        if ([history.sideOf(a, b), history.sideOf(b, a)].every(({holdings}) => holdings.size > 0)) kinds.add('rules on both sides')
         if ([...a.shown.records.keys()].some(id => !merged.shown.records.has(id))) kinds.add('copy dropped by a merge')
         check(history, merged, settled, kinds)
         if (!isMerge) {
@@ -101,6 +104,14 @@ function run(seed: number, kinds: Set<string>): void {
             if (other !== at && !isAway) {
                 machines[at] = merge(machine, machines[other])
             }
+            continue
+        }
+        if (choices(8) === 0) {
+            const name = `machine-${at}`
+            const rules = randomRules(choices, machine.shown.holdings.get(name))
+            machines[at] = history.hold(machine, name, rules)
+            graph.add(machines[at], machine)
+            if (rules === null) kinds.add('rules removed')
             continue
         }
         const conflicted = [...machine.shown.conflicts.keys()]
@@ -133,7 +144,7 @@ function run(seed: number, kinds: Set<string>): void {
         }
         results.push(pool[0])
     }
-    const [first, ...others] = results.map(({shown: {records, conflicts}}) => [[...records], [...conflicts]])
+    const [first, ...others] = results.map(({shown: {records, conflicts, holdings}}) => [[...records], [...conflicts], holdings])
     if (others.some(other => !isDeepStrictEqual(other, first))) {
         throw new Error('Merge orders disagree')
     }

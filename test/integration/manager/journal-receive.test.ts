@@ -2,6 +2,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {conflictFile, serializeConflict} from "@/manager/conflict-record"
+import {FORMAT} from "@/manager/journal/format"
 import {mergeHistory} from "@/manager/merge/history-merger"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {SampleId, SampleRecord} from "@/manager/types"
@@ -131,22 +132,24 @@ describe('refuses received records, entries or messages that cannot be read', ()
 
     it.each<[string, Record<string, string | null>]>([
         ['another file', {'hooks/post-update': 'x'}],
-        ['another format', {format: '3\n'}],
-        ['the earlier format', {format: '1\n'}],
+        ['a later format', {format: '4\n'}],
+        ['an earlier format', {format: '2\n'}],
+        ['the first format', {format: '1\n'}],
         ['a removed record', {[journalFile(S)]: null}],
     ])('%s', async (_, files) => {
         await b.commitRaw(files)
         await expectRefused()
         if ('format' in files) {
             // Set back, the head is in our format, but the changes between are not.
-            await b.commitRaw({format: '2\n'})
+            await b.commitRaw({format: FORMAT})
             await expectRefused()
         }
     })
 
-    it('says so if the journal is of the earlier format', async () => {
-        await b.commitRaw({format: '1\n'})
-        await expect(a.receive(b)).rejects.toMatchObject({message: expect.stringContaining('made by an earlier version')})
+    it.each(['1', '2'])('says so if the journal is of the earlier format %s', async format => {
+        await b.commitRaw({format: `${format}\n`})
+        await expect(a.receive(b)).rejects.toMatchObject(
+            {message: expect.stringMatching(new RegExp(`made by an earlier version.*in format ${format},`))})
     })
 
     it('a record that is a link or can be executed', async () => {

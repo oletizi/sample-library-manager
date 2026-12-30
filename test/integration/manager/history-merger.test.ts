@@ -71,7 +71,7 @@ it('merges two that have both changed; each then reaches the same records and en
     const {head, result} = await a.pull(b)
     expect(result).toBe('merged')
     expect((await a.journal.changes())[0]).toMatchObject({id: head, kind: 'merge', parents: [mine, others]})
-    const {records, conflicts} = await a.shown()
+    const {records, conflicts, holdings} = await a.shown()
     expect(records.get(T)).toEqual(sample(T, 'moved.wav'))
     expect(records.size).toBe(3)                      // With the copy that keeps the other version.
     expect(conflicts.get(S)?.content?.map(({change}) => change)).toEqual([mine, others].sort())
@@ -80,13 +80,13 @@ it('merges two that have both changed; each then reaches the same records and en
     await apart.pull(b)
     expect((await apart.pull(c)).result).toBe('nothing-new')
     await c.pull(a)
-    expect(await c.shown()).toEqual({records, conflicts})
+    expect(await c.shown()).toEqual({records, conflicts, holdings})
     await apart.change(sample(U, 'u.wav'))
     expect((await apart.pull(a)).result).toBe('merged')
     const all = await apart.shown()
     expect([all.records.size, all.conflicts]).toEqual([4, conflicts])
     expect(await b.pull(a)).toEqual({head, result: 'forwarded'})
-    expect(await b.shown()).toEqual({records, conflicts})
+    expect(await b.shown()).toEqual({records, conflicts, holdings})
     expect(await a.journal.problems()).toEqual([])
 })
 
@@ -168,6 +168,7 @@ it('reads a conflict that was settled as shown, where the entry changes and the 
             [S, newestOf({content: settled, state: settled})],
             [copy, newestOf({path: settled, content: settled, state: settled})],
         ]),
+        holdings: new Map(),
     })
     // One that has the conflict and has changed something else does not bring it back.
     await c.change(sample(U, 'u.wav'))
@@ -189,6 +190,7 @@ it('reads the writes of samples that came in through an earlier merge', async ()
             [T, newestOf({path: moved})],
             [U, newestOf({path: added, content: added, state: added})],
         ]),
+        holdings: new Map(),
     })
     // So another edit of S meets that one, not the merge.
     const rival = await c.change(sample(S, 'k.wav', '3'))

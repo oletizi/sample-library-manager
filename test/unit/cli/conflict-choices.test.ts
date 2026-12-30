@@ -3,7 +3,7 @@ import {Choice, choicesFor, Step} from "@/cli/conflict-choices"
 import {describeConflicts, resolveUnder} from "@/manager/conflicts"
 import {settleChange} from "@/manager/merge/settle"
 import {show} from "@/manager/merge/show"
-import {Shown} from "@/manager/merge/types"
+import {ShownSamples} from "@/manager/merge/types"
 import {isUnder} from "@/manager/paths"
 import {planDelete, planMove} from "@/manager/planner"
 import {Conflict, LibraryPath, SampleRecord} from "@/manager/types"
@@ -15,9 +15,9 @@ import {inputOf, scanOf} from "../manager/plan-fixtures"
 /** CHOICE_SEEDS=<first>:<count> runs other seeds than the usual ones. */
 const [FIRST, RUNS] = seedsFrom('CHOICE_SEEDS', '1:600')
 
-const live = ({records}: Shown): SampleRecord[] => [...records.values()].filter(({deleted}) => !deleted)
+const live = ({records}: ShownSamples): SampleRecord[] => [...records.values()].filter(({deleted}) => !deleted)
 
-function carryOut(shown: Shown, step: Step, unused: LibraryPath): Shown {
+function carryOut(shown: ShownSamples, step: Step, unused: LibraryPath): ShownSamples {
     if (step.command === 'record') {
         throw new Error('There is no edit to record')
     }
@@ -44,7 +44,7 @@ it('everything offered can be done, and ends the conflict that it is offered for
         const shown = show(randomLibrary(generator(seed)))
         const all = describeConflicts(shown)
         for (const conflict of all) {
-            const count = (now: Shown): number => describeConflicts(now).filter(({kind}) => kind === conflict.kind).length
+            const count = (now: ShownSamples): number => describeConflicts(now).filter(({kind}) => kind === conflict.kind).length
             const choices: readonly Choice[] = choicesFor(conflict, {samples: live(shown), scan: scanOf(), folders: new Map(), skipped: new Set()})
             for (const {label, steps} of choices) {
                 try {

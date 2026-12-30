@@ -15,7 +15,7 @@ import {LibraryStatus, readStatus} from "@/manager/library-status"
 import {withLock} from "@/manager/lock"
 import {loadMachine, saveMachine} from "@/manager/machine-file"
 import {settleChange} from "@/manager/merge/settle"
-import {Shown, ShownDelta} from "@/manager/merge/types"
+import {ShownSamples, ShownDelta} from "@/manager/merge/types"
 import {createMerging, MergeResult, receiveFrom} from "@/manager/merging"
 import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {
@@ -280,7 +280,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
     }
 
     /** What to record for a plan. A resolve that would not end just what its plan tells is refused, as it is final. */
-    function settledFor({operation, meta, settles: planned}: Plan, before: Shown, changed: readonly SampleRecord[]): ShownDelta {
+    function settledFor({operation, meta, settles: planned}: Plan, before: ShownSamples, changed: readonly SampleRecord[]): ShownDelta {
         if (operation.kind !== 'resolve') {
             return settleChange(before, changed)
         }

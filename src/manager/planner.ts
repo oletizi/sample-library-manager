@@ -2,6 +2,7 @@ import path from "node:path"
 import {resolveUnder} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
+import {FolderMove} from "@/manager/holding/follow"
 import {Occupancy} from "@/manager/occupancy"
 import {ConflictEntry} from "@/manager/merge/types"
 import {findClashes, isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
@@ -41,6 +42,7 @@ export interface PlanParts {
     readonly metadata?: SkippedMetadata
     readonly target?: ChangeId
     readonly path?: LibraryPath
+    readonly moved?: FolderMove
     readonly settles?: readonly Conflict[]
     readonly uncertain?: readonly LibraryPath[]
     readonly comparison?: Comparison
@@ -59,7 +61,7 @@ export function conflictCount(count: number): string {
 
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
     const {
-        kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = [], uncertain = [],
+        kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, moved, settles = [], uncertain = [],
         comparison = null, sources = [], metadata = NO_METADATA,
     } = parts
     const meta: ChangeMeta = {
@@ -67,6 +69,7 @@ export function assemblePlan(operation: Operation, input: PlanInput, parts: Plan
         ...(target === undefined ? {} : {target}),
         ...(folder === undefined ? {} : {path: folder}),
         ...(settles.length === 0 ? {} : {settled: settles}),
+        ...(moved === undefined ? {} : {moved}),
     }
     return {
         operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain, comparison, sources, ...metadata,
@@ -152,7 +155,8 @@ export function planMove(op: OperationOf<'move'>, input: PlanInput): DraftPlan {
         throw new ManagerError('NOTHING_TO_DO', `Everything is at ${JSON.stringify(to)} already`, [to])
     }
     requireRoom(input, deltas.map(d => d.after))
-    return assemblePlan(op, input, {kind: 'move', deltas, summary: `Move ${from} to ${to} (${samples(deltas.length)})`})
+    return assemblePlan(op, input,
+        {kind: 'move', deltas, moved: {from, to}, summary: `Move ${from} to ${to} (${samples(deltas.length)})`})
 }
 
 export function planDelete(op: OperationOf<'delete'>, input: PlanInput): DraftPlan {

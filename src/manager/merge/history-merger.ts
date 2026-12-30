@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from "node:util"
+import {Rules} from "@/manager/holding/rules"
 import {Journal} from "@/manager/journal/git-journal"
 import {mergeSides} from "@/manager/merge/merge"
 import {ConflictEntry, Shown, ShownDelta} from "@/manager/merge/types"
@@ -22,9 +23,17 @@ function deltaTo(ours: Shown, merged: Shown): ShownDelta {
             conflicts.set(id, null)
         }
     }
+    const holdings = new Map<string, Rules | null>()
+    for (const machine of new Set([...ours.holdings.keys(), ...merged.holdings.keys()])) {
+        const rules = merged.holdings.get(machine) ?? null
+        if (!isDeepStrictEqual(ours.holdings.get(machine) ?? null, rules)) {
+            holdings.set(machine, rules)
+        }
+    }
     return {
         records: [...merged.records.values()].filter(record => !isDeepStrictEqual(ours.records.get(record.id), record)),
         conflicts,
+        holdings,
         dropped: [...ours.records.keys()].filter(id => !merged.records.has(id)),
     }
 }

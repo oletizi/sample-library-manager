@@ -1,7 +1,7 @@
 import {describeConflicts, isConflictUnder, resolveUnder} from "@/manager/conflicts"
 import {copyId} from "@/manager/merge/conflict-names"
 import {show} from "@/manager/merge/show"
-import {SampleWrites, Shown} from "@/manager/merge/types"
+import {SampleWrites, ShownSamples} from "@/manager/merge/types"
 import {planResolve} from "@/manager/planner"
 import {Conflict} from "@/manager/types"
 import {C1, C2, C3, HIGH, LOW, MIDDLE, sample} from "./merge/show-fixtures"
@@ -18,7 +18,7 @@ const V = 'dddddddd-0000-4000-8000-000000000004'
 const [FIRST, RUNS] = seedsFrom('CONFLICT_SEEDS', '1:600')
 const COPY = 'k (conflict 9c0d1e2f).wav'
 
-function library(samples: Record<string, SampleWrites>): Shown {
+function library(samples: Record<string, SampleWrites>): ShownSamples {
     return show(new Map(Object.entries(samples)))
 }
 

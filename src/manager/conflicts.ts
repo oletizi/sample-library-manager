@@ -3,7 +3,7 @@ import {ManagerError} from "@/manager/errors"
 import {Journal} from "@/manager/journal/git-journal"
 import {settleAsShown} from "@/manager/merge/settle"
 import {findCopy} from "@/manager/merge/show"
-import {ConflictEntry, SampleWrites, Shown, ShownDelta} from "@/manager/merge/types"
+import {ConflictEntry, SampleWrites, ShownSamples, ShownDelta} from "@/manager/merge/types"
 import {isLive, lowestPath, readWrites} from "@/manager/merge/writes"
 import {ancestors, isUnder, pathKey} from "@/manager/paths"
 import {Conflict, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -30,7 +30,7 @@ function bad(id: SampleId, problem: string): ManagerError {
 }
 
 /** Who has each of these names: the sample at that path or, if it is a folder, the first sample in it. */
-function findHolders(records: Shown['records'], names: ReadonlySet<string>): ReadonlyMap<string, LibraryPath> {
+function findHolders(records: ShownSamples['records'], names: ReadonlySet<string>): ReadonlyMap<string, LibraryPath> {
     const holders = new Map<string, LibraryPath>()
     if (names.size === 0) {
         return holders
@@ -61,7 +61,7 @@ interface Contested {
 }
 
 /** Leaves out the copies, which their source tells of, and samples that are deleted whichever write counts. */
-function findContested({records, conflicts}: Shown, samples: ReadonlyMap<SampleId, SampleWrites>): readonly Contested[] {
+function findContested({records, conflicts}: ShownSamples, samples: ReadonlyMap<SampleId, SampleWrites>): readonly Contested[] {
     const found: Contested[] = []
     for (const [id, entry] of conflicts) {
         const [record, writes] = [records.get(id), samples.get(id)]
@@ -72,7 +72,7 @@ function findContested({records, conflicts}: Shown, samples: ReadonlyMap<SampleI
     return found
 }
 
-function findConflicts(shown: Shown): readonly Found[] {
+function findConflicts(shown: ShownSamples): readonly Found[] {
     if (shown.conflicts.size === 0) {
         return []
     }
@@ -140,7 +140,7 @@ function findConflicts(shown: Shown): readonly Found[] {
 }
 
 /** What the owner is to be told of, sorted by path. Writes that say the same are no conflict, whoever made them. */
-export function describeConflicts(shown: Shown): readonly Conflict[] {
+export function describeConflicts(shown: ShownSamples): readonly Conflict[] {
     return findConflicts(shown).map(({conflict}) => conflict)
 }
 
@@ -176,7 +176,7 @@ export interface Resolution {
  * Accepts what is shown at or below a path. Conflicts elsewhere can end with those, if they share a name or a sample.
  * Which ones do is told by comparing the library before and after, so none can end unnoticed.
  */
-export function resolveUnder(shown: Shown, folder: LibraryPath): Resolution {
+export function resolveUnder(shown: ShownSamples, folder: LibraryPath): Resolution {
     const before = findConflicts(shown)
     const chosen = before.filter(({conflict}) => isConflictUnder(conflict, folder))
     const changed = settleAsShown(shown, new Set(chosen.map(({id}) => id)))

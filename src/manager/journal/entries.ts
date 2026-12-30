@@ -2,12 +2,15 @@ import path from "node:path"
 import {TextDecoder} from "node:util"
 import {conflictFile, parseConflict} from "@/manager/conflict-record"
 import {ManagerError} from "@/manager/errors"
+import {parseRules} from "@/manager/holding/rules-file"
+import {Rules} from "@/manager/holding/rules"
+import {isMachineId} from "@/manager/journal/change-meta"
 import {batchObjects, Git} from "@/manager/journal/git"
 import {ConflictEntry, Shown} from "@/manager/merge/types"
 import {journalFile, parseRecord} from "@/manager/record"
 import {ChangeId, SampleId, SampleRecord} from "@/manager/types"
 
-/** A file in the journal that should hold a record or a conflict entry. */
+/** A file in the journal that should hold a record, a conflict entry or the rules of a machine. */
 export interface Entry {
     readonly file: string
     readonly mode: string
@@ -15,18 +18,36 @@ export interface Entry {
     readonly oid: string
 }
 
-/** One kind of text that the journal keeps for samples, in a folder of its own. */
+/** One kind of text that the journal keeps, for samples or for machines, in a folder of its own. */
 export interface Kind<T> {
     readonly folder: string
     readonly title: string
-    fileOf(id: SampleId): string
-    parse(id: SampleId, text: string): T
+    /** How many names the path of a file has. */
+    readonly depth: number
+    fileOf(id: string): string
+    parse(id: string, text: string): T
 }
 
 export const RECORDS: Kind<SampleRecord> =
-    {folder: 'records', title: 'record', fileOf: journalFile, parse: parseRecord}
+    {folder: 'records', title: 'record', depth: 4, fileOf: journalFile, parse: parseRecord}
 export const CONFLICTS: Kind<ConflictEntry> =
-    {folder: 'conflicts', title: 'conflict entry', fileOf: conflictFile, parse: parseConflict}
+    {folder: 'conflicts', title: 'conflict entry', depth: 4, fileOf: conflictFile, parse: parseConflict}
+
+function parseRulesOf(machine: string, text: string): Rules {
+    if (!isMachineId(machine)) {
+        throw new ManagerError('BAD_RECORD', `Bad rules: ${JSON.stringify(machine)} is not the ID of a machine`, [machine])
+    }
+    return parseRules(machine, text)
+}
+
+/** The machine whose rules are in a file. */
+export function machineOf(file: string): string {
+    return path.posix.basename(file)
+}
+
+/** The rules of each machine that does not hold everything, by its ID. */
+export const HOLDINGS: Kind<Rules> =
+    {folder: 'holdings', title: 'file of rules', depth: 2, fileOf: machine => `holdings/${machine}`, parse: parseRulesOf}
 
 export function isIn({folder}: Kind<unknown>, file: string): boolean {
     return file.startsWith(`${folder}/`)
@@ -89,15 +110,18 @@ export async function readFolder<T extends {readonly id: SampleId}>(
 export async function readShown(git: Git, commit: ChangeId): Promise<Shown> {
     const records = new Map<SampleId, SampleRecord>()
     const conflicts = new Map<SampleId, ConflictEntry>()
-    const entries = await listFolders(git, commit, RECORDS.folder, CONFLICTS.folder)
+    const holdings = new Map<string, Rules>()
+    const entries = await listFolders(git, commit, RECORDS.folder, CONFLICTS.folder, HOLDINGS.folder)
     for (const [entry, bytes] of await readObjects(git, entries)) {
         if (isIn(RECORDS, entry.file)) {
             const record = readEntry(RECORDS, entry, bytes)
             records.set(record.id, record)
+        } else if (isIn(HOLDINGS, entry.file)) {
+            holdings.set(machineOf(entry.file), readEntry(HOLDINGS, entry, bytes))
         } else {
             const conflict = readEntry(CONFLICTS, entry, bytes)
             conflicts.set(conflict.id, conflict)
         }
     }
-    return {records, conflicts}
+    return {records, conflicts, holdings}
 }

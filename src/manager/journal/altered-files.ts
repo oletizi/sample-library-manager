@@ -27,6 +27,41 @@ export const ALTERED = /^\n?:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*$/
 const NO_FILE = '000000'
 const FOLDER = '040000'
 
+/** A file that is not the same in a merge as in its second parent. */
+export interface DifferingFile {
+    readonly merge: LoggedChange
+    /** The file in the merge, which is of no use if it is missing there. */
+    readonly entry: Entry
+}
+
+/** The files in one folder that differ between a merge and its second parent, all or in a way that git's filter names. */
+export async function differingFromSecond(git: Git, merges: readonly LoggedChange[], folder: string,
+                                          filter?: string): Promise<readonly DifferingFile[]> {
+    if (merges.length === 0) {
+        return []
+    }
+    const byId = new Map(merges.map(merge => [merge.id, merge]))
+    const out = await git.run(['diff-tree', '--stdin', '-r', '-z', '--raw', '--no-abbrev', '--no-renames',
+        ...filter === undefined ? [] : [`--diff-filter=${filter}`], '--', folder],
+        merges.map(({id, parents}) => `${id} ${parents[1]}\n`))
+    const parts = out.toString().split('\0').filter(text => text !== '')
+    const found: DifferingFile[] = []
+    let id: ChangeId = ''
+    for (let at = 0; at < parts.length; at++) {
+        const altered = ALTERED.exec(parts[at])
+        if (altered === null) {
+            id = parts[at]
+            continue
+        }
+        const merge = byId.get(id)
+        if (merge === undefined) {
+            throw new ManagerError('BAD_RECORD', `Cannot read what git tells of the merges: ${JSON.stringify(id)}`, [id])
+        }
+        found.push({merge, entry: {file: parts[++at], mode: altered[2], oid: altered[4]}})
+    }
+    return found
+}
+
 /** Changes, each with those it was made from. */
 export type Parents = ReadonlyMap<ChangeId, readonly ChangeId[]>
 

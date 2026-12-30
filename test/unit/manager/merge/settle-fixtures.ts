@@ -1,13 +1,13 @@
 import {isDeepStrictEqual} from "node:util"
 import {settleChange} from "@/manager/merge/settle"
 import {show} from "@/manager/merge/show"
-import {ConflictEntry, Field, SampleWrites, Shown, ShownDelta, Write} from "@/manager/merge/types"
+import {ConflictEntry, Field, SampleWrites, ShownSamples, ShownDelta, Write} from "@/manager/merge/types"
 import {readWrites, writtenFields} from "@/manager/merge/writes"
 import {SampleId, SampleRecord} from "@/manager/types"
 
 export const FIELDS: readonly Field[] = ['path', 'content', 'state']
 
-export function applied({records, conflicts}: Shown, delta: ShownDelta): Shown {
+export function applied({records, conflicts}: ShownSamples, delta: ShownDelta): ShownSamples {
     const nextRecords = new Map(records)
     const nextConflicts = new Map(conflicts)
     delta.records.forEach(record => nextRecords.set(record.id, record))
@@ -22,7 +22,7 @@ export function applied({records, conflicts}: Shown, delta: ShownDelta): Shown {
 }
 
 /** The fields that each sample or copy of a library is told to have written, without those that wrote none. */
-export function allWritten(before: Shown, after: Shown): Map<SampleId, Set<Field>> {
+export function allWritten(before: ShownSamples, after: ShownSamples): Map<SampleId, Set<Field>> {
     return new Map([...after.records.keys()].map(id => [id, new Set(writtenFields(before, after, id))] as const)
         .filter(([, fields]) => fields.size > 0))
 }
@@ -44,7 +44,7 @@ function differing<T>(before: ReadonlyMap<SampleId, T>, after: ReadonlyMap<Sampl
  * What must hold after every change: the owner sees what they saw before, with what they asked for put in; a field
  * that was not written keeps its writes, and one that was has a single write; and the delta says what differs, no more.
  */
-export function expectOnlyAsked(before: Shown, wanted: readonly SampleRecord[], delta: ShownDelta): Shown {
+export function expectOnlyAsked(before: ShownSamples, wanted: readonly SampleRecord[], delta: ShownDelta): ShownSamples {
     const after = applied(before, delta)
     expectSame(after.records, new Map([...before.records, ...wanted.map(record => [record.id, record] as const)]))
     // The journal holds what these writes show.
@@ -67,7 +67,7 @@ export function expectOnlyAsked(before: Shown, wanted: readonly SampleRecord[], 
     return after
 }
 
-export function changed(before: Shown, ...wanted: readonly SampleRecord[]) {
+export function changed(before: ShownSamples, ...wanted: readonly SampleRecord[]) {
     const delta = settleChange(before, wanted)
     const after = expectOnlyAsked(before, wanted, delta)
     return {delta, after, written: (id: SampleId) => [...writtenFields(before, after, id)].sort()}
@@ -77,7 +77,7 @@ export function changed(before: Shown, ...wanted: readonly SampleRecord[]) {
  * The reference model's `change`, step by step. It keeps count of what it writes, where writtenFields has to read
  * that from the journal.
  */
-export function settleByModel(before: Shown, wanted: readonly SampleRecord[]) {
+export function settleByModel(before: ShownSamples, wanted: readonly SampleRecord[]) {
     const first = readWrites(before)
     const next = new Map<SampleId, SampleWrites>(first)
     const expected = new Map<SampleId, SampleRecord>([...before.records, ...wanted.map(r => [r.id, r] as const)])
@@ -153,7 +153,7 @@ export function settleByModel(before: Shown, wanted: readonly SampleRecord[]) {
     }
 }
 
-function shownValue({records}: Shown, id: SampleId, field: Field): unknown {
+function shownValue({records}: ShownSamples, id: SampleId, field: Field): unknown {
     const record = records.get(id)
     return field === 'state' ? record?.deleted : record?.[field]
 }

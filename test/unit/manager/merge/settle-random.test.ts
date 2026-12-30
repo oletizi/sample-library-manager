@@ -1,6 +1,6 @@
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
 import {show} from "@/manager/merge/show"
-import {SampleState, Shown} from "@/manager/merge/types"
+import {SampleState, ShownSamples} from "@/manager/merge/types"
 import {ancestors, findClashes, isUnder, pathKey, rebase} from "@/manager/paths"
 import {SampleId, SampleRecord} from "@/manager/types"
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
@@ -45,7 +45,7 @@ function crowdedLibrary(random: Random): Library {
 const FREE = ['new.wav', 'N/a.wav', 'N/b.wav', 'N', 'D/new.wav', 'k.wav', 'D', 'D/a.wav']
 
 /** Something the owner could ask for: several samples added, moved, edited, deleted or brought back at once. */
-function randomChange(random: Random, before: Shown, kinds: Set<string>): SampleRecord[] {
+function randomChange(random: Random, before: ShownSamples, kinds: Set<string>): SampleRecord[] {
     const wanted = new Map<SampleId, SampleRecord>()
     const all = [...before.records.values()]
 

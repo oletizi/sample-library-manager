@@ -1,3 +1,5 @@
+import {FolderMove} from "@/manager/holding/follow"
+
 export type SampleId = string        // lower-case UUID
 export type ContentHash = string     // 64 lower-case hex digits
 export type ChangeId = string        // git commit hash
@@ -8,7 +10,7 @@ export interface SampleRecord {
   readonly id: SampleId; readonly path: LibraryPath
   readonly content: Content; readonly deleted: boolean
 }
-export type ChangeKind = 'init' | 'add' | 'edit' | 'move' | 'delete' | 'undo' | 'redo' | 'merge' | 'resolve'
+export type ChangeKind = 'init' | 'add' | 'edit' | 'move' | 'delete' | 'undo' | 'redo' | 'merge' | 'resolve' | 'hold' | 'release'
 /** Something that machines changed without knowing of one another. `path` is where the sample is shown now. */
 export type Conflict =
   | { readonly kind: 'edited-twice'; readonly path: LibraryPath; readonly copies: readonly LibraryPath[] }
@@ -23,6 +25,7 @@ export interface ChangeMeta {
   readonly summary: string; readonly target?: ChangeId; readonly path?: LibraryPath
   readonly from?: string                       // the ID of the machine whose changes a merge took in: always there for one
   readonly settled?: readonly Conflict[]       // what a resolve ended: always there for one, and never empty
+  readonly moved?: FolderMove                  // what a move moved: always there for one
 }
 export interface Change extends ChangeMeta {
   readonly id: ChangeId; readonly at: Date

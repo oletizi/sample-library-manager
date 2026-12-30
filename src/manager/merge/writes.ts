@@ -1,6 +1,6 @@
 import {isDeepStrictEqual} from "node:util"
 import {ManagerError} from "@/manager/errors"
-import {Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {Field, SampleWrites, ShownSamples, Write} from "@/manager/merge/types"
 import {LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 export const FIELDS: readonly Field[] = ['path', 'content', 'state']
@@ -27,7 +27,7 @@ export function loneWrites({path, content, deleted}: SampleRecord): SampleWrites
  * The writes that a library shows the result of. Copies that exist only while a conflict does are left out: they
  * are no samples of their own, and their content is among the writes of their source.
  */
-export function readWrites({records, conflicts}: Shown): Map<SampleId, SampleWrites> {
+export function readWrites({records, conflicts}: ShownSamples): Map<SampleId, SampleWrites> {
     for (const [id, {copyOf}] of conflicts) {
         if (!records.has(id)) {
             throw new ManagerError('BAD_RECORD', `There is a conflict entry but no record for the sample ${id}`, [id])
@@ -65,7 +65,7 @@ export function alteredFields(from: SampleRecord, to: SampleRecord): readonly Fi
  * and those it ended a conflict about. A copy that exists only while a conflict does has written nothing, and one
  * that has become a sample of its own has written everything.
  */
-export function writtenFields(before: Shown, after: Shown, id: SampleId): ReadonlySet<Field> {
+export function writtenFields(before: ShownSamples, after: ShownSamples, id: SampleId): ReadonlySet<Field> {
     const to = after.records.get(id)
     if (to === undefined) {
         throw new ManagerError('BAD_RECORD', `An ordinary change does not leave the sample ${id} without a record`, [id])

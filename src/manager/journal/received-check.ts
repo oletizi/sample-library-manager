@@ -1,18 +1,19 @@
 import path from "node:path"
 import {isDeepStrictEqual} from "node:util"
 import {ManagerError} from "@/manager/errors"
-import {ALTERED, changesSince, LoggedChange, Parents} from "@/manager/journal/altered-files"
+import {changesSince, differingFromSecond, LoggedChange, Parents} from "@/manager/journal/altered-files"
 import {dateOf, parseMeta} from "@/manager/journal/change-meta"
-import {CONFLICTS, Entry, isIn, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
+import {CONFLICTS, Entry, HOLDINGS, isIn, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
+import {checkMergedRules} from "@/manager/journal/merged-rules-check"
 import {KnownObjects, lookedUp, readSamples, SampleAt, SampleReader} from "@/manager/journal/sample-reader"
 import {findMisshown} from "@/manager/merge/show"
-import {ConflictEntry, Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {ConflictEntry, Field, SampleWrites, ShownSamples, Write} from "@/manager/merge/types"
 import {FIELDS, readWrites, writtenFields} from "@/manager/merge/writes"
-import {ChangeId, SampleId} from "@/manager/types"
+import {ChangeId, ChangeMeta, SampleId} from "@/manager/types"
 
 /** The folders of records and entries, and the two levels below each. */
-const FOLDER = /^(?:records|conflicts)(?:\/[0-9a-f]{2}){0,2}$/
+const SAMPLE_FOLDER = /^(?:records|conflicts)(?:\/[0-9a-f]{2}){0,2}$/
 /** How many samples are looked up at once, so that a history of many merges does not fill the memory. */
 const AT_ONCE = 20_000
 
@@ -20,22 +21,45 @@ function bad(reason: string, ...details: readonly string[]): ManagerError {
     return new ManagerError('BAD_RECORD', reason, details)
 }
 
-/** Refuses a change that is malformed in itself, whatever its files say. */
-function checkChange({id, parents, seconds, message, files, folders}: LoggedChange): void {
-    const {kind} = parseMeta(id, message)
+/** Refuses a hold or release that does anything but write the rules of its own machine. They can be the same as before. */
+function checkHolding({id, files, folders}: LoggedChange, {kind, machine}: ChangeMeta): void {
+    const own = HOLDINGS.fileOf(machine)
+    const other = [...files.keys(), ...folders.filter(name => name !== HOLDINGS.folder)].find(name => name !== own)
+    if (other !== undefined) {
+        throw bad(`The change ${id} is of kind ${kind}, so it may alter only the folders of its own machine, but it alters `
+            + JSON.stringify(other), id, other)
+    }
+}
+
+/** Refuses a change that is malformed in itself, whatever its files say. `history` has it with all before it. */
+function checkChange(change: LoggedChange, history: Parents): void {
+    const {id, parents, seconds, message, files, folders} = change
+    const meta = parseMeta(id, message)
+    const {kind} = meta
     dateOf(id, seconds)
     if (parents.length !== (kind === 'merge' ? 2 : 1)) {
         throw bad(`The change ${id} is of kind ${kind}, but was made from ${parents.length} others`, id)
     }
+    // Whoever follows moves has to read it.
+    if (meta.target !== undefined && !history.has(meta.target)) {
+        throw bad(`The change ${id} acts on ${meta.target}, which its history does not have`, id, meta.target)
+    }
+    if (kind === 'hold' || kind === 'release') {
+        return checkHolding(change, meta)
+    }
+    const rules = [...files.keys()].find(file => isIn(HOLDINGS, file))
+    if (rules !== undefined && kind !== 'merge') {
+        throw bad(`The change ${id} is of kind ${kind}, but alters ${JSON.stringify(rules)}, as only a hold or a release may`, id, rules)
+    }
     // Git lists no file for an empty folder, but one in the place of a file is in the way of every later change.
-    const folder = folders.find(name => !FOLDER.test(name))
+    const folder = folders.find(name => !SAMPLE_FOLDER.test(name) && !(kind === 'merge' && name === HOLDINGS.folder))
     if (folder !== undefined) {
         throw bad(`The change ${id} has a folder ${JSON.stringify(folder)}, where the format has none`, id, folder)
     }
     for (const [file, {after}] of files) {
         const isRecord = isIn(RECORDS, file)
-        if (!isRecord && !isIn(CONFLICTS, file)) {
-            throw bad(`The change ${id} alters ${JSON.stringify(file)}, which is neither a record nor a conflict entry`, id, file)
+        if (!isRecord && !isIn(CONFLICTS, file) && !isIn(HOLDINGS, file)) {
+            throw bad(`The change ${id} alters ${JSON.stringify(file)}, which is no record, conflict entry or file of rules`, id, file)
         }
         if (after === null && isRecord && kind !== 'merge') {
             throw bad(`The change ${id} removes the record ${file}`, path.posix.basename(file))
@@ -46,7 +70,7 @@ function checkChange({id, parents, seconds, message, files, folders}: LoggedChan
     }
 }
 
-/** Reads every text of a record or entry that the changes brought, and returns the entries. */
+/** Reads every text that the changes brought, and returns the conflict entries. */
 async function readTexts(git: Git, changes: readonly LoggedChange[]): Promise<readonly ConflictEntry[]> {
     const texts = new Map<string, Entry>()
     for (const {files} of changes) {
@@ -60,6 +84,8 @@ async function readTexts(git: Git, changes: readonly LoggedChange[]): Promise<re
     for (const [entry, bytes] of await readObjects(git, [...texts.values()])) {
         if (isIn(RECORDS, entry.file)) {
             readEntry(RECORDS, entry, bytes)
+        } else if (isIn(HOLDINGS, entry.file)) {
+            readEntry(HOLDINGS, entry, bytes)
         } else {
             conflicts.push(readEntry(CONFLICTS, entry, bytes))
         }
@@ -146,7 +172,7 @@ async function checkAlteredEntries(git: Git, changes: readonly LoggedChange[]): 
 }
 
 /** What one change has of a sample: its writes, that it is only a copy, or nothing. */
-function kindOf({records, conflicts}: Shown, id: SampleId): SampleWrites | 'copy' | null {
+function kindOf({records, conflicts}: ShownSamples, id: SampleId): SampleWrites | 'copy' | null {
     if (conflicts.get(id)?.copyOf !== undefined) {
         return 'copy'
     }
@@ -218,31 +244,10 @@ interface DifferingSample extends MergedSample {
 }
 
 /** The samples whose file in one folder differs between a merge and its second parent, in a way that git's filter names. */
-async function differingFromSecond(git: Git, merges: readonly LoggedChange[], folder: string,
-                                   filter: string): Promise<readonly DifferingSample[]> {
-    if (merges.length === 0) {
-        return []
-    }
-    const parentsOf = new Map(merges.map(({id, parents}) => [id, parents]))
-    const out = await git.run(['diff-tree', '--stdin', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', `--diff-filter=${filter}`,
-        '--', folder], merges.map(({id, parents}) => `${id} ${parents[1]}\n`))
-    const parts = out.toString().split('\0').filter(text => text !== '')
-    const found: DifferingSample[] = []
-    let merge: ChangeId = ''
-    for (let at = 0; at < parts.length; at++) {
-        const altered = ALTERED.exec(parts[at])
-        if (altered === null) {
-            merge = parts[at]
-            continue
-        }
-        const parents = parentsOf.get(merge)
-        if (parents === undefined) {
-            throw bad(`Cannot read what git tells of the merges: ${JSON.stringify(merge)}`, merge)
-        }
-        const file = parts[++at]
-        found.push({id: path.posix.basename(file), merge, parents, entry: {file, mode: altered[2], oid: altered[4]}})
-    }
-    return found
+async function samplesNotAsInSecond(git: Git, merges: readonly LoggedChange[], folder: string,
+                                    filter: string): Promise<readonly DifferingSample[]> {
+    return (await differingFromSecond(git, merges, folder, filter))
+        .map(({merge: {id: merge, parents}, entry}) => ({id: path.posix.basename(entry.file), merge, parents, entry}))
 }
 
 /**
@@ -252,7 +257,7 @@ async function differingFromSecond(git: Git, merges: readonly LoggedChange[], fo
  */
 async function copiesKnownToSecond(git: Git, merges: readonly LoggedChange[]): Promise<readonly MergedSample[]> {
     // Lower case leaves out those that are missing from the merge.
-    const differing = await differingFromSecond(git, merges, CONFLICTS.folder, 'd')
+    const differing = await samplesNotAsInSecond(git, merges, CONFLICTS.folder, 'd')
     const texts = new Map(differing.map(({entry}) => [`${entry.oid} ${entry.file}`, entry]))
     const copies = new Set<string>()
     for (const [entry, bytes] of await readObjects(git, [...texts.values()])) {
@@ -287,13 +292,13 @@ async function checkMerges(git: Git, changes: readonly LoggedChange[]): Promise<
     const merges = changes.filter(({parents}) => parents.length === 2)
     const samples = new Map<string, MergedSample>()
     for (const {id: merge, parents, files} of merges) {
-        for (const file of files.keys()) {
+        for (const file of [...files.keys()].filter(name => !isIn(HOLDINGS, name))) {
             const id = path.posix.basename(file)
             samples.set(`${merge} ${id}`, {id, merge, parents})
         }
     }
     const byId = new Map(merges.map(merge => [merge.id, merge]))
-    const lost = await differingFromSecond(git, merges, RECORDS.folder, 'D')
+    const lost = await samplesNotAsInSecond(git, merges, RECORDS.folder, 'D')
     for (const sample of [...lost, ...await copiesKnownToSecond(git, merges)]) {
         samples.set(`${sample.merge} ${sample.id}`, sample)
     }
@@ -306,7 +311,7 @@ async function checkMerges(git: Git, changes: readonly LoggedChange[]): Promise<
  * Refuses a library that is not what its own writes would show: moving forward to it would take it as it is, and with
  * it, say, two samples at one path.
  */
-function checkShown(head: ChangeId, shown: Shown): void {
+function checkShown(head: ChangeId, shown: ShownSamples): void {
     const [wrong] = findMisshown(shown)
     if (wrong !== undefined) {
         throw bad(`The sample ${wrong.id} is not shown after ${head} as its writes would have it`, wrong.id)
@@ -321,12 +326,13 @@ function checkShown(head: ChangeId, shown: Shown): void {
 export async function checkReceived(git: Git, known: readonly string[], head: ChangeId, history: Parents,
                                     scope: 'changes' | 'whole-library'): Promise<void> {
     const changes = await changesSince(git, known, head, ['-t'])
-    changes.forEach(checkChange)
-    // From here on, the name of every file that a change altered is known to be that of a sample's.
+    changes.forEach(change => checkChange(change, history))
+    // From here on, the name of every file that a change altered is known to be that of a sample's or a machine's.
     const entries = await readTexts(git, changes)
     await checkNamedWrites(git, entries, history)
     await checkAlteredEntries(git, changes)
     await checkMerges(git, changes)
+    await checkMergedRules(git, changes, head, history)
     if (scope === 'whole-library') {
         checkShown(head, await readShown(git, head))
     }

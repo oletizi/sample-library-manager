@@ -1,7 +1,7 @@
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
 import * as showing from "@/manager/merge/show"
-import {SampleWrites, Shown} from "@/manager/merge/types"
+import {SampleWrites, ShownSamples} from "@/manager/merge/types"
 import {readWrites, writtenFields} from "@/manager/merge/writes"
 import {rebase} from "@/manager/paths"
 import {SampleId, SampleRecord} from "@/manager/types"
@@ -15,11 +15,11 @@ const V = 'dddddddd-0000-4000-8000-000000000004'
 const EVERY = ['content', 'path', 'state']
 const COPY = copyId(S, HIGH.hash)
 
-function library(samples: Record<SampleId, SampleWrites>): Shown {
+function library(samples: Record<SampleId, SampleWrites>): ShownSamples {
     return showing.show(new Map(Object.entries(samples)))
 }
 
-function recordOf({records}: Shown, id: SampleId): SampleRecord {
+function recordOf({records}: ShownSamples, id: SampleId): SampleRecord {
     const record = records.get(id)
     if (record === undefined) {
         throw new Error(`No record ${id}`)
@@ -28,7 +28,7 @@ function recordOf({records}: Shown, id: SampleId): SampleRecord {
 }
 
 /** The record with something altered. */
-function but(shown: Shown, id: SampleId, altered: Partial<SampleRecord>): SampleRecord {
+function but(shown: ShownSamples, id: SampleId, altered: Partial<SampleRecord>): SampleRecord {
     return {...recordOf(shown, id), ...altered}
 }
 
@@ -170,7 +170,7 @@ describe('many samples that wanted one name', () => {
     const content = (n: number) => ({hash: n.toString(16).padStart(64, '0'), size: n})
     const ids = Array.from({length: 201}, (_, n) => id(n))
 
-    function settled(before: Shown, ...wanted: readonly SampleRecord[]): Shown {
+    function settled(before: ShownSamples, ...wanted: readonly SampleRecord[]): ShownSamples {
         const {after} = changed(before, ...wanted)
         const model = settleByModel(before, wanted)
         expectSame(after, model.after)
@@ -231,7 +231,7 @@ describe('settling as shown', () => {
         [V]: sample({path: 'v.wav', state: [[C1, 'live'], [C2, 'deleted']]}),
     })
 
-    function settled(shown: Shown, ...ids: readonly SampleId[]) {
+    function settled(shown: ShownSamples, ...ids: readonly SampleId[]) {
         const delta = settleAsShown(shown, new Set(ids))
         expect(delta.records).toEqual([])
         const after = expectOnlyAsked(shown, [], delta)

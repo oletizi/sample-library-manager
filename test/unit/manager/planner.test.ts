@@ -19,8 +19,10 @@ describe('planMove', () => {
         ])
         expect(plan.operation).toBe(op)
         expect(plan.expectedHead).toBe(HEAD)
-        expect(plan.meta).toEqual(
-            {version: 1, kind: 'move', machine: 'studio', summary: 'Move drums to Kits/Drums (2 samples)'})
+        expect(plan.meta).toEqual({
+            version: 1, kind: 'move', machine: 'studio', summary: 'Move drums to Kits/Drums (2 samples)',
+            moved: {from: 'drums', to: 'Kits/Drums'},
+        })
         expect([plan.ingests, plan.skipped, plan.needsConfirmation]).toEqual([[], [], false])
     })
 

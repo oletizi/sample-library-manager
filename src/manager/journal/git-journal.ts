@@ -1,11 +1,12 @@
 import {access} from "node:fs/promises"
 import path from "node:path"
-import {conflictFile, serializeConflict} from "@/manager/conflict-record"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
+import {FolderMove} from "@/manager/holding/follow"
 import {FileChange, importStream, Machine, signature} from "@/manager/import-stream"
 import {historyOf} from "@/manager/journal/altered-files"
 import {commitMessage} from "@/manager/journal/change-meta"
+import {changedFiles, requireThere} from "@/manager/journal/changed-files"
 import {FORMAT, readFormat, requireFormat} from "@/manager/journal/format"
 import {createGit, Git, NO_COMMIT, runGit} from "@/manager/journal/git"
 import {HistorySource, pushHistory, SshJournal} from "@/manager/journal/history-source"
@@ -13,10 +14,10 @@ import {BRANCH, CHECKED, entriesOf, JournalReader, SampleVersions} from "@/manag
 import {isInboxRef, temporaryRef} from "@/manager/journal/passing-refs"
 import {checkReceived} from "@/manager/journal/received-check"
 import {acceptHistory, beginFrom, receiveHistory} from "@/manager/journal/receiver"
+import {WrittenRules} from "@/manager/journal/written-rules"
 import {Side} from "@/manager/merge/merge"
 import {ConflictEntry, ShownDelta} from "@/manager/merge/types"
 import {CommandRunner} from "@/manager/process"
-import {journalFile, parseRecord, serializeRecord, UUID} from "@/manager/record"
 import {Change, ChangeId, ChangeMeta, ContentHash, RecordDelta, SampleId, SampleRecord} from "@/manager/types"
 
 export interface Journal {
@@ -32,7 +33,8 @@ export interface Journal {
     /**
      * Records everything given as one change, or nothing. With `mergedWith` the change has that as its second
      * parent, and `changed` is what differs from `expectedHead`. A change of kind merge must have it, and no
-     * other may. Only a merge may drop records. What is dropped or removed must be there.
+     * other may. Only a merge may drop records. What is dropped or removed must be there. Rules are written by a hold or
+     * release, which alters nothing else, or taken over by a merge.
      *
      * The change is checked before the head moves, and is BAD_RECORD if it fails. A merge is checked for all that other
      * machines refuse. An ordinary change is checked only in itself: that its records and entries can be read, and that
@@ -78,6 +80,18 @@ export interface Journal {
     /** One side of the merge of two changes: what `head` has and `other` lacks. */
     side(head: ChangeId, other: ChangeId): Promise<Side>
 
+    /**
+     * What a machine wrote last in the history of `at`, and the change that did; `rules` is empty if it holds everything.
+     * `at` is ours or was received, and is the head if it is not given.
+     */
+    writtenRules(machine: string, at?: ChangeId): Promise<WrittenRules>
+
+    /**
+     * The moves that `head` leads to and `known` does not, each after those that it was made after. Of moves that knew
+     * nothing of each other the order is the same on every machine, also once more history has arrived.
+     */
+    movesSince(known: ChangeId, head: ChangeId): Promise<readonly FolderMove[]>
+
     /** Moves our own history to a change that was received and that contains our head. */
     moveTo(expectedHead: ChangeId, head: ChangeId): Promise<void>
 
@@ -101,41 +115,6 @@ export interface Journal {
      * read. What is left here of a history that was refused is no problem.
      */
     problems(): Promise<readonly string[]>
-}
-
-/** An ID becomes part of a file name. */
-function requireId(id: SampleId): void {
-    if (!UUID.test(id)) {
-        throw new ManagerError('BAD_RECORD', `Not the ID of a sample: ${JSON.stringify(id)}`, [id])
-    }
-}
-
-function* changedFiles({records, conflicts, dropped = []}: ShownDelta): Generator<FileChange> {
-    const seen = new Set<SampleId>()
-    const see = (id: SampleId) => {
-        if (seen.has(id)) {
-            throw new ManagerError('BAD_RECORD', `Two records have the id ${id}`, [id])
-        }
-        seen.add(id)
-    }
-    for (const record of records) {
-        const text = serializeRecord(record)
-        parseRecord(record.id, text)
-        see(record.id)
-        yield [journalFile(record.id), text]
-    }
-    for (const id of dropped) {
-        requireId(id)
-        see(id)
-        yield [journalFile(id), null]
-    }
-    for (const [id, entry] of conflicts) {
-        requireId(id)
-        if (entry !== null && entry.id !== id) {
-            throw new ManagerError('BAD_RECORD', `The conflict entry of ${entry.id} is given for ${id}`, [id])
-        }
-        yield [conflictFile(id), entry === null ? null : serializeConflict(entry)]
-    }
 }
 
 /** A journal kept in a bare git repository: one file per record or conflict entry, and one commit per change. */
@@ -210,7 +189,7 @@ export class GitJournal implements Journal {
             throw new ManagerError('BAD_RECORD', 'Only a merge can remove records', dropped)
         }
         await this.requireHead(expectedHead)
-        await this.requireThere(expectedHead, changed)
+        await requireThere(this.git, expectedHead, changed)
         if (mergedWith === undefined) {
             return this.write([expectedHead], message, changedFiles(changed))
         }
@@ -250,6 +229,14 @@ export class GitJournal implements Journal {
         return this.reader.side(head, other)
     }
 
+    writtenRules(machine: string, at?: ChangeId): Promise<WrittenRules> {
+        return this.reader.writtenRules(machine, at)
+    }
+
+    movesSince(known: ChangeId, head: ChangeId): Promise<readonly FolderMove[]> {
+        return this.reader.movesSince(known, head)
+    }
+
     async moveTo(expectedHead: ChangeId, head: ChangeId): Promise<void> {
         await this.requireHead(expectedHead)
         if (!await this.reader.contains(head, expectedHead)) {
@@ -276,22 +263,6 @@ export class GitJournal implements Journal {
         if (await this.head() !== expected) {
             await this.reader.resolve(expected)
             throw this.stale(expected)
-        }
-    }
-
-    /** Refuses to drop a record or remove an entry that is not there, which git would pass over in silence. */
-    private async requireThere(head: ChangeId, {conflicts, dropped = []}: ShownDelta): Promise<void> {
-        const removed = [...conflicts].filter(([, entry]) => entry === null).map(([id]) => id)
-        const gone = [...dropped, ...removed]
-        if (gone.length === 0) {
-            return
-        }
-        gone.forEach(requireId)
-        const files = [...dropped.map(journalFile), ...removed.map(conflictFile)]
-        const found = await this.git.run(['cat-file', '--batch-check'], files.map(file => `${head}:${file}\n`))
-        const missing = found.toString().split('\n').findIndex(line => line.endsWith(' missing'))
-        if (missing !== -1) {
-            throw new ManagerError('BAD_RECORD', `There is no ${files[missing]} to remove`, [gone[missing]])
         }
     }
 

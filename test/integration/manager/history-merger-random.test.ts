@@ -11,15 +11,15 @@ import {Side} from "@/manager/merge/merge"
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
 import {ShownDelta} from "@/manager/merge/types"
 import {findClashes} from "@/manager/paths"
-import {ChangeId, SampleRecord} from "@/manager/types"
-import {EMPTY, showPlainly, startHistory, State} from "../../unit/manager/merge/merge-fixtures"
-import {CONTENTS, randomChange, startGraph} from "../../unit/manager/merge/random-change"
+import {ChangeId, ChangeKind, SampleRecord} from "@/manager/types"
+import {EMPTY, startHistory, State} from "../../unit/manager/merge/merge-fixtures"
+import {CONTENTS, randomChange, randomRules, startGraph} from "../../unit/manager/merge/random-change"
 import {generator, pick} from "../../unit/manager/merge/random-library"
 import {seedsFrom} from "../../unit/manager/merge/seeds"
 import {expectSame} from "../../unit/manager/merge/settle-fixtures"
 import {createJournalLab, JournalLab, Station} from "./journal-lab"
 
-const USUAL = '1:14'
+const USUAL = '15:14'
 /** JOURNAL_SEEDS=first:count runs others. */
 const [FIRST, RUNS] = seedsFrom('JOURNAL_SEEDS', USUAL)
 const AT_ONCE = 6
@@ -31,6 +31,7 @@ const GOALS = {
     'conflict that both sides wrote': 15, 'settled as shown': 3, 'copy dropped by a merge': 2,
     'sample set back to an earlier record': 5, 'whole history received at once': 14,
     'only one of the two files altered': 5, 'several latest writes on one side': 10,
+    'rules on both sides': 15, 'rules removed': 5,
 }
 type Goal = keyof typeof GOALS
 const reached = new Map<string, number>()
@@ -57,6 +58,8 @@ function fail(what: string, ...details: readonly unknown[]): never {
 
 async function run(seed: number): Promise<void> {
     const random = generator(seed)
+    // Of its own, so that the seeds go on giving the same samples and merges.
+    const choices = generator(-seed)
     const history = startHistory()
     const graph = startGraph()
     const dates = new Map<ChangeId, number>()
@@ -65,6 +68,7 @@ async function run(seed: number): Promise<void> {
     function checkSide(side: Side, state: State, other: State): void {
         expectSame(side.shown, state.shown)
         expectSame(side.own, new Set([...state.seen].filter(id => !other.seen.has(id))))
+        expectSame(side.holdings, history.sideOf(state, other).holdings)
         const latest = history.latestOf(state, other)
         expectSame([...side.newest.keys()].sort(), [...latest.keys()].sort())
         for (const [id, fields] of latest) {
@@ -85,17 +89,17 @@ async function run(seed: number): Promise<void> {
     }
 
     /** Clocks that are off by years, now and then the same for two changes. */
-    const tick = ({station}: Player) => void (station.clock.now = new Date(random(5) * 1e11 + random(3) * 1000))
+    const tick = ({station}: Player, by = random) => void (station.clock.now = new Date(by(5) * 1e11 + by(3) * 1000))
 
-    async function record(player: Player, delta: ShownDelta): Promise<void> {
-        tick(player)
+    async function record(player: Player, delta: ShownDelta, kind: ChangeKind = 'edit'): Promise<void> {
+        tick(player, kind === 'edit' ? random : choices)
         const {station, state, head} = player
         for (const {id} of delta.records) {
             if (state.shown.conflicts.has(id) && !delta.conflicts.has(id)) reach('only one of the two files altered')
         }
         const isRecordKept = [...delta.conflicts.keys()].some(id => !delta.records.some(record => record.id === id))
         if (isRecordKept) reach('only one of the two files altered')
-        player.head = await station.journal.commit(head, station.meta('edit'), delta)
+        player.head = await station.journal.commit(head, station.meta(kind), delta)
         dates.set(player.head, station.clock.now.getTime())
         if ((dates.get(head) ?? 0) > station.clock.now.getTime()) reach('change dated before the one it was made after')
         player.state = history.record(state, delta, player.head)
@@ -127,6 +131,7 @@ async function run(seed: number): Promise<void> {
             if (merges.some(state => graph.has(mine, state) !== graph.has(other, state))) reach('side that holds a merge')
             // This compares the merge rule itself with the whole history, both ways round.
             const merged = history.merge(mine, other)
+            if ([mine, other].every((state, n, both) => history.sideOf(state, both[1 - n]).holdings.size > 0)) reach('rules on both sides')
             const latest = [history.latestOf(mine, other), history.latestOf(other, mine)]
             if ([...latest[0]].some(([id, fields]) => [...fields.keys()].some(field => latest[1].get(id)?.has(field)))) {
                 reach('conflict that both sides wrote')
@@ -138,7 +143,14 @@ async function run(seed: number): Promise<void> {
             ours.state = merged
         }
         ours.head = head
-        expectSame(await ours.station.shown(), showPlainly(history.writesOf(ours.state)))
+        expectSame(await ours.station.shown(), history.plainly(ours.state))
+    }
+
+    async function chooseFolders(player: Player): Promise<void> {
+        const {machine: {id}} = player.station
+        const rules = randomRules(choices, player.state.shown.holdings.get(id))
+        await record(player, {records: [], conflicts: new Map(), holdings: new Map([[id, rules]])}, rules === null ? 'hold' : 'release')
+        if (rules === null) reach('rules removed')
     }
 
     /** Edits a sample again that is in conflict elsewhere, if there is one: its copy there has then had its day. */
@@ -174,6 +186,9 @@ async function run(seed: number): Promise<void> {
     }
     for (let step = 18 + random(14); step > 0; step--) {
         const player = pick(random, players)
+        if (choices(6) === 0) {
+            await chooseFolders(player)
+        }
         const conflicted = [...player.state.shown.conflicts.keys()]
         if (random(100) < 35) {
             const other = pick(random, players)
@@ -211,6 +226,9 @@ async function run(seed: number): Promise<void> {
     const last = others[others.length - 1]
     await merge(last, first)
     expectSame(await last.station.shown(), await first.station.shown())
+    for (const [machine, {rules, change}] of history.rulesOf(first.state)) {
+        expectSame(await first.station.journal.writtenRules(machine), {rules: rules ?? [], writtenBy: change})
+    }
     // A machine that was away from the start gets the whole history at once.
     const away = await lab.station(`${seed}-away`)
     expectSame(await away.pull(first.station), {head: first.head, result: 'forwarded'})
