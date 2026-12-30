@@ -175,10 +175,10 @@ What other machines refuse, in `checkReceived`:
 | Change | May alter `holdings/` |
 |---|---|
 | `hold`, `release` | Exactly the file of its own `machine`, and nothing else at all |
-| `merge` | Each file is as in one of its parents. If only one side wrote it since they parted, it is as on that side |
+| `merge` | Each file is as in one of its parents. It is as the change that counts has it, see below |
 | any other | Nothing |
 
-A merge takes the file from the side that wrote it. If both sides wrote it, two computers use one ID: BAD_RECORD, naming the machine.
+Which rules of a machine count is told by the history alone: of its `hold` and `release` changes that no other of them came after, the one with the highest change ID. Mostly there is only one. There are two if a machine was put back from a backup and changed its rules before its next sync. A merge takes the file as that change left it, so all machines agree, in whatever order they merge.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -186,7 +186,7 @@ A merge takes the file from the side that wrote it. If both sides wrote it, two 
 it('writes, reads and removes the rules of a machine, and tells which change wrote them last')
 it('a merge takes the rules from the side that wrote them, whichever machine merges')           // both directions, equal records and holdings
 it('three machines with rules of their own merge in every order and have the same rules')
-it('two histories that both wrote the rules of one machine are refused, and the machine is named')
+it('two histories that both wrote the rules of one machine: the change with the highest ID counts, whoever merges and in every order')
 it('moves since a change: with merges, an undo, an undo of the undo and a redo; not one with a path')
 it('moves are complete and in order where a clock was wrong')
 it.each([
