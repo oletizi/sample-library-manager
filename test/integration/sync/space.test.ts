@@ -92,7 +92,7 @@ it('a sync that is to fetch new audio counts each sample that has it', async () 
     await expectSame({...FILES, 'Hats/open.wav': 'open', 'More/open.wav': 'open'}, laptop)
 })
 
-it('a sync counts nothing for the folder that does not belong there, and does not put it there', async () => {
+it('a sync counts and fetches nothing that does not belong here', async () => {
     const studio = await lab.machine('studio')
     const laptop = lab.newcomer('laptop')
     await join(machines, laptop, studio, {}, {runner: noSharing, limits})
@@ -100,9 +100,10 @@ it('a sync counts nothing for the folder that does not belong there, and does no
     await add(studio, 'Drums/ride.wav', 'ride')
     await doOn(studio, {kind: 'move', from: 'Drums', to: 'Kit'})
     await add(studio, 'Hats/open.wav', 'open')
-    // 8 bytes to fetch, and 4 to place.
-    expect(outcomeOf(await lab.sync(laptop, {}, having(11)), studio).problem).toContain('needs 12 bytes')
-    expectDone(await lab.sync(laptop, {}, having(12)))
+    // 4 bytes to fetch, and 4 to place.
+    expect(outcomeOf(await lab.sync(laptop, {}, having(7)), studio).problem).toContain('needs 8 bytes')
+    expectDone(await lab.sync(laptop, {}, having(8)))
+    expect(laptop.isStored('ride')).toBe(false)
     expect(laptop.snapshot()).toEqual({'Bass/sub.wav': 'sub', 'Hats/open.wav': 'open'})
     expect(await (await laptop.open()).holding()).toEqual([{folder: 'Kit', held: false}])
 })
@@ -127,6 +128,17 @@ it('a machine that audio is delivered to has room for its folder too, also for w
     // Its folder is its own: it is as it was until the laptop syncs.
     expect(laptop.snapshot()).toEqual(FILES)
     expect(fs.existsSync(path.join(laptop.data, 'store'))).toBe(true)
+})
+
+it('for a machine that audio is delivered to, only what belongs there is counted', async () => {
+    const {studio, laptop} = await lab.pair()
+    await doOn(laptop, {kind: 'release', folders: ['Drums']})
+    await add(studio, 'Drums/ride.wav', 'ride')
+    await add(studio, 'Bass/ride.wav', 'ride')
+    await connectTo(studio, laptop, 7)
+    expect(outcomeOf(await lab.sync(studio), laptop).problem).toContain('needs 8 bytes')
+    await connectTo(studio, laptop, 8)
+    expect(outcomeOf(await lab.sync(studio), laptop)).toMatchObject({audioSent: 1, problem: null})
 })
 
 describe('what the merge will not bring into the folder is not counted, though the other history still has it', () => {

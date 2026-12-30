@@ -9,7 +9,7 @@ import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
 import {errorCode, mapLimited} from "@/manager/files"
 import {FolderState, isEdited, loadState, saveState} from "@/manager/folder-state"
-import {comingOrGoing, partOf, recordsHere} from "@/manager/holding/part"
+import {comingOrGoing, Part, partOf, recordsHere} from "@/manager/holding/part"
 import {withRecordedLeaving} from "@/manager/holding/recorded-leaving"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
@@ -136,6 +136,22 @@ export function alteredBetween(before: Records, after: Records): ReadonlySet<Sam
     return altered
 }
 
+/** The library at one change, and what of it belongs on this machine. */
+export interface PartOfLibrary {
+    readonly records: Records
+    readonly part: Part
+}
+
+/** Those of them that belong here before or after, and the samples that begin or cease to. */
+export function alteredHere(before: PartOfLibrary, after: PartOfLibrary): ReadonlySet<SampleId> {
+    const isIn = ({records, part}: PartOfLibrary, id: SampleId): boolean => {
+        const record = records.get(id)
+        return record !== undefined && part.holds(record.path)
+    }
+    return new Set([...[...alteredBetween(before.records, after.records)].filter(id => isIn(before, id) || isIn(after, id)),
+        ...comingOrGoing(recordsHere(before.part, before.records), recordsHere(after.part, after.records))])
+}
+
 export function countAltered(before: Records, after: Records): number {
     return alteredBetween(before, after).size
 }
@@ -228,11 +244,11 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         return projection
     }
 
-    /** How many samples are shown differently since a change, or begin or cease to belong here. */
+    /** How many samples that belong here are shown differently since a change, or begin or cease to belong here. */
     async function countAffected(applied: ChangeId, head: ChangeId, records: Records): Promise<number> {
         const before = await journal.records(applied)
-        return new Set([...alteredBetween(before, records),
-            ...comingOrGoing(await here(applied, before), await here(head, records))]).size
+        return alteredHere({records: before, part: await partOf(journal, machine, applied, before)},
+            {records, part: await partOf(journal, machine, head, records)}).size
     }
 
     async function settle(): Promise<Settled> {

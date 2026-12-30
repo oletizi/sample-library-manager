@@ -22,8 +22,8 @@ import {withLock} from "@/manager/lock"
 import {loadMachine, requireMachineName, saveMachine} from "@/manager/machine-file"
 import {LibraryDeps, openSyncing, SampleLibrary} from "@/manager/sample-library"
 import {isSkipped} from "@/manager/skipped-files"
-import {liveContents} from "@/manager/sync/contents"
 import {GIT_MS} from "@/manager/sync/limits"
+import {neededNow} from "@/manager/sync/needed"
 import {Reading, requireOldFolder, TakenAudio, takeOldAudio} from "@/manager/sync/old-audio"
 import {createPeerLink} from "@/manager/sync/peer-link"
 import {savePeers} from "@/manager/sync/peers"
@@ -211,7 +211,7 @@ async function complete(peer: PeerAddress, layout: Layout, old: string | null, a
         const {machine: {id}} = await syncing.connectLocked(peer)
         const taken = old === null ? null : await withLock(layout.lock, 'taking audio from an older copy', async () => {
             const {journal, store} = await openParts(layout.folder, deps.runner, deps.now)
-            return takeOldAudio(old, liveContents(await journal.records()), {
+            return takeOldAudio(old, await neededNow(journal, machine.id), {
                 runner: deps.runner, layout, store, sharesBlocks: machine.sharesBlocks, freeBytes: deps.freeBytes ?? freeBytesOf,
                 stillToPlace: syncing.stillToPlace, limits: deps.limits?.transfer,
             }, onReading)

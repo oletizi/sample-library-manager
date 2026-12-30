@@ -184,7 +184,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         // An archive is sent audio before its history is fetched, so that can be unknown yet.
         const isKnown = [...(await journal.received()).values()].includes(theirs) || theirs === await journal.head()
         const {confirmed, unconfirmed: left, ...trouble} =
-            await sendAudio(link, ours, {...transfer, stillToPlace: placingThere(journal, isKnown ? theirs : null, lacks)})
+            await sendAudio(link, ours, {...transfer, stillToPlace: placingThere(journal, isKnown ? theirs : null, lacks, peer.machine.id)})
         confirmed.forEach(({hash}) => unconfirmed.delete(hash))
         audioSent += confirmed.length
         if (archive && confirmed.length > 0) {

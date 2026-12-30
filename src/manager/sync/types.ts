@@ -42,21 +42,24 @@ export interface MachineOutcome {
 export interface SyncOptions {
     /** Names, addresses or IDs of the machines to sync with; all that are known if this is absent or empty. */
     readonly machines?: readonly string[]
-    /** Also fetches the audio that only replaced versions and deleted samples need, as an archive always does. */
+    /** Also fetches the audio that only replaced versions and deleted samples need, of what belongs here. An archive always fetches all of it. */
     readonly allVersions?: boolean
     /** Called after each batch of audio. */
     readonly onProgress?: (step: SyncProgress) => void
 }
 export interface SyncReport {
     readonly head: ChangeId
-    readonly affected: number                // samples shown differently here since
+    readonly affected: number                // samples that belong here and are shown differently since, or that begin or cease to belong here
     readonly machines: readonly MachineOutcome[]
     /**
      * No machine that was reached has the audio. If one could not be asked about it, that is told as its problem instead. Also samples
-     * whose stored copy here is damaged, if no machine that was reached has a sound one.
+     * whose stored copy here is damaged, if no machine that was reached has a sound one. Only samples that belong here.
      */
     readonly missing: readonly LibraryPath[]
-    /** The same for contents that only older versions or deleted samples need. Unless every version was asked for, only damaged ones. */
+    /**
+     * The same for contents that no sample shows now. Unless every version was asked for, only damaged ones, and those that machines
+     * gave to a sample without knowing of one another.
+     */
     readonly missingOldVersions: readonly ContentHash[]
     readonly kept: readonly LibraryPath[]
     /** What to know of the list of damaged audio here, if it could not be read or written. Everything else is done all the same. */

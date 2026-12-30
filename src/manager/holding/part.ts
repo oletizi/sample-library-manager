@@ -46,6 +46,18 @@ export async function partOf(journal: RulesSource, machine: string, head: Change
 }
 
 /**
+ * Whether the rules that count in a merge are those of the other history: if they were written after ours, or if neither was after the
+ * other and theirs has the higher ID. Of its own rules a machine lacks what others have if it was put back from a backup.
+ */
+async function areTheirs(journal: Pick<Journal, 'writtenRules' | 'contains'>, machine: string, own: ChangeId, other: ChangeId): Promise<boolean> {
+    const [{writtenBy: ours}, {writtenBy: theirs}] = [await journal.writtenRules(machine, own), await journal.writtenRules(machine, other)]
+    if (ours === null || theirs === null || ours === theirs) {
+        return ours === null && theirs !== null
+    }
+    return await journal.contains(theirs, ours) || (theirs > ours && !await journal.contains(ours, theirs))
+}
+
+/**
  * What will belong on a machine once two histories are merged into these records. The order of moves that knew nothing of each other
  * can come out differently in the merge itself, so this is only good for an estimate.
  */
@@ -54,7 +66,8 @@ export async function partOfMerged(journal: RulesSource & Pick<Journal, 'contain
     if (await journal.contains(other, own)) {
         return partOf(journal, machine, other, records)
     }
-    return partWith(await rulesFrom(journal, machine, own, own, records, await journal.movesSince(own, other)))
+    const [from, to] = await areTheirs(journal, machine, own, other) ? [other, own] : [own, other]
+    return partWith(await rulesFrom(journal, machine, from, from, records, await journal.movesSince(from, to)))
 }
 
 /** The folder that a change moves which is still to be made: it is moved back by the undo or redo of what moved it. */
