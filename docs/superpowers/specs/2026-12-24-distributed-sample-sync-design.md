@@ -128,7 +128,7 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 
 `undo` works field by field: undoing a rename does not disturb a later edit to the same sample. A field that has changed again since is left alone and reported, and the rest is handled. Paths given to `undo` refer to where samples were in that change. Every undo and redo names the change it acts on. Merges cannot be undone. Neither can `resolve`: it accepts the library as it is shown, so it alters no sample and there is nothing to reverse. The other destination or name stays in the history, and can still be chosen with `mv`. In place of undo, `resolve` lists every conflict it will settle, asks first if there is more than one, and the change keeps that list, so `log` and `show` tell later what was settled.
 
-`hold` and `release` are not undone with `undo` either **(proposed)**. Each is reversed by typing the other, and `undo` says so.
+`hold` and `release` are not undone with `undo` either. Each is reversed by typing the other, and `undo` says so.
 
 `restore` takes a change, not a time, because offline machines share no single timeline. `log` finds the change by date. If any audio is unavailable, `restore` lists it and reports failure.
 
@@ -165,17 +165,22 @@ Metadata that other programs and systems leave beside samples is no part of the 
 
 ### Holding part of the library
 
-Each machine's choice of folders is itself recorded in the journal. All machines can list, search, move and delete any sample, whether or not they hold it. `undo` and `redo` work for any sample too, if every content that they bring back is in this machine's store or was confirmed by an archive, a machine marked to hold everything **(proposed)**. If the sample belongs here, its file then comes with the next `sync`. Otherwise the change is refused, and nothing is recorded.
+Each machine's choice of folders is itself recorded in the journal. All machines can list, search, move and delete any sample, whether or not they hold it. `undo` and `redo` work for any sample too, if every content that they bring back is in this machine's store or was confirmed by an archive, a machine marked to hold everything. If the sample belongs here, its file then comes with the next `sync`. Otherwise the change is refused, and nothing is recorded.
 
-The choice is a list of rules. Each names a folder, or the whole library, and says whether it is held. For a sample, the rule with the longest folder above it counts. A machine without rules holds everything. Rules are for folders only: naming a single sample is refused, with its folder as the advice **(proposed)**.
+The choice is a list of rules. Each names a folder, or the whole library, and says whether it is held. For a sample, the rule with the longest folder above it counts. A machine without rules holds everything. Rules are for folders only: naming a single sample is refused, with its folder as the advice.
+
+An archive has no rules, as it holds everything. `hold` and `release` are refused on an archive, and `machine --archive` is refused while the machine has rules.
+
+What the rules mean for samples and folders:
 
 - New samples in a held folder are held.
 - A sample moved out of a held folder leaves this machine; one moved in arrives.
 - Rules follow moved folders, so a held folder stays held under its new name, and a released one released. `mv` does not rewrite the rules of any machine. They are followed when they are read, through every move that their machine had not seen when it wrote them.
-- When in doubt, more is held and not less. If two machines moved a held folder to two places, both are held.
+- When in doubt, more is held and not less. If two machines moved a held folder to two places, both are held. If it was a released folder, only one of the two places stays released.
+- A released folder keeps its rule when another one takes its old name. If that new folder is moved in its turn, it does not take the rule along.
 - Folders exist only through the samples in them, so empty folders are not kept.
 
-`release` removes files from this machine, never from the library. It is refused if there are unrecorded edits below the folder. Otherwise it works at once, also without a network, and frees the space later **(proposed)**: the files leave the sample folder, and the stored audio stays until a `sync` reaches an archive that confirms it. The archive reads its copy and checks the hash in that same `sync`; what it confirmed earlier is not enough. The audio of a sample that was moved out of a held folder goes in the same way. `status` tells how much is waiting to go. Audio is kept while any other held sample uses it.
+`release` removes files from this machine, never from the library. It is refused if there are unrecorded edits below the folder. Otherwise it works at once, also without a network, and frees the space later: the files leave the sample folder, and the stored audio stays until a `sync` reaches an archive that confirms it. The archive reads its copy and checks the hash in that same `sync`; what it confirmed earlier is not enough. The audio of a sample that was moved out of a held folder goes in the same way. `status` tells how much is waiting to go. Audio is kept while any other held sample uses it.
 
 The remote backup runs continuously, so newly archived audio is protected only by that machine for a short time. The owner accepts this.
 
