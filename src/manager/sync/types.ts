@@ -58,7 +58,7 @@ export interface SyncReport {
     readonly missing: readonly LibraryPath[]
     /**
      * The same for contents that no sample shows now. Unless every version was asked for, only damaged ones, and those that machines
-     * gave to a sample without knowing of one another.
+     * gave to a sample without knowing of one another. Only of what belongs here.
      */
     readonly missingOldVersions: readonly ContentHash[]
     readonly kept: readonly LibraryPath[]

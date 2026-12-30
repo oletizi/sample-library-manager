@@ -231,10 +231,11 @@ export function createSyncing(deps: SyncDeps): Syncing {
 
         const [samples, conflicts] = [await journal.samples(head), await journal.conflicts(head)]
         const [every, versions, current] = [allVersionsOf(samples), versionsBy(part, records, samples), neededBy(part, {records, conflicts})]
-        const isCurrent = new Set(current.map(({hash}) => hash))
-        // Older versions too if they are damaged: one can be all that keeps a file where it should not be any more.
-        const needed = isArchive ? every : allVersions ? versions
-            : [...current, ...versions.filter(({hash}) => damage.hashes.has(hash) && !isCurrent.has(hash))]
+        const wanted = isArchive ? every : allVersions ? versions : current
+        const isWanted = new Set(wanted.map(({hash}) => hash))
+        // Whatever is stored here and damaged is replaced too, be it an older version or of a sample that is not held: `check` tells of
+        // it until then, and it can be all that keeps a file where it should not be any more. It brings nothing that was not here.
+        const needed = [...wanted, ...every.filter(({hash}) => damage.hashes.has(hash) && !isWanted.has(hash))]
         for (const session of sessions) {
             await fetchFrom(session, needed)
         }
@@ -262,6 +263,8 @@ export function createSyncing(deps: SyncDeps): Syncing {
         // What was kept only for damaged audio is judged by the last look at the folder.
         const stillKept = kept.filter(name => !(spoiled.get(name) ?? []).some(hash => !damage.hashes.has(hash)))
         const isShown = new Set(contentsOfSamples(part.of(records)).map(({hash}) => hash))
+        // What does not belong here is not missed, also if a damaged copy of it could not be replaced.
+        const isMissed = new Set((isArchive ? every : [...versions, ...current]).map(({hash}) => hash))
         const came = part.of(records).filter(({path, content}) => silent.has(path) && !lacking.has(content.hash)).length
         return {
             head, affected: affected + Math.max(0, (placed?.affected ?? 0) - came),
@@ -269,7 +272,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
                 ...await Promise.all(sessions.map(session => session.outcome(head))), ...await strangers(elsewhere, peers),
             ],
             missing: part.of(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
-            missingOldVersions: [...lacking].filter(hash => isMissing(hash) && !isShown.has(hash)).sort(),
+            missingOldVersions: [...lacking].filter(hash => isMissing(hash) && isMissed.has(hash) && !isShown.has(hash)).sort(),
             kept: union(stillKept, placed?.kept ?? []), damagedList: damage.trouble ?? noteTrouble, unrecorded,
         }
     }

@@ -12,7 +12,7 @@ const SLOW = new Map([
     ['test/integration/sync/join-part-killed-1.test.ts', 260],
     ['test/integration/sync/join-part-killed-2.test.ts', 260],
     ['test/integration/sync/join-part-killed-3.test.ts', 260],
-    ['test/integration/sync/sync-part.test.ts', 160],
+    ['test/integration/sync/sync-part.test.ts', 220],
     ['test/integration/sync/join-part.test.ts', 120],
     ['test/integration/sync/join-killed-2.test.ts', 270],
     ['test/integration/sync/join-killed-1.test.ts', 260],

@@ -1,5 +1,5 @@
 /** What a sync brings and sends when a machine holds only some folders of the library. */
-import {readFileSync} from "node:fs"
+import {readFileSync, writeFileSync} from "node:fs"
 import path from "node:path"
 import {onlyHeld} from "@/manager/holding/rules"
 import {SyncProgress} from "@/manager/sync/types"
@@ -160,19 +160,6 @@ describe('what a sync fetches', () => {
         await expectInOrder(laptop, {[SUB]: 'sub, right'})
     })
 
-    it('a damaged stored copy is replaced if the sample belongs here, and left alone if not', async () => {
-        const {studio, laptop} = await pairWithoutDrums()
-        for (const text of ['kick', 'sub']) {
-            overwrite(storedAt(laptop, text), text.toUpperCase())
-        }
-        expect((await (await laptop.open()).check()).damaged).toHaveLength(2)
-        const report = await lab.sync(laptop)
-        expectDone(report)
-        expect(outcomeOf(report, studio).audioFetched).toBe(1)
-        expect(storedOf(laptop, 'kick', 'sub')).toEqual(['sub'])
-        expect(laptop.snapshot()).toEqual(BASS)
-    })
-
     it('a machine that was put back from a backup goes by the rules that the others have of it', async () => {
         const {studio, laptop} = await lab.pair()
         const backup = lab.twin(laptop, 'backup')
@@ -188,6 +175,86 @@ describe('what a sync fetches', () => {
         expect([outcomeOf(report, studio).audioFetched, backup.isStored('ride'), report.missing]).toEqual([0, false, []])
         expect(await (await backup.open()).holding()).toEqual(RELEASED_DRUMS)
         expect(backup.snapshot()).toEqual({...BASS, 'Keys/organ.wav': 'organ'})
+    })
+})
+
+describe('stored audio that is damaged, of what is not held here', () => {
+    /** With its size kept, so that only reading it tells. `check` finds it, and notes it for the next sync. */
+    async function damage(laptop: LabMachine, ...texts: readonly string[]): Promise<void> {
+        texts.forEach(text => overwrite(storedAt(laptop, text), text.toUpperCase()))
+        await expectDamaged(laptop, ...texts)
+    }
+
+    async function expectDamaged(laptop: LabMachine, ...texts: readonly string[]): Promise<void> {
+        const {code, out} = await lab.cli(laptop, 'check', '--json')
+        expect([code, JSON.parse(out).damaged]).toEqual([1, texts.map(hashOf).sort()])
+    }
+
+    const storedText = (machine: LabMachine, text: string): string => readFileSync(storedAt(machine, text), 'utf8')
+
+    it.each([['', []], [' with --all-versions', ['--all-versions']]])('is replaced by a sync%s, like that of what is held, and check is content', async (_, words) => {
+        const {studio, laptop} = await pairWithoutDrums()
+        await damage(laptop, 'kick', 'sub')
+        const before = storeOf(laptop)
+        const {code, out} = await lab.cli(laptop, 'sync', '--json', ...words)
+        expect([code, JSON.parse(out)]).toEqual([0, expect.objectContaining({affected: 0, missing: [], missingOldVersions: [], kept: []})])
+        expect(outcomeOf(JSON.parse(out), studio).audioFetched).toBe(2)
+        expect([storedText(laptop, 'kick'), storedText(laptop, 'sub'), storeOf(laptop)]).toEqual(['kick', 'sub', before])
+        await expectInOrder(laptop, BASS)
+        expect((await lab.cli(laptop, 'check')).code).toBe(0)
+    })
+
+    it('is replaced if another machine moved the sample away, so that its file can leave the folder, all in one sync', async () => {
+        const {studio, laptop} = await pairWithoutDrums()
+        await damage(laptop, 'sub')
+        await move(studio, SUB, 'Drums/sub.wav')
+        for (const [time, fetched] of [[1, 1], [2, 0]]) {
+            const {code, out} = await lab.cli(laptop, 'sync', '--json')
+            expect({time, code, fetched: outcomeOf(JSON.parse(out), studio).audioFetched}).toEqual({time, code: 0, fetched})
+            await expectInOrder(laptop, {})
+        }
+        expect(storedText(laptop, 'sub')).toBe('sub')
+        expect((await lab.cli(laptop, 'check')).code).toBe(0)
+    })
+
+    it.each<[string, (studio: LabMachine) => void, number, unknown]>([
+        ['has none', studio => lose(studio, 'kick', 'kick, older'), 0, null],
+        // That is trouble of the other machine, which is told as ever, with what to do there.
+        ['has a damaged one too', studio => ['kick', 'kick, older'].forEach(text => overwrite(storedAt(studio, text), text.toUpperCase())),
+            4, expect.stringMatching(/did not arrive whole from studio.*run this on that machine/)],
+    ])('is not told as missing if the other machine %s, and check goes on naming it', async (_, spoil, expected, problem) => {
+        const {studio, laptop} = await lab.pair()
+        for (const text of ['kick, older', 'kick']) {
+            await edit(studio, KICK, text)
+            expectDone(await lab.sync(laptop))
+        }
+        await doOn(laptop, release('Drums'))
+        await damage(laptop, 'kick', 'kick, older')
+        spoil(studio)
+        for (const words of [[], ['--all-versions']]) {
+            const {code, out} = await lab.cli(laptop, 'sync', '--json', ...words)
+            expect([code, JSON.parse(out)]).toEqual([expected, expect.objectContaining({missing: [], missingOldVersions: [], kept: []})])
+            expect(outcomeOf(JSON.parse(out), studio).problem).toEqual(problem)
+        }
+        expect(storedText(laptop, 'kick')).toBe('KICK')
+        await expectDamaged(laptop, 'kick', 'kick, older')
+        await expectInOrder(laptop, BASS)
+    })
+
+    it('stays away if it is not stored here any more, also if the list of what is damaged still names it', async () => {
+        const {studio, laptop} = await pairWithoutDrums()
+        await add(studio, 'Drums/ride.wav', 'ride')
+        await damage(laptop, 'kick')
+        lose(laptop, 'kick')
+        writeFileSync(path.join(laptop.data, 'damaged-audio'), ['kick', 'ride'].map(text => `${hashOf(text)}\n`).sort().join(''))
+        const before = storeOf(laptop)
+        for (const allVersions of [false, true]) {
+            const report = await lab.sync(laptop, {allVersions})
+            expectDone(report)
+            expect([outcomeOf(report, studio).audioFetched, storeOf(laptop)]).toEqual([0, before])
+        }
+        expect(storedOf(laptop, 'kick', 'ride')).toEqual([])
+        await expectInOrder(laptop, BASS)
     })
 })
 
