@@ -2,6 +2,7 @@ import {HoldRule, normaliseRules, Rules} from "@/manager/holding/rules"
 import {ancestors, isUnder, pathKey, rebase} from "@/manager/paths"
 import {LibraryPath} from "@/manager/types"
 
+/** A folder, or a single sample, that got another name. Neither is ever '': the whole library cannot be moved. */
 export interface FolderMove { readonly from: LibraryPath; readonly to: LibraryPath }
 
 /** The names that a held folder has had by path key, the one it got last at the end. */
@@ -44,6 +45,10 @@ function withSamples(folders: ReadonlySet<string>, live: Iterable<LibraryPath>):
  * nothing of each other, or an undo that could not take everything back, can leave a folder at several places. If it is
  * held, it is held at each that has live samples. If it is released, only one place is: of moves that knew nothing of
  * each other, the first in the list decides. So when in doubt, more is held and not less.
+ *
+ * One folder has one rule. So a released folder that ends at a folder with samples of its own releases those too, just as
+ * a sample leaves that is moved into a released folder. If a rule that holds ends there as well, that one wins. It takes
+ * two machines at work at the same time, or the API. Nothing leaves the library, and `hold` brings the files back.
  */
 export function followMoves(rules: Rules, moves: readonly FolderMove[], live: Iterable<LibraryPath>): Rules {
     const released = rules.filter(rule => !rule.held).map(({folder}) => ({folder: nameAfter(folder, moves), held: false}))

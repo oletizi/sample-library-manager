@@ -2,17 +2,17 @@ import {followMoves} from "@/manager/holding/follow"
 import {isHeld, onlyHeld, Rules, withHeld} from "@/manager/holding/rules"
 import {parseRules, serializeRules} from "@/manager/holding/rules-file"
 import {isUnder, pathKey, rebase} from "@/manager/paths"
-import {createRandom, Random} from "../../../integration/manager/random"
+import {generator, pick, Random} from "../merge/random-library"
 
 const LISTS = 2000
 const NAMES = ['A', 'a', 'B', 'C', 'd']
 
 function randomFolder(random: Random): string {
-    return Array.from({length: 1 + random.below(3)}, () => random.pick(NAMES)).join('/')
+    return Array.from({length: 1 + random(3)}, () => pick(random, NAMES)).join('/')
 }
 
 function some<T>(random: Random, most: number, make: () => T): T[] {
-    return Array.from({length: random.below(most + 1)}, make)
+    return Array.from({length: random(most + 1)}, make)
 }
 
 function expectNormalised(rules: Rules): void {
@@ -29,11 +29,11 @@ function expectNormalised(rules: Rules): void {
 
 /** Types some commands, and checks after each what it did to every path. */
 function randomRules(random: Random, live: readonly string[]): Rules {
-    let rules = random.chance(0.3) ? onlyHeld(some(random, 3, () => randomFolder(random))) : []
+    let rules = random(10) < 3 ? onlyHeld(some(random, 3, () => randomFolder(random))) : []
     expectNormalised(rules)
-    for (let left = random.below(6); left > 0; left--) {
-        const folders = random.chance(0.05) ? [''] : [randomFolder(random), ...some(random, 1, () => randomFolder(random))]
-        const held = random.chance(0.5)
+    for (let left = random(6); left > 0; left--) {
+        const folders = random(20) === 0 ? [''] : [randomFolder(random), ...some(random, 1, () => randomFolder(random))]
+        const held = random(2) === 0
         const before = rules
         rules = withHeld(before, folders, held)
         expectNormalised(rules)
@@ -44,7 +44,7 @@ function randomRules(random: Random, live: readonly string[]): Rules {
 }
 
 function checkList(random: Random): {followed: boolean; renamed: boolean} {
-    const live = some(random, 12, () => `${randomFolder(random)}/${random.below(100)}.wav`)
+    const live = some(random, 12, () => `${randomFolder(random)}/${random(100)}.wav`)
     const rules = randomRules(random, live)
 
     const moves = some(random, 5, () => ({from: randomFolder(random), to: randomFolder(random)}))
@@ -56,7 +56,7 @@ function checkList(random: Random): {followed: boolean; renamed: boolean} {
     const from = randomFolder(random)
     const above = from.slice(0, from.lastIndexOf('/') + 1)
     const name = from.slice(above.length)
-    const to = above + (random.chance(0.2) ? random.pick([name.toUpperCase(), name.toLowerCase()]) : 'New')
+    const to = above + (random(5) === 0 ? pick(random, [name.toUpperCase(), name.toLowerCase()]) : 'New')
     const after = live.map(path => isUnder(path, from) ? rebase(path, from, to) : path)
     const renamed = followMoves(rules, [{from, to}], after)
     expectNormalised(renamed)
@@ -69,7 +69,7 @@ it(`${LISTS} random lists stay in their one form, and a new name for a folder ch
     let renamed = 0
     for (let seed = 1; seed <= LISTS; seed++) {
         try {
-            const result = checkList(createRandom(seed))
+            const result = checkList(generator(seed))
             followed += Number(result.followed)
             renamed += Number(result.renamed)
         } catch (e) {

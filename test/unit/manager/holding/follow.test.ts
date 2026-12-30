@@ -93,6 +93,19 @@ it('a released folder counts at its new name only, also if a held one has taken 
     expect(followMoves(rules, moves, ['A/x.wav'])).toEqual([release('B'), release('Z')])
 })
 
+it('a released folder that ends at a folder with samples of its own releases those too', () => {
+    const live = ['B/a.wav', 'B/own.wav']
+    expect(followMoves([release('A')], [{from: 'A', to: 'B'}], live)).toEqual([release('B')])
+})
+
+it('that folder stays held if it has a rule of its own, from when it lay in a released one', () => {
+    const rules = [release('A'), release('P'), hold('P/B')]
+    const moves = [{from: 'P/B', to: 'B'}, {from: 'A', to: 'B'}]
+    for (const order of [moves, [...moves].reverse()]) {
+        expect(followMoves(rules, order, ['B/a.wav', 'B/own.wav'])).toEqual([release('P')])
+    }
+})
+
 it('a folder moved into a released one needs no rule of its own, and a held one gets it', () => {
     const live = ['Old/A/x.wav']
     const moves = [{from: 'A', to: 'Old/A'}]

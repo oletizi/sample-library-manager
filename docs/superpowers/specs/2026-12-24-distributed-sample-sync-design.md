@@ -174,13 +174,14 @@ An archive has no rules, as it holds everything. `hold` and `release` are refuse
 What the rules mean for samples and folders:
 
 - New samples in a held folder are held.
-- A sample moved out of a held folder leaves this machine; one moved in arrives.
-- Rules follow moved folders, so a held folder stays held under its new name, and a released one released. `mv` does not rewrite the rules of any machine. They are followed when they are read, through every move that their machine had not seen when it wrote them.
-- When in doubt, more is held and not less. If two machines moved a held folder to two places, both are held. If it was a released folder, only one of the two places stays released.
+- A sample moved from a held folder to a place that is not held leaves this machine; one moved the other way arrives.
+- Rules follow moved folders, so a held folder stays held under its new name, and a released one released. `mv` does not rewrite the rules of any machine. They are followed when they are read, through the moves that their machine had not seen when it wrote them: those made with `mv`, and their `undo` and `redo` as a whole. Moves made by an `import`, and an `undo` or `redo` with a path, are not followed.
+- When in doubt, more is held and not less. If two machines moved a held folder to two places, both are held. If it was a released folder, it stays released at one of them and is held at the other, even if all its samples ended there.
 - A released folder keeps its rule when another one takes its old name. If that new folder is moved in its turn, it does not take the rule along.
+- One folder has one rule. If a released folder ends at a folder that has samples of its own, those are released too, unless a rule that holds ends there as well. This happens only if two machines work at the same time, or through the API. Nothing leaves the library, and `hold` brings the files back.
 - Folders exist only through the samples in them, so empty folders are not kept.
 
-`release` removes files from this machine, never from the library. It is refused if there are unrecorded edits below the folder. Otherwise it works at once, also without a network, and frees the space later: the files leave the sample folder, and the stored audio stays until a `sync` reaches an archive that confirms it. The archive reads its copy and checks the hash in that same `sync`; what it confirmed earlier is not enough. The audio of a sample that was moved out of a held folder goes in the same way. `status` tells how much is waiting to go. Audio is kept while any other held sample uses it.
+`release` removes files from this machine, never from the library. It is refused if there are unrecorded edits below the folder. Otherwise it works at once, also without a network, and frees the space later: the files leave the sample folder, and the stored audio stays until a `sync` reaches an archive that confirms it. The archive reads its copy and checks the hash in that same `sync`; what it confirmed earlier is not enough. The audio of a sample that was moved to a place that is not held goes in the same way. `status` tells how much is waiting to go. Audio is kept while any other held sample uses it.
 
 The remote backup runs continuously, so newly archived audio is protected only by that machine for a short time. The owner accepts this.
 
@@ -206,7 +207,7 @@ The full machine is marked as such on that machine, and the others learn it when
 | Local only | Not yet synced to any machine |
 | Not archived | Shared, but the full machine has not verified the audio |
 | Archived | The full machine has verified the audio |
-| Not held | Archived, and not wanted here |
+| Not held | Archived, not wanted here, and not in this machine's store any more |
 | Leaving | Not wanted here, but no archive has confirmed it since |
 | Missing | No reachable machine has the audio |
 
