@@ -7,10 +7,11 @@ import {ManagerError} from "@/manager/errors"
 import {FreeBytes, freeBytesOf, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
-import {withEffect} from "@/manager/holding/effect"
+import {partAfter, withEffect} from "@/manager/holding/effect"
 import {EVERYTHING, Part, partOf, recordsHere} from "@/manager/holding/part"
 import {HeldLibrary, holdingDelta, isHolding, planHolding, requireNoRules} from "@/manager/holding/planner"
 import {noUndoOf} from "@/manager/holding/reversal"
+import {requireRoomToPlace} from "@/manager/holding/room"
 import {Rules} from "@/manager/holding/rules"
 import {Closing, createImporting} from "@/manager/importing"
 import {requireLibrary} from "@/manager/layout"
@@ -65,7 +66,8 @@ export interface SampleLibrary {
     plan(operation: Operation, onProgress?: OnImportProgress): Promise<Plan>
     /**
      * Carries out a plan, or refuses with STALE_PLAN if the library or a source has changed since. What fails
-     * once the change is recorded gives RECORDED_NOT_APPLIED, with its ID; any other error means that nothing was.
+     * once the change is recorded gives RECORDED_NOT_APPLIED, with its ID; any other error means that nothing was. NO_SPACE if samples
+     * that come back into the folder do not fit there.
      *
      * An import is refused with NEEDS_CONFIRMATION while a choice is open. It also stores audio for which nothing is to be
      * recorded. If that is all it does, it leaves the head and the folder as they are: the next sync or change places it.
@@ -314,6 +316,14 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const part = await partOf(journal, machine.id, head, records)
         requireNoClashes(records, plan)
         const read = await requireContent(store, records, deltas)
+        // Before anything is stored, and with the role as it is now, as this machine can have become an archive since the plan was made.
+        const library = await heldLibrary(records, part)
+        const held = isHolding(operation) ? holdingDelta(operation, machine.id, library) : null
+        const result = new Map(records)
+        deltas.forEach(({after}) => result.set(after.id, after))
+        const next = await partAfter(plan, head, result, library, journal)
+        await requireRoomToPlace(plan, recordsHere(part, records), recordsHere(next, result), state,
+            {layout, store, sharesBlocks: machine.sharesBlocks, freeBytes})
         const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan, part, onProgress) : null
         /** For an import only, and once all is done. */
         const compareAgain = async (at: Pick<Settled, 'head' | 'state'>): Promise<Closing> => operation.kind === 'import' && imported
@@ -323,8 +333,6 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             onStep('stored')
             return {...nothing, ...await compareAgain({head, state})}
         }
-        // Before anything is stored, and anew, as this machine can have become an archive since.
-        const held = isHolding(operation) ? holdingDelta(operation, machine.id, await heldLibrary(records, part)) : null
         const current = await noteCurrent(state, records)
         await sweepStaging(runner, layout.staging)
         const {added, recorded} = imported ? {added: imported.added, recorded: NOTHING_RECORDED} : await takeIn(plan)
@@ -340,14 +348,13 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         onRecorded(change)
         onStep('committed')
 
-        const result = new Map(records)
         settled.records.forEach(record => result.set(record.id, record))
-        const {kept, missing, state: next} = await followHead(change, result, current, recorded,
+        const {kept, missing, state: last} = await followHead(change, result, current, recorded,
             new Set([...read, ...added.map(({content}) => content.hash)]))
         return {
             change, affected: held?.affected ?? changed.length, skipped, ...metadata,
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
-            ...await compareAgain({head: change, state: next}),
+            ...await compareAgain({head: change, state: last}),
         }
     }
 

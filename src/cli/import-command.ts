@@ -2,6 +2,7 @@
 import path from "node:path"
 import {Arguments, UsageError} from "@/cli/args"
 import {Context, done, Outcome} from "@/cli/context"
+import {effectLines} from "@/cli/holding-commands"
 import {comparisonLines, importedLines, Later, laterLines, progressLine, standingLines} from "@/cli/import-lines"
 import {count, planLines} from "@/cli/output"
 import {ManagerError} from "@/manager/errors"
@@ -88,7 +89,8 @@ export async function importFolder(context: Context, library: SampleLibrary): Pr
     }
     const samples = await library.list()
     const later = laterOf(plan, samples, await library.status())
-    const preview = [...comparisonLines({...plan, comparison}, choices, folder), ...laterLines(later, false), ...standingLines(comparison, folder)]
+    const preview = [...comparisonLines({...plan, comparison}, choices, folder), ...laterLines(later, false), ...standingLines(comparison, folder),
+        ...await effectLines(library, plan)]
     const affected = plan.deltas.length + plan.ingests.length
     if (args.dryRun) {
         return done({...plan, later}, [...preview, `Dry run: nothing was changed. Samples that would be affected: ${affected}`])

@@ -70,6 +70,14 @@ interface Receiver {
     readonly sharesBlocks: boolean
 }
 
+/** NO_SPACE if the disk would keep less than 1 GiB. `what` says what needs how much, and `outcome` what has been done. */
+export function requireFree({name, freeBytes}: Omit<Receiver, 'sharesBlocks'>, needed: number, what: string, outcome: string): void {
+    if (freeBytes - needed < KEPT_FREE) {
+        throw new ManagerError('NO_SPACE', `There is not enough space on the disk of ${name}: ${what}, and ${sizeText(freeBytes)} are free, `
+            + `of which ${sizeText(KEPT_FREE)} have to stay free. ${outcome}`)
+    }
+}
+
 /**
  * Refuses what would fill the disk. Copies can share their blocks. Where they do not, there are two of each batch while it is
  * taken in, and the sample folder gets one of all that it still needs. That comes after the last batch, so the larger counts.
@@ -80,13 +88,9 @@ export async function requireRoom({name, freeBytes, sharesBlocks}: Receiver, bat
     const placed = sharesBlocks ? 0 : bytesOf(await stillToPlace(new Set<ContentHash>(coming.map(({hash}) => hash))))
     const twice = sharesBlocks ? 0 : Math.max(0, ...sizes)
     const needed = sizes.reduce((sum, size) => sum + size, 0) + Math.max(twice, placed)
-    if (freeBytes - needed < KEPT_FREE) {
-        const ofThat = placed > twice ? ` (${sizeText(placed)} of that for the copies that its sample folder still needs, as they cannot `
-            + 'share space on that disk)' : ''
-        throw new ManagerError('NO_SPACE', `There is not enough space on the disk of ${name}: the audio to move there needs `
-            + `${sizeText(needed)}${ofThat}, and ${sizeText(freeBytes)} are free, of which ${sizeText(KEPT_FREE)} have to stay free. No audio was `
-            + 'moved')
-    }
+    const ofThat = placed > twice ? ` (${sizeText(placed)} of that for the copies that its sample folder still needs, as they cannot `
+        + 'share space on that disk)' : ''
+    requireFree({name, freeBytes}, needed, `the audio to move there needs ${sizeText(needed)}${ofThat}`, 'No audio was moved')
 }
 
 interface Way {

@@ -15,6 +15,8 @@ interface Kind {
     readonly untypable: string
     /** What to type about one, given what has to go. */
     readonly commandsFor: (old: string) => readonly string[]
+    /** Whether one of the commands is enough. */
+    readonly isChoice?: true
 }
 
 const ALIKE = '(names that differ only in letter case count as the same)'
@@ -35,6 +37,24 @@ const OWN_NOT_HELD: Kind = {
     ...OWN,
     title: `Files of yours where the library has a sample of its own, which this machine does not hold ${ALIKE}. Give the file another `
         + 'name and record it; it then leaves the folder, unless its sample is in a folder that is held',
+}
+
+const SAME = `Files that have the very sound of the sample that the library has there, which this machine does not hold ${ALIKE}. `
+    + 'There is nothing to record. '
+const holdAround = (old: string): string => `sample-library hold ${quoted(path.dirname(old))}`
+
+const SAME_STORED: Kind = {
+    title: `${SAME}Its audio is stored, so the file can be removed, or the folder that it is in can be held`,
+    untypable: `${UNTYPABLE}: remove the file, or hold the folder that it is in`,
+    commandsFor: old => [`rm -i ${quoted(old)}`, holdAround(old)],
+    isChoice: true,
+}
+
+/** Here the file may be the only copy on this machine. */
+const SAME_NOT_STORED: Kind = {
+    title: `${SAME}Its audio is not stored on this machine, so keep the file, or hold the folder that it is in`,
+    untypable: `${UNTYPABLE}: hold the folder that it is in`,
+    commandsFor: old => [holdAround(old)],
 }
 
 /** Recording these is refused, whatever other name on the list they get. */
@@ -75,7 +95,7 @@ function groupOf(folder: string, files: readonly FileInTheWay[], kind: Kind, isS
         ...example === undefined && alone.length === 0 ? [`    ${plain(toMove(shared))} holds other files too, which are told of apart. `
             + 'See to those first, and then look at the status again']
             : example === undefined ? [`    ${kind.untypable}`]
-            : [`    For ${example.path}, type`, ...commandLines(folder, example, kind).map(command => `      ${command}`)],
+            : [`    For ${example.path}, type${kind.isChoice ? ' one of these' : ''}`, ...commandLines(folder, example, kind).map(command => `      ${command}`)],
     ]
 }
 
@@ -90,7 +110,9 @@ export function inTheWayGroup(folder: string, files: readonly FileInTheWay[], sc
     const idle = skipped.filter(({notHeld}) => notHeld)
     return [
         ...groupOf(folder, own.filter(({notHeld}) => !notHeld), OWN, () => false),
-        ...groupOf(folder, own.filter(({notHeld}) => notHeld), OWN_NOT_HELD, () => false),
+        ...groupOf(folder, own.filter(({notHeld, sameAudio}) => notHeld && sameAudio === undefined), OWN_NOT_HELD, () => false),
+        ...groupOf(folder, own.filter(({sameAudio}) => sameAudio === 'stored'), SAME_STORED, () => false),
+        ...groupOf(folder, own.filter(({sameAudio}) => sameAudio === 'not stored'), SAME_NOT_STORED, () => false),
         ...groupOf(folder, skipped.filter(({notHeld}) => !notHeld), SKIPPED, isShared),
         ...idle.length === 0 ? [] : [`Files that other programs left where the library has a sample which this machine does not hold; they can stay (${
             idle.length}):`, ...idle.map(line)],

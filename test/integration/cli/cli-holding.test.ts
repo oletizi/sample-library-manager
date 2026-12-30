@@ -1,6 +1,8 @@
 /** `hold` and `release` as they are typed, and what the other commands print of folders that are not held. */
+import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import {depsWith, stoppingAt} from "../manager/library-lab"
 import {CliLab, createCliLab, Ran, run} from "./cli-lab"
 import {commandsAfter, wordsOf} from "./printed-commands"
 
@@ -112,6 +114,54 @@ it('a file of the owner where a sample is not held is told of without promising 
     // It is recorded in a folder that is not held.
     expect(lab.snapshot()).toEqual(BASS)
     expect(await lab.ok('ls', 'Drums')).toContain('Drums/my kick (not on this machine)')
+})
+
+it('a file that has just the sound of the sample there is not to be recorded again', async () => {
+    await lab.ok('release', 'Drums')
+    // As after a record in a released folder that was killed, if the state of the folder is lost as well.
+    lab.write('Samples/Drums/ride.wav', 'ride')
+    const deps = depsWith(stoppingAt('committed'))
+    expect((await run(['record'], lab.env, {deps})).code).toBe(4)
+    fs.rmSync(path.join(`${lab.folder}.library-data`, 'folder-state'))
+    await lab.cli('record', '--dry-run')
+    expect(lab.snapshot()).toEqual({...BASS, 'Drums/ride.wav': 'ride'})
+
+    const status = await lab.ok('status')
+    expect(status).toContain('the very sound')
+    expect(status).not.toContain('sample-library record')
+    expect((await lab.cli('record', 'Drums/ride.wav')).err).toContain('sample-library status')
+    const [remove, holding, ...others] = status.split('\n').map(line => line.trim()).filter(line => /^(rm -i|sample-library hold) '?\//.test(line))
+    expect(others).toEqual([])
+    expect(await type(holding)).toMatchObject({code: 0, err: ''})
+    expect(lab.snapshot()).toEqual({...FILES, 'Drums/ride.wav': 'ride'})
+    expect(await lab.ok('status')).toContain('Nothing unrecorded.')
+
+    await lab.ok('release', 'Drums')
+    lab.write('Samples/Drums/ride.wav', 'ride')
+    execFileSync('/bin/sh', ['-c', remove], {input: 'y\n', stdio: ['pipe', 'pipe', 'pipe']})
+    expect(lab.snapshot()).toEqual(BASS)
+    expect(await lab.ok('status')).toContain('Nothing unrecorded.')
+})
+
+it('such a file is not to be removed if the store lacks the audio', async () => {
+    await lab.ok('release', 'Drums')
+    lab.write('Samples/Drums/kick.wav', 'kick')
+    fs.rmSync(path.join(`${lab.folder}.library-data`, 'store'), {recursive: true})
+    const status = await lab.ok('status')
+    expect(status).toContain('the very sound')
+    expect(status).toMatch(/^ +sample-library hold /m)
+    expect(status).not.toMatch(/rm -i|sample-library record/)
+})
+
+it('import says what it does to a folder that holds only a part', async () => {
+    const old = path.join(lab.root, 'Old')
+    lab.write('Old/Drums/ride.wav', 'ride')
+    expect(await lab.ok('import', old, '--dry-run')).not.toContain('On this machine')
+    await lab.ok('release', 'Drums')
+    const line = '  On this machine: 0 files leave the folder, and 0 samples begin to belong here'
+    expect(await lab.ok('import', old, '--dry-run')).toContain(line)
+    expect(await lab.ok('import', old)).toContain(line)
+    expect(lab.snapshot()).toEqual(BASS)
 })
 
 it('what the refusals name can be typed as it stands', async () => {

@@ -266,7 +266,8 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     }
     if (notHeld.length > 0) {
         throw new ManagerError('PATH_TAKEN', `The library has a sample of its own at ${notHeld.map(p => JSON.stringify(p)).join(', ')}, which this `
-            + 'machine does not hold. Give your file another name and record it under that', notHeld)
+            + 'machine does not hold. If your file has another sound, give it another name and record it under that. If it is the same, there is '
+            + 'nothing to record. This tells which: sample-library status', notHeld)
     }
     if (refused.length > 0) {
         throw pathTaken(refused)

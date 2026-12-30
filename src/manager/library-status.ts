@@ -4,9 +4,10 @@ import {describeConflicts} from "@/manager/conflicts"
 import {canHold} from "@/manager/disk-names"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, mapLimited} from "@/manager/files"
-import {FolderScan, scanFolder} from "@/manager/folder-scanner"
+import {FolderScan, listFolder, scanListing} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
 import {Part, partOf, recordsHere} from "@/manager/holding/part"
+import {withSameAudio} from "@/manager/holding/same-audio"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {occupancyOf} from "@/manager/planner"
@@ -23,6 +24,8 @@ export interface FileInTheWay {
     readonly samples: readonly LibraryPath[]
     /** That none of them belongs on this machine, so that none is put there once the file is gone. */
     readonly notHeld?: true
+    /** For one that is not held: that the file has just the audio of the sample, and whether the store has that too. */
+    readonly sameAudio?: 'stored' | 'not stored'
 }
 
 export interface LibraryStatus {
@@ -146,7 +149,8 @@ export async function readStatus({layout, machine, journal, store}: StatusDeps,
             const part = await partOf(journal, machine, head, records)
             const here = recordsHere(part, records)
             const state = await readState(head, records)
-            const found = await scanFolder(folder, state, {followed: followedIn(state.entries, here)})
+            const listing = await listFolder(folder, followedIn(state.entries, here))
+            const found = await scanListing(folder, listing, state)
             // The file of a sample that is deleted or does not belong here is not missed.
             const missing = found.missing.filter(name => {
                 const entry = state.entries.get(name)
@@ -156,14 +160,15 @@ export async function readStatus({layout, machine, journal, store}: StatusDeps,
             const changed = new Set([...found.missing, ...[...found.edited, ...found.unjudged].map(file => file.path)])
             const waiting = await findWaiting(folder, here, state, changed, store.holds)
             const sharing = await readSharing({layout, journal, store}, {head, records, here, waiting: waiting.waiting})
+            const live = [...records.values()].filter(record => !record.deleted)
+            const inTheWay = await withSameAudio(folder, findInTheWay(live, part, scan.unknown), listing.files, live, store)
             const updating = await progressOf(aside) !== progress
             const isStale = await hasChanged()
             if (updating || !isStale) {
-                const live = [...records.values()].filter(record => !record.deleted)
                 const away = live.filter(({path}) => !part.holds(path))
                 const status = {
                     head, samples: live.length, bytes: bytesOf(live), notHeld: {samples: away.length, bytes: bytesOf(away)},
-                    pending: state.applied !== head, updating, conflicts, scan, inTheWay: findInTheWay(live, part, scan.unknown), ...waiting,
+                    pending: state.applied !== head, updating, conflicts, scan, inTheWay, ...waiting,
                     sharing,
                 }
                 if (!updating) {

@@ -1,4 +1,5 @@
 /** Which folders a machine holds: what `hold` and `release` do to its folder, and what every other command makes of that. */
+import fs from "node:fs"
 import {serializeRules} from "@/manager/holding/rules-file"
 import {SampleLibrary} from "@/manager/sample-library"
 import {Operation, Plan} from "@/manager/types"
@@ -184,6 +185,35 @@ it('a new file at the path of a sample that is not held cannot be recorded, and 
     expect(await carryOut(library, hold('Drums'))).toMatchObject({kept: ['Drums/kick.wav']})
     expect(lab.snapshot()).toEqual({...FILES, 'Drums/kick.wav': 'mine'})
     expect((await library.status()).inTheWay).toEqual([{path: 'Drums/kick.wav', samples: ['Drums/kick.wav']}])
+})
+
+it('a file that is just the sample which is not held there is told apart, and is taken for it once the folder is held', async () => {
+    await carryOut(library, release('Drums'))
+    lab.write('Drums/kick.wav', 'kick')
+    lab.write('Drums/snare.wav', 'SNARE')
+    const [kick, snare] = [{path: 'Drums/kick.wav', samples: ['Drums/kick.wav'], notHeld: true}, {path: 'Drums/snare.wav', samples: ['Drums/snare.wav'], notHeld: true}]
+    expect((await library.status()).inTheWay).toEqual([{...kick, sameAudio: 'stored'}, snare])
+    forget(lab, 'kick')
+    expect((await library.status()).inTheWay).toEqual([{...kick, sameAudio: 'not stored'}, snare])
+    lab.remove('Drums/snare.wav')
+    expect(await carryOut(library, hold('Drums'))).toMatchObject({kept: [], missing: []})
+    expect(lab.snapshot()).toEqual(FILES)
+    expect(await library.status()).toMatchObject({inTheWay: [], waiting: [], scan: CLEAN})
+})
+
+it('status reads no file but those in the way of what is not held, and of these only such as have the right size', async () => {
+    await carryOut(library, release('Drums'))
+    lab.write('Drums/kick.wav', 'kick')
+    lab.write('Drums/snare.wav', 'another snare')
+    lab.write('Bass/new.wav', 'new')
+    const spy = jest.spyOn(fs, 'createReadStream')
+    try {
+        await library.status()
+        const read = spy.mock.calls.map(([file]) => String(file)).filter(file => file.startsWith(`${lab.folder}/`))
+        expect(read).toEqual([`${lab.folder}/Drums/kick.wav`])
+    } finally {
+        spy.mockRestore()
+    }
 })
 
 it('moving a released folder keeps it released, and so does the undo of that', async () => {

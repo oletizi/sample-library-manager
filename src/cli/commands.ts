@@ -14,7 +14,7 @@ import {
 } from "@/cli/output"
 import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
-import {holdingFor, showHolding} from "@/cli/holding-commands"
+import {effectLines, holdingFor, showHolding} from "@/cli/holding-commands"
 import {effectText, FETCHED_BY_SYNC, listedLines} from "@/cli/holding-lines"
 import {importFolder} from "@/cli/import-command"
 import {plain} from "@/cli/plain"
@@ -135,8 +135,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const plan = await library.plan(operation)
     const known = new Set((await library.list()).map(record => record.id))
     const {lines, preview, affects, warnings, total} = effectOf(plan, known, library.folder)
-    // On a machine that holds everything the lines above say as much.
-    const effect = isHolding(operation) || (await library.holding()).length === 0 ? [] : [`  ${effectText(plan)}`]
+    const effect = isHolding(operation) ? [] : await effectLines(library, plan)
     const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {

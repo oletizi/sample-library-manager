@@ -27,10 +27,11 @@ const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f]/
 
 export const isHolding = (operation: Operation): operation is Holding => operation.kind === 'hold' || operation.kind === 'release'
 
-/** A text that ends with commands as they are to be typed. Such a character is never printed as it is. */
-export const withCommands = (text: string, commands: readonly string[]): string =>
-    commands.some(command => UNPRINTABLE.test(command)) ? `${text}, but the command cannot be shown, as a name in it has a character that cannot be printed`
-        : `${text}: ${commands.join(', and then: ')}`
+/** A text that ends with commands as they are to be typed, which `lead` is about. */
+export const withCommands = (text: string, lead: string, commands: readonly string[]): string =>
+    // Such a character is never printed as it is, so what is shown would name something else.
+    commands.some(command => UNPRINTABLE.test(command)) ? `${text}. The command to type instead cannot be shown, as a name in it has a character that cannot be printed`
+        : `${text}. ${lead}: ${commands.join(', and then: ')}`
 
 /** What to type for some folders. `wordFor` gives the word for one. */
 export function commandFor(kind: Holding['kind'], folders: readonly LibraryPath[], wordFor: (folder: LibraryPath) => string, isOnly = false): string {
@@ -43,13 +44,13 @@ export const wholePath = (library: string) => (folder: LibraryPath): string => p
 /** Refuses the role of an archive to a machine with rules. */
 export function requireNoRules(rules: Rules, folder: string): void {
     if (rules.length > 0) {
-        throw new ManagerError('ARCHIVE_HOLDS_ALL', withCommands('An archive keeps everything, but this machine does not hold all folders. '
-            + 'To hold all of them, after which it can become an archive, type', [commandFor('hold', [''], wholePath(folder))]))
+        throw new ManagerError('ARCHIVE_HOLDS_ALL', withCommands('An archive keeps everything, but this machine does not hold all folders',
+            'To hold all of them, after which it can become an archive, type', [commandFor('hold', [''], wholePath(folder))]))
     }
 }
 
 /** The folders of an operation, as the library spells them; '' is all of it. Refuses what is no folder of the library. */
-function foldersOf(operation: Holding, {records, folder: library}: HeldLibrary): readonly LibraryPath[] {
+function foldersOf(operation: Holding, {records, part, folder: library}: HeldLibrary): readonly LibraryPath[] {
     if (operation.folders.length === 0) {
         throw new ManagerError('BAD_PATH', `Name the folders to ${operation.kind}`)
     }
@@ -60,13 +61,15 @@ function foldersOf(operation: Holding, {records, folder: library}: HeldLibrary):
         if (wanted === '') {
             return ''
         }
-        const found = live.find(record => isUnder(record.path, wanted))
+        // A folder that a rule is about can lose its samples, and the rule has to go then too.
+        const ruled = part.rules.find(({folder}) => folder !== '' && isUnder(folder, wanted))?.folder
+        const found = live.find(record => isUnder(record.path, wanted))?.path ?? ruled
         if (found === undefined) {
             throw new ManagerError('NOT_FOUND', `The library has no folder ${JSON.stringify(wanted)} with samples in it`, [wanted])
         }
-        const names = found.path.split('/')
-        if (pathKey(found.path) === pathKey(wanted)) {
-            single.push(found.path)
+        const names = found.split('/')
+        if (ruled === undefined && pathKey(found) === pathKey(wanted)) {
+            single.push(found)
             return names.slice(0, -1).join('/')
         }
         return names.slice(0, wanted.split('/').length).join('/')
@@ -74,7 +77,7 @@ function foldersOf(operation: Holding, {records, folder: library}: HeldLibrary):
     if (single.length > 0) {
         const command = commandFor(operation.kind, [...new Set(folders)], wholePath(library), operation.kind === 'hold' && operation.only)
         throw new ManagerError('BAD_PATH', withCommands(`Only whole folders can be held or released, and not a single sample: ${
-            single.map(name => JSON.stringify(name)).join(', ')}. To do it with ${folders.includes('') ? 'the whole library, as there is no other folder around it'
+            single.map(name => JSON.stringify(name)).join(', ')}`, `To do it with ${folders.includes('') ? 'the whole library, as there is no other folder around it'
             : 'the folder around it'}, type`, [command]), single)
     }
     return folders

@@ -2,7 +2,7 @@
 import fs from "node:fs"
 import {ApplyStep, SampleLibrary} from "@/manager/sample-library"
 import {Operation} from "@/manager/types"
-import {BASS, FILES, hold, holdOnly, isThere, parted, release, RELEASED_DRUMS, storeOf} from "./holding-lab"
+import {BASS, FILES, hold, holdOnly, parted, release, RELEASED_DRUMS, storeOf} from "./holding-lab"
 import {forget} from "./import-lab"
 import {carryOut, createLibraryLab, hashes, LibraryLab, listed, refusal, stoppingAt, stopped} from "./library-lab"
 import {CLEAN, createTwin, noteOf, pull, stateOf} from "./twin-lab"
@@ -191,6 +191,51 @@ it('undo of a hold or release is refused and names the command that reverses it'
     await carryOut(library, hold(''))
     expect((await refusedWith({kind: 'undo', change: only})).message).toContain('there is nothing left to reverse')
     expect(await refusal(library.plan({kind: 'redo', change: only}))).toMatchObject({code: 'NOT_FOUND'})
+})
+
+it('a released folder that lost its samples can be held again, and the undo of the release names just that', async () => {
+    const {change} = await carryOut(library, release('Drums'))
+    await carryOut(library, {kind: 'delete', path: 'Drums'})
+    expect((await refusedWith({kind: 'undo', change})).message).toMatch(/type: sample-library hold '[^']*\/Drums'$/)
+    // Nothing is there to be released, and other folders are as unknown as before.
+    expect(await refusedWith(release('Drums'))).toMatchObject({code: 'NOTHING_TO_DO'})
+    expect(await refusedWith(hold('Drums/Old'))).toMatchObject({code: 'NOT_FOUND'})
+    const plan = await library.plan(hold('drums'))
+    expect(plan).toMatchObject({here: {leaving: 0, arriving: 0}, meta: {summary: 'Hold Drums (0 samples)'}})
+    expect(await library.apply(plan)).toMatchObject({affected: 0})
+    expect(await library.holding()).toEqual([])
+    await carryOut(library, {kind: 'add', sources: [lab.writeOutside('new.wav', 'new')], into: 'Drums'})
+    expect(lab.snapshot()).toEqual({...BASS, 'Drums/new.wav': 'new'})
+})
+
+it('a folder above a rule can be named too, and a rule at a folder without samples can be released with it', async () => {
+    await carryOut(library, {kind: 'move', from: 'Drums', to: 'Kits/Old/Drums'})
+    await carryOut(library, release('Kits/Old/Drums'))
+    await carryOut(library, {kind: 'delete', path: 'Kits'})
+    await carryOut(library, release('KITS'))
+    // As the rule has it, as no sample is there to tell.
+    expect(await library.holding()).toEqual([{folder: 'Kits', held: false}])
+    await carryOut(library, hold('Kits'))
+    expect(await library.holding()).toEqual([])
+})
+
+it('the undo of a hold of a folder that lost its samples says so, and names no command that would be refused', async () => {
+    await carryOut(library, release('Drums'))
+    const {change} = await carryOut(library, hold('Drums'))
+    await carryOut(library, {kind: 'delete', path: 'Drums'})
+    const {message} = await refusedWith({kind: 'undo', change})
+    expect(message).toContain('"Drums"')
+    expect(message).toContain('has no samples now')
+    expect(message).not.toMatch(/type: |held or released again/)
+})
+
+it('a command with a name that cannot be printed is told of in a whole sentence', async () => {
+    await carryOut(library, {kind: 'move', from: 'Drums', to: 'Bell\u0007'})
+    const {change} = await carryOut(library, release('Bell\u0007'))
+    for (const operation of [{kind: 'undo', change} as const, release('Bell\u0007/kick.wav')]) {
+        expect((await refusedWith(operation)).message)
+            .toMatch(/\. The command to type instead cannot be shown, as a name in it has a character that cannot be printed$/)
+    }
 })
 
 it('undo of what another machine released says where to type the command', async () => {

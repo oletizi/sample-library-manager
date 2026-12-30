@@ -5,7 +5,7 @@ import {partOnce, Part, partWith, recordsHere, RulesSource} from "@/manager/hold
 import {Journal} from "@/manager/journal/git-journal"
 import {SeenPlan} from "@/manager/plan-input"
 import {PlanInput} from "@/manager/planner"
-import {Plan, SampleId, SampleRecord} from "@/manager/types"
+import {ChangeId, Plan, SampleId, SampleRecord} from "@/manager/types"
 
 /** The records as the plan leaves them. The content of what it takes in is not known yet, and does not matter here. */
 function recordsAfter({deltas, ingests}: SeenPlan, records: ReadonlyMap<SampleId, SampleRecord>): ReadonlyMap<SampleId, SampleRecord> {
@@ -15,12 +15,17 @@ function recordsAfter({deltas, ingests}: SeenPlan, records: ReadonlyMap<SampleId
     return after
 }
 
-export async function withEffect(plan: SeenPlan, {head, records, machine, part, scan}: PlanInput, state: FolderState, library: HeldLibrary,
+/** What will belong on this machine once the plan is carried out, which leaves these records. */
+export async function partAfter({operation, meta}: SeenPlan, head: ChangeId, result: ReadonlyMap<SampleId, SampleRecord>, library: HeldLibrary,
+    journal: RulesSource & Pick<Journal, 'changes'>): Promise<Part> {
+    return isHolding(operation) ? partWith(rulesAfter(operation, library).rules) : partOnce(journal, meta.machine, head, meta, result)
+}
+
+export async function withEffect(plan: SeenPlan, {head, records, part, scan}: PlanInput, state: FolderState, library: HeldLibrary,
     journal: RulesSource & Pick<Journal, 'changes'>): Promise<Plan> {
-    const {operation, meta, ingests} = plan
+    const {operation, ingests} = plan
     const result = recordsAfter(plan, records)
-    const next: Part = isHolding(operation) ? partWith(rulesAfter(operation, library).rules)
-        : await partOnce(journal, machine, head, meta, result)
+    const next = await partAfter(plan, head, result, library, journal)
     const [before, after] = [recordsHere(part, records), recordsHere(next, result)]
     // What is edited stays until it is recorded, and what is not there cannot leave.
     const staying = new Set([...scan.missing, ...[...scan.edited, ...scan.unjudged].map(file => file.path)])

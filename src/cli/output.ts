@@ -115,8 +115,8 @@ const REASONS: Record<Skip['reason'], string> = {
     unreadable: 'it cannot be read, or is in a folder that cannot; make that readable',
     'sample-there': 'the library has a sample of its own there; give your file another name and record it under that, and the '
         + 'sample is put in its place',
-    'sample-not-held': 'the library has a sample of its own there, which this machine does not hold; give your file another name and '
-        + 'record it under that',
+    'sample-not-held': 'the library has a sample of its own there, which this machine does not hold; what to do with your file is told by: '
+        + 'sample-library status',
     'still-changing': 'it was written moments ago and may still be being written; try again shortly',
 }
 
