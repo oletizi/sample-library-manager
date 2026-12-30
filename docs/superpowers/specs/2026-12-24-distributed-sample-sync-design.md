@@ -98,7 +98,7 @@ One text record per sample, named by a permanent ID, holding its library path, c
 - **Records are strict.** The format has a version and one exact way to write each record. Malformed records and unknown versions are refused.
 - **Paths are safe.** They are relative, stored in one Unicode form (NFC), and cannot contain `..`, line breaks, or lead outside the folder through a link. No name in them is longer than 255 bytes, counted with accents taken apart. A file and a folder cannot share a path.
 
-Each change is one git commit made by the API. Its message states the action (one of nine: init, add, edit, move, delete, undo, redo, merge, resolve), the machine, and what it was applied to. Each action has exactly its own fields: an undo or redo names the change it acts on, a merge the other machine, a resolve what it settled. The commit hash is the change's ID. These details are structured, so undo and `log` never have to parse prose. A folder move is one change, though it rewrites many records.
+Each change is one git commit made by the API. Its message states the action (one of eleven: init, add, edit, move, delete, undo, redo, merge, resolve, hold, release), the machine, and what it was applied to. Each action has exactly its own fields: a move says what was moved where, an undo or redo names the change it acts on, a merge the other machine, a resolve what it settled. The commit hash is the change's ID. These details are structured, so undo and `log` never have to parse prose. A folder move is one change, though it rewrites many records.
 
 History is never rewritten. The repository has no hooks, and nothing works on a checked-out copy of the records.
 
@@ -128,6 +128,8 @@ History is never rewritten. The repository has no hooks, and nothing works on a 
 
 `undo` works field by field: undoing a rename does not disturb a later edit to the same sample. A field that has changed again since is left alone and reported, and the rest is handled. Paths given to `undo` refer to where samples were in that change. Every undo and redo names the change it acts on. Merges cannot be undone. Neither can `resolve`: it accepts the library as it is shown, so it alters no sample and there is nothing to reverse. The other destination or name stays in the history, and can still be chosen with `mv`. In place of undo, `resolve` lists every conflict it will settle, asks first if there is more than one, and the change keeps that list, so `log` and `show` tell later what was settled.
 
+`hold` and `release` are not undone with `undo` either **(proposed)**. Each is reversed by typing the other, and `undo` says so.
+
 `restore` takes a change, not a time, because offline machines share no single timeline. `log` finds the change by date. If any audio is unavailable, `restore` lists it and reports failure.
 
 ### The sample folder
@@ -139,7 +141,7 @@ The API updates the folder from the journal, and compares the two only to protec
 | A held file is missing | It is put back. It is never treated as a delete |
 | A file was edited, for example by a DAW | Shown as unrecorded. Never overwritten. `record` makes it a change |
 | A new file | Shown as unrecorded until `record` or `add` |
-| A new file at a path the library already uses, held here or not | Refused, and the owner picks another name; then the library's sample is put there |
+| A new file at a path the library already uses, held here or not | Refused, and the owner picks another name; then the library's sample is put there, if it is held here |
 | A file or folder that cannot be read | Left as it is and shown by `status`. Its samples wait, and cannot be deleted or replaced. Everything else goes on |
 | A path that is too long for this machine's disk | The sample stays in the library and waits here; `status` says so |
 
@@ -163,16 +165,19 @@ Metadata that other programs and systems leave beside samples is no part of the 
 
 ### Holding part of the library
 
-Each machine's choice of folders is itself recorded in the journal. All machines can list, search, move, delete and undo any sample, whether or not they hold it.
+Each machine's choice of folders is itself recorded in the journal. All machines can list, search, move and delete any sample, whether or not they hold it. `undo` and `redo` work for any sample too, if every content that they bring back is in this machine's store or was confirmed by an archive, a machine marked to hold everything **(proposed)**. If the sample belongs here, its file then comes with the next `sync`. Otherwise the change is refused, and nothing is recorded.
 
-The choice is a list of paths, and the most specific one wins:
+The choice is a list of rules. Each names a folder, or the whole library, and says whether it is held. For a sample, the rule with the longest folder above it counts. A machine without rules holds everything. Rules are for folders only: naming a single sample is refused, with its folder as the advice **(proposed)**.
 
-- New samples under a held path are held.
-- A sample moved out of a held path leaves this machine; one moved in arrives.
-- `mv` on a folder updates every machine's list to match, so a held folder stays held under its new name.
+- New samples in a held folder are held.
+- A sample moved out of a held folder leaves this machine; one moved in arrives.
+- Rules follow moved folders, so a held folder stays held under its new name, and a released one released. `mv` does not rewrite the rules of any machine. They are followed when they are read, through every move that their machine had not seen when it wrote them.
+- When in doubt, more is held and not less. If two machines moved a held folder to two places, both are held.
 - Folders exist only through the samples in them, so empty folders are not kept.
 
-`release` removes files from this machine, never from the library. It refuses if there are unrecorded edits, or if the machine holding everything has not verified a copy of every version being removed. Audio is kept while any other held sample uses it. The remote backup runs continuously, so newly archived audio is protected only by that machine for a short time. The owner accepts this.
+`release` removes files from this machine, never from the library. It is refused if there are unrecorded edits below the folder. Otherwise it works at once, also without a network, and frees the space later **(proposed)**: the files leave the sample folder, and the stored audio stays until a `sync` reaches an archive that confirms it. The archive reads its copy and checks the hash in that same `sync`; what it confirmed earlier is not enough. The audio of a sample that was moved out of a held folder goes in the same way. `status` tells how much is waiting to go. Audio is kept while any other held sample uses it.
+
+The remote backup runs continuously, so newly archived audio is protected only by that machine for a short time. The owner accepts this.
 
 ### Syncing
 
@@ -185,6 +190,7 @@ Each machine moves only its own head of the journal. Each machine has a permanen
 1. Send the full machine any audio it lacks and this machine has, including old versions and audio that came from others. Audio is verified by hash on arrival, under a temporary name.
 2. Fetch the others' history, and the audio for the folders held here, and merge. The full machine fetches every version in the merged history, also of deleted samples, so it does not matter which machine connects. Then update the folder. An old file stays until its replacement has arrived and been verified.
 3. Send the others the audio they need, then the merged history.
+4. Ask the full machine to confirm the audio that is not wanted here any more, and remove from this machine's store what it confirms.
 
 Audio counts as delivered only once the receiving machine has confirmed that it is stored and verified. If anything asked of a machine was not done, `sync` goes on with the others and ends with an error code. It does so too if no other machine is connected, as nothing is sent then. It says how many new or edited files are not recorded and so were not sent; that is no error.
 
@@ -196,6 +202,7 @@ The full machine is marked as such on that machine, and the others learn it when
 | Not archived | Shared, but the full machine has not verified the audio |
 | Archived | The full machine has verified the audio |
 | Not held | Archived, and not wanted here |
+| Leaving | Not wanted here, but no archive has confirmed it since |
 | Missing | No reachable machine has the audio |
 
 The tool cannot see the remote backup, so it never claims that something is backed up. A machine has another's changes only once its own head includes them, and `sync` reports "delivered" and "applied" separately.
@@ -248,8 +255,8 @@ A machine whose history the others refuse, or that was wiped, joins again in the
 
 ### Safety
 
-- Audio enters the store before the record that names it, so an interrupted operation can leave unused audio but not a record without audio.
-- Stored audio is never deleted in this version, including old versions and deleted samples **(proposed)**, except copies removed by `release`.
+- Audio enters the store before the record that names it, so an interrupted operation can leave unused audio but not a record without audio. `undo` and `redo` may also bring back audio that is not here, but only what an archive has confirmed.
+- Stored audio is never deleted in this version, including old versions and deleted samples **(proposed)**, with one exception: audio that is not wanted on this machine, after `release` or a move. A `sync` deletes this machine's copy, and only if an archive has read its own in that same `sync` and the hash was right.
 - One operation at a time per machine, enforced with a lock.
 - Each operation goes in order: store and verify audio, flush it to disk, record the change, update the folder. A change is recorded entirely or not at all. If updating the folder is interrupted, the change stands, `status` shows it as pending, and the next command finishes it.
 - Files in the folder never share storage with the store in a way that lets an edit reach it. Block sharing is allowed. Hard links are allowed only in linked, read-only folders.
@@ -294,7 +301,7 @@ Phase 2, on at least two Macs and one Linux machine over real SSH:
 - Simultaneous syncs, and one-way and dropped connections.
 - Joining a drifted copy with moved, duplicated and conflicting files, interrupted and repeated.
 - Linked folders on ext4: edits in place refused, `edit` separates one file, the store never changes.
-- Case and accent differences; release refused when it should be; a wiped machine rebuilt from another.
+- Case and accent differences; release refused when there are unrecorded edits; stored audio kept until an archive confirms it; a wiped machine rebuilt from another.
 
 ## Left to the builder
 
