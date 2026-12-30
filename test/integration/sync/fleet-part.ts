@@ -88,7 +88,7 @@ export function checkGone(station: Station, fleet: Fleet, stores: Stores, at?: C
  * Stored audio that nothing here needs. `least` leaves out what a file in the folder still has, or an edit there was made from, as that
  * stays with the file. `most` has also what nobody can say for certain.
  */
-function idleIn(station: Station, fleet: Fleet, stores: Stores): {readonly least: readonly ContentHash[]; readonly most: readonly ContentHash[]} {
+export function idleIn(station: Station, fleet: Fleet, stores: Stores): {readonly least: readonly ContentHash[]; readonly most: readonly ContentHash[]} {
     const [store, {needed, idle}] = [storeIn(stores, station), belongingOf(fleet, station)]
     const inFolder = new Set([...basesOf(station), ...Object.values(hashes(station.lab.snapshot()))])
     return {
@@ -149,7 +149,8 @@ export function checkLetGo(from: Station, {released, stillLeaving, notConfirmed,
     const isProved = (hash: ContentHash): boolean =>
         done.some(archive => [before, stores].every(at => storeIn(at, archive).get(hash)?.isSound))
     expect({name, couldHaveGone: idle.least.filter(hash => earlier.has(hash) && isProved(hash))}).toEqual({name, couldHaveGone: []})
-    if (done.some(archive => [...storeIn(before, archive).values()].every(({isSound}) => isSound))) {
+    // An archive can also lack what is damaged here.
+    if (idle.most.every(isProved)) {
         expect({name, notConfirmed}).toEqual({name, notConfirmed: []})
     }
     checkNotFetched(from, belongingOf(fleet, from).idle, earlier, ours)

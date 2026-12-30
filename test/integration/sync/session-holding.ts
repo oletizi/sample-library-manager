@@ -8,7 +8,7 @@ import {checkAlways} from "./fleet-checks"
 import {checkFolder} from "./fleet-end"
 import {damageAnyhow, without} from "./fleet-faults"
 import {told} from "./fleet-holding"
-import {belongingOf, storeIn, storesOf} from "./fleet-part"
+import {belongingOf, idleIn, storeIn, storesOf} from "./fleet-part"
 import {samples, ShownSample} from "./fleet-reading"
 import {foldersOver, Typed} from "./fleet-rules"
 import {SessionTools} from "./session-tools"
@@ -21,11 +21,8 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
     const {stations} = fleet
     const [archive, ...others] = stations
 
-    /** The stored audio of a machine that nothing there needs. */
-    function idleOn(station: Station): readonly ContentHash[] {
-        const [{idle}, store] = [belongingOf(fleet, station), storeIn(storesOf(fleet), station)]
-        return [...idle].filter(hash => store.has(hash)).sort()
-    }
+    /** The stored audio that a machine could let go of. What a file in its folder has, or was made from, is none of it. */
+    const idleOn = (station: Station): readonly ContentHash[] => [...idleIn(station, fleet, storesOf(fleet)).least].sort()
 
     /** A machine that knows the archive and has something to let go of. If need be, it releases a folder for that. */
     async function letting(): Promise<Station | null> {
