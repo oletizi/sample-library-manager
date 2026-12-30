@@ -124,9 +124,18 @@ export async function checkHolding(station: Station, fleet: Fleet, stores: Store
     checkAmount(name, 'waiting to go, as status tells', stillLeaving.files, idleIn(station, fleet, stores))
 }
 
+/** How things were before a sync. */
+interface Before {
+    readonly stores: Stores
+    /** What each machine had, with what lay there on its way into the store. */
+    readonly audio: ReadonlyMap<Station, ReadonlySet<ContentHash>>
+    /** Whether nothing else happened on any machine during the sync. */
+    readonly isSteady: boolean
+}
+
 /** What a sync says of letting go, and that it has let go of all that it could. `reached` are the machines that it has reached. */
 export function checkLetGo(from: Station, {released, stillLeaving, notConfirmed, notRemoved, machines}: SyncReport, fleet: Fleet,
-                           {stores: before, isSteady}: {readonly stores: Stores; readonly isSteady: boolean}, stores: Stores,
+                           {stores: before, audio, isSteady}: Before, stores: Stores,
                            reached: readonly Station[]): void {
     const {name} = from
     const [earlier, ours] = [storeIn(before, from), storeIn(stores, from)]
@@ -153,15 +162,21 @@ export function checkLetGo(from: Station, {released, stillLeaving, notConfirmed,
     if (idle.most.every(isProved)) {
         expect({name, notConfirmed}).toEqual({name, notConfirmed: []})
     }
-    checkNotFetched(from, belongingOf(fleet, from).idle, earlier, ours)
+    checkNotFetched(from, belongingOf(fleet, from).idle, audio.get(from), ours)
     for (const to of reached.filter(({isArchive}) => !isArchive)) {
         const there = fleet.rules.belonging(from.lab, to.lab.id, headOf(from.lab))
-        checkNotFetched(to, there.idle, storeIn(before, to), storeIn(stores, to))
+        checkNotFetched(to, there.idle, audio.get(to), storeIn(stores, to))
     }
 }
 
-/** What does not belong on a machine is not brought there. */
-function checkNotFetched({name}: Station, idle: ReadonlySet<ContentHash>, before: Store, now: Store): void {
+/**
+ * What does not belong on a machine is not brought there. What a stopped sync has brought when it still did gets into the store all the same,
+ * by the next sync, and goes with that or the one after. `checkNothingIdle` sees to that.
+ */
+function checkNotFetched({name}: Station, idle: ReadonlySet<ContentHash>, before: ReadonlySet<ContentHash> | undefined, now: Store): void {
+    if (before === undefined) {
+        throw new Error(`What ${name} had before the sync was not read`)
+    }
     const brought = [...now.keys()].filter(hash => !before.has(hash) && idle.has(hash))
     expect({name, broughtThoughNotHeld: brought}).toEqual({name, broughtThoughNotHeld: []})
 }

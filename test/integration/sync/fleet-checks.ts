@@ -215,6 +215,8 @@ export const headsOf = ({stations}: Fleet): Heads => new Map(stations.map(statio
 export interface Earlier {
     readonly stores: Stores
     readonly heads: Heads
+    /** What each machine had, with what lay there on its way into the store. */
+    readonly audio: ReadonlyMap<Station, ReadonlySet<ContentHash>>
     /** What the owner of the machine that syncs has not recorded. */
     readonly own: ReadonlyMap<LibraryPath, OwnFile>
     /** The machines with which there may be trouble. */
@@ -226,11 +228,16 @@ export interface Earlier {
 }
 
 /** `isDisturbed`: the test does something to the sync, or what it has stopped may still run. */
-export const earlierOf = (from: Station, fleet: Fleet, isDisturbed: boolean, isSteady: boolean): Earlier => ({
-    isSteady, stores: storesOf(fleet), heads: headsOf(fleet), own: new Map(from.known.own),
-    noted: new Map(fleet.stations.map(({name, lab}) => [name, noted(lab)])),
-    doubtful: new Set(fleet.stations.filter(to => to !== from && (isDisturbed || mayHaveTrouble(from, to)))),
-})
+export function earlierOf(from: Station, fleet: Fleet, isDisturbed: boolean, isSteady: boolean): Earlier {
+    const {stations} = fleet
+    const stores = storesOf(fleet)
+    return {
+        isSteady, stores, heads: headsOf(fleet), own: new Map(from.known.own),
+        audio: new Map(stations.map(station => [station, audioOf(station, storeIn(stores, station))])),
+        noted: new Map(stations.map(({name, lab}) => [name, noted(lab)])),
+        doubtful: new Set(stations.filter(to => to !== from && (isDisturbed || mayHaveTrouble(from, to)))),
+    }
+}
 
 /** Everything that a sync says is compared with what the machines have at this moment. */
 export function checkReport(from: Station, report: SyncReport, fleet: Fleet, earlier: Earlier, stores: Stores): void {
