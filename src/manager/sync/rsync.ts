@@ -68,7 +68,8 @@ export function serverArguments(verb: RsyncVerb, words: readonly string[]): read
 export async function moveFiles(
     {link, verb, folder, contents}: {link: PeerLink; verb: RsyncVerb; folder: string; contents: readonly Content[]},
     {runner, idleS}: {runner: CommandRunner; idleS: number}): Promise<{error: ManagerError; isThrough: boolean} | null> {
-    const {peer, asker, ssh} = link
+    const {peer, asker} = link
+    const ssh = await link.ssh()
     const command = `${peer.program} peer ${verb} ${asker}`
     const [here, there] = [`${path.resolve(folder)}/`, `${peer.address}:./`]
     let isThrough = false

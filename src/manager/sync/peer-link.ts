@@ -3,6 +3,7 @@ import {requireAddress, requireProgram} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {CommandRunner} from "@/manager/process"
 import {Adoption} from "@/manager/sync/adoption"
+import {findIPv4, IPv4Finder, optionsForName} from "@/manager/sync/local-name"
 import {askOverSsh, badAnswer, Question, questionCutOff, sshWords} from "@/manager/sync/ssh"
 import {Hello, PeerAddress} from "@/manager/sync/types"
 import {
@@ -28,7 +29,7 @@ export interface PeerLink {
     readonly peer: PeerAddress
     readonly asker: string
     /** For rsync and git: the command that connects, with the options that every connection has. */
-    readonly ssh: readonly string[]
+    ssh(): Promise<readonly string[]>
 }
 
 /** How many milliseconds each question may take, the connection included. */
@@ -68,14 +69,18 @@ function requireSameVersion({address}: PeerAddress, value: unknown): void {
 
 /** `asker` is the ID of this machine. */
 export function createPeerLink(peer: PeerAddress, asker: string,
-                               deps: {runner: CommandRunner; ssh: readonly string[]; limits?: AnswerLimits}): PeerLink {
+                               deps: {runner: CommandRunner; ssh: readonly string[]; limits?: AnswerLimits; hasIPv4?: IPv4Finder}): PeerLink {
     requireAddress(peer.address)
     requireProgram(peer.program)
     requireMachineId(asker)
 
-    const {limits = DEFAULT_LIMITS} = deps
-    const ask = (verb: keyof AnswerLimits, question: Partial<Question> = {}): Promise<unknown> =>
-        askOverSsh(peer, {maxAnswer: ANSWER_LIMIT, maxMs: limits[verb], ...question, words: ['peer', verb, asker, ...question.words ?? []]}, deps)
+    const {runner, limits = DEFAULT_LIMITS, hasIPv4 = findIPv4} = deps
+    let found: Promise<readonly string[]> | undefined
+    /** The address is looked up once, when it is first needed. */
+    const ssh = async (): Promise<readonly string[]> => [...sshWords(deps.ssh), ...await (found ??= optionsForName(peer.address, hasIPv4))]
+    const ask = async (verb: keyof AnswerLimits, question: Partial<Question> = {}): Promise<unknown> =>
+        askOverSsh(peer, {maxAnswer: ANSWER_LIMIT, maxMs: limits[verb], ...question, words: ['peer', verb, asker, ...question.words ?? []]},
+            {runner, ssh: await ssh()})
     const refuse = (value: unknown): ManagerError => badAnswer(peer, JSON.stringify(value))
 
     function* listOf(contents: readonly Content[]): Generator<string> {
@@ -85,7 +90,7 @@ export function createPeerLink(peer: PeerAddress, asker: string,
     }
 
     return {
-        peer, asker, ssh: sshWords(deps.ssh),
+        peer, asker, ssh,
         async hello() {
             const value = await ask('hello')
             requireSameVersion(peer, value)

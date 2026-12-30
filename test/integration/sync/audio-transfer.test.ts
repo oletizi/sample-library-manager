@@ -354,7 +354,7 @@ describe('what a list of files asks of rsync-out', () => {
         const ask = async (rsync: string, ...names: readonly string[]): Promise<string[]> => {
             fs.rmSync(to, {recursive: true, force: true})
             fs.mkdirSync(to)
-            spawnSync(rsync, ['-rt', '--files-from=-', '-e', link.ssh.join(' '), `--rsync-path=${studio.peer.program} peer rsync-out ${laptop.id}`,
+            spawnSync(rsync, ['-rt', '--files-from=-', '-e', (await link.ssh()).join(' '), `--rsync-path=${studio.peer.program} peer rsync-out ${laptop.id}`,
                 'studio:./', `${to}/`], {input: names.map(name => `${name}\n`).join('')})
             return below(to).map(name => path.basename(name)).filter(name => name.length > 2)
         }

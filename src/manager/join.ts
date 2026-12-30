@@ -162,7 +162,7 @@ async function makeMember(peer: PeerAddress, hello: Hello, asked: Joining, layou
         // Of a history that did not come to its end nothing can be used.
         await removeCopies(runner, at.journal)
         const {journal, head} = await createJournalFrom(runner, at.journal, {id, name}, now, {
-            kind: 'ssh', address: peer.address, journal: from, ssh: link.ssh, limits: historyFailure(peer, 'fetch', limits.gitMs ?? GIT_MS),
+            kind: 'ssh', address: peer.address, journal: from, ssh: await link.ssh(), limits: historyFailure(peer, 'fetch', limits.gitMs ?? GIT_MS),
         })
         if (await journal.firstChange() !== library) {
             throw new ManagerError('JOURNAL_REFUSED', `The library on ${peer.address} was replaced by another one meanwhile. Try again`, [head])

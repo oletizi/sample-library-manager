@@ -6,9 +6,9 @@ command moves, deletes and records them, keeps every version of their audio, and
 ## Before you use it
 
 - **Do not use it on your real library yet. Try it on a copy first.**
-- **Working on several machines is new, and has not been tried between real machines yet.** So far it was tested only between
-  libraries on one computer, over real SSH: not between two computers, not between a Mac and Linux, and not over a slow or
-  unsteady network. See [Several machines](#several-machines).
+- **Working on several machines is new, and has hardly been tried between real machines.** Most tests are between libraries on one
+  computer, over real SSH. One trial, with a copy of a library, was between a Mac and a Linux machine in one home network. A slow
+  network and two different Macs have not been tried. See [Several machines](#several-machines).
 - **Back up the library data folder along with the samples.** It is beside your sample folder, named after it:
   `Samples` has `Samples.library-data`. It holds the history and the stored audio, also of the older
   versions that this machine has. Without it there is no history and nothing to undo.
@@ -220,7 +220,7 @@ that time, also with `--dry-run`: other commands that change it, and the part of
 ### Several machines
 
 Machines sync over SSH, directly with each other. There is no server in between: any machine can sync with any other that it can
-reach, and one connection serves both directions. Nothing has been tried between real machines yet, so begin with a copy.
+reach, and one connection serves both directions. Little has been tried between real machines yet, so begin with a copy.
 
 Do not copy `Samples.library-data` to a second computer as a short cut: such a copy is refused when it syncs with the first. Use `join`, which can
 take the audio from a copy of the samples. Only if the first computer is no longer in use may another one
@@ -257,6 +257,10 @@ sample-library join studio --to ~/Audio/Samples --program "/opt/node/bin/node /s
 ```
 
 It is remembered. To change it, run `connect` again with another `--program`.
+
+**If each connection from a Mac takes 5 s longer than it should.** That is so for a name in your SSH config with a `HostName` that ends with
+`.local`, if that machine has no IPv6 address: macOS waits for one. Add `AddressFamily inet` to that entry. If the address that you give to
+`sample-library` ends with `.local` itself, this is done for you.
 
 **If something is printed at login.** A greeting from a file such as `~/.zshenv` or `~/.bashrc` is in the way, and is quoted in the
 message. Have that file print only in a terminal.

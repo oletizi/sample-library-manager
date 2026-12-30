@@ -303,14 +303,14 @@ function failureOf(peer: PeerAddress, command: string, maxMs: number,
 }
 
 /**
- * Asks our program on another machine, and returns the one JSON value that it printed, whose form nobody has checked yet.
+ * Asks our program on another machine with the command `ssh`, which has all its options, and returns the one JSON value that it printed, whose form nobody has checked yet.
  * No connection, or no answer in time, is UNREACHABLE. An error of our program there is thrown as it told it, with the
  * machine named, but as PEER_FAILED if its code would say something about this machine. Anything else that is not an
  * answer is PEER_FAILED.
  */
 export async function askOverSsh(peer: PeerAddress, {words, input, maxAnswer, maxMs}: Question,
                                  {runner, ssh}: {runner: CommandRunner; ssh: readonly string[]}): Promise<unknown> {
-    const [connect, ...options] = sshWords(ssh)
+    const [connect, ...options] = ssh
     const command = [peer.program, ...words].join(' ')
     const printed = (await runner.run(connect, [...options, '--', peer.address, [peer.program, ...words.map(shellWord)].join(' ')], {
         input, maxOutput: maxAnswer, maxMs, failure: failed => failureOf(peer, command, maxMs, failed),
