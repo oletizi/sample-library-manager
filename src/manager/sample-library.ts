@@ -5,7 +5,7 @@ import {CheckReport, checkLibrary} from "@/manager/check"
 import {resolveUnder} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
 import {FreeBytes, freeBytesOf, sweepStaging} from "@/manager/file-cloner"
-import {deviceOf, mapLimited} from "@/manager/files"
+import {deviceOf} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
 import {withEffect} from "@/manager/holding/effect"
 import {EVERYTHING, Part, partOf, recordsHere} from "@/manager/holding/part"
@@ -22,20 +22,21 @@ import {loadMachine, saveMachine} from "@/manager/machine-file"
 import {settleChange} from "@/manager/merge/settle"
 import {ShownDelta, ShownSamples} from "@/manager/merge/types"
 import {createMerging, MergeResult, receiveFrom} from "@/manager/merging"
+import {requireContent} from "@/manager/needed-audio"
 import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {
     ApplyResult, ApplyStep, createPendingChanges, Followed, NOTHING_LEFT, recording, Settled, union,
 } from "@/manager/pending-changes"
 import {findNewFiles, FolderView, requireAllSeen, requireUnchanged, SeenPlan, viewFolder, withSeen} from "@/manager/plan-input"
-import {planAdd, planDelete, PlanInput, planMove, planResolve, requireNoClashes, samples} from "@/manager/planner"
+import {planAdd, planDelete, PlanInput, planMove, planResolve, requireNoClashes} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
-import {checkOnce, createProjector, Projector} from "@/manager/projector"
+import {createProjector, Projector} from "@/manager/projector"
 import {planRecord} from "@/manager/record-planner"
 import {NOTHING_RECORDED, RecordedFiles, recordedFrom, writeNote} from "@/manager/recorded-files"
 import {restoreRecords} from "@/manager/restore"
 import {findUndo} from "@/manager/redo-target"
 import {
-    Change, ChangeId, ContentHash, LibraryPath, OnImportProgress, Operation, Plan, RecordDelta, SampleDelta, SampleId, SampleRecord, Seen,
+    Change, ChangeId, LibraryPath, OnImportProgress, Operation, Plan, RecordDelta, SampleRecord, Seen,
 } from "@/manager/types"
 import {GIT_MS, LOCK_MS, SyncLimits} from "@/manager/sync/limits"
 import {createPeerLink} from "@/manager/sync/peer-link"
@@ -156,7 +157,6 @@ export interface LibraryDeps {
 
 export const DEFAULT_SETTLE_MS = 5000
 
-const FILES_AT_ONCE = 8
 /** For plans that take no files in. */
 const NO_SOURCES: ReadonlyMap<string, Seen> = new Map()
 
@@ -172,20 +172,6 @@ interface Looked {
 
 function byPath(a: SampleRecord, b: SampleRecord): number {
     return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
-}
-
-/** Refuses a change that needs audio of these samples. On most machines the audio of older versions was never there, which is no fault. */
-function requireAudio(missing: readonly LibraryPath[], damaged: readonly LibraryPath[]): void {
-    const of = (names: readonly LibraryPath[]): string => `${samples(names.length)}, such as ${JSON.stringify(names[0])}`
-    const reasons = [
-        ...missing.length === 0 ? [] : [`This needs audio that is not on this machine, of ${of(missing)}`],
-        ...damaged.length === 0 ? [] : [`This needs stored audio that is damaged, of ${of(damaged)}. First have all damage found with: `
-            + 'sample-library check'],
-    ]
-    if (reasons.length > 0) {
-        throw new ManagerError('MISSING_CONTENT', `${reasons.join('. ')}. If another machine has it, this fetches it: sample-library sync `
-            + '--all-versions. Then type the command again', [...missing, ...damaged])
-    }
 }
 
 function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary; syncing: Syncing} {
@@ -285,22 +271,6 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         }
     }
 
-    /** Refuses a record without sound audio, which is read for that. Gives what was read. */
-    async function requireContent(records: ReadonlyMap<SampleId, SampleRecord>,
-                                  deltas: readonly SampleDelta[]): Promise<readonly ContentHash[]> {
-        const needed = deltas.map(({after}) => after).filter(({id, content, deleted}) => {
-            const current = records.get(id)
-            return !current || current.content.hash !== content.hash || (current.deleted && !deleted)
-        })
-        const isSound = checkOnce(store)
-        const found = await mapLimited(needed, FILES_AT_ONCE, async ({content}) =>
-            !await store.holds(content) ? 'missing' : await isSound(content.hash) ? 'sound' : 'damaged')
-        const pathsOf = (what: typeof found[number]): readonly LibraryPath[] =>
-            needed.filter((_, index) => found[index] === what).map(record => record.path)
-        requireAudio(pathsOf('missing'), pathsOf('damaged'))
-        return needed.map(({content}) => content.hash)
-    }
-
     /** Stores what the plan brings in. Returns the records for it, and which files of the folder it was. */
     async function takeIn({ingests}: Plan): Promise<{added: SampleRecord[]; recorded: RecordedFiles}> {
         await requireUnchanged(ingests)
@@ -343,7 +313,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const records = await journal.records(head)
         const part = await partOf(journal, machine.id, head, records)
         requireNoClashes(records, plan)
-        const read = await requireContent(records, deltas)
+        const read = await requireContent(store, records, deltas)
         const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan, part, onProgress) : null
         /** For an import only, and once all is done. */
         const compareAgain = async (at: Pick<Settled, 'head' | 'state'>): Promise<Closing> => operation.kind === 'import' && imported
