@@ -53,14 +53,15 @@ export interface Judged {
 }
 
 /**
- * Compares the folder with the library. A sample may only be absent if its audio is `lost`, if its owner has removed the file, if something
+ * Compares the folder with what of the library belongs there. A sample may only be absent if its audio is `lost`, if its owner has removed the file, if something
  * that the owner has not recorded is an edit of it or in its way, as what other programs left can be, or if its file is the last sound
  * copy of what it had, as the stored one is damaged. The file of such a sample can stay where it was, and be in the way of others.
  */
-export function judgeFolder({lab, known: {own, removed, damaged, metadata}}: Station, lost: ReadonlySet<ContentHash>,
+export function judgeFolder({lab, known: {own, removed, damaged, metadata}}: Station, {rules}: Pick<Fleet, 'rules'>, lost: ReadonlySet<ContentHash>,
                             before: ReadonlyMap<LibraryPath, OwnFile> = own): Judged {
     const found = new Map(Object.entries(hashes(lab.snapshot())))
-    const shown = samples(lab)
+    const {holds} = rules.belonging(lab, lab.id, headOf(lab))
+    const shown = samples(lab).filter(({path: at}) => holds(at))
     const edited = new Set<SampleId | null>([...own.values(), ...before.values()].map(({sample}) => sample))
     const lastCopies = new Set([...found.values()].filter(hash => damaged.has(hash)))
     if (lastCopies.size > 0) {
@@ -80,6 +81,16 @@ export function judgeFolder({lab, known: {own, removed, damaged, metadata}}: Sta
     })
     /** What the samples that wait have or had, as the file of an earlier version stays. */
     const excused = new Set(shown.filter(({hash}) => lost.has(hash)).flatMap(({id}) => [...versionsOf(lab, id)]))
+    // An edit of a file that waits becomes a sample beside it when it is recorded, and the file stays until the audio has come. Nothing can be
+    // lost by it: this asks for the content to be sound in the store, and only for the place of a sample that has no audio here.
+    const store = stored(lab)
+    for (const {path: at} of shown.filter(({hash}) => lost.has(hash))) {
+        const hash = found.get(at)
+        if (hash !== undefined && store.get(hash)?.isSound === true) {
+            found.delete(at)
+            inTheWay.push(at)
+        }
+    }
     for (const [at] of [...found].filter(([, hash]) => damaged.has(hash))) {
         // Also that of a sample which is deleted by now.
         found.delete(at)

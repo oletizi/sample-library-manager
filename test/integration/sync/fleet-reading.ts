@@ -112,6 +112,36 @@ export function versionsOf(lab: LibraryLab, id: SampleId): ReadonlySet<ContentHa
     return new Set(blobs(lab, written).flatMap(text => /\ncontent ([0-9a-f]{64}) /.exec(text)?.[1] ?? []))
 }
 
+/** What the history up to a change has of one sample. */
+export interface SampleHistory {
+    /** Where its record has it, live or deleted; null if it has none any more. */
+    readonly now: LibraryPath | null
+    readonly paths: ReadonlySet<LibraryPath>
+    readonly contents: ReadonlySet<ContentHash>
+}
+
+/** Everything that any sample ever was, by its ID. */
+export function sampleHistories(lab: LibraryLab, at: ChangeId): ReadonlyMap<SampleId, SampleHistory> {
+    const named = lines(git(lab, ['rev-list', '--full-history', '--objects', at, '--', 'records']))
+        .map(line => line.split(' ')).filter(([, file = '']) => /^records\/..\/..\/./.test(file))
+    const texts = blobs(lab, named.map(([oid]) => oid))
+    const present = new Set(lines(git(lab, ['ls-tree', '-r', at, 'records'])).map(line => line.split(/[ \t]/)[2]))
+    const found = new Map<SampleId, {now: LibraryPath | null; paths: Set<LibraryPath>; contents: Set<ContentHash>}>()
+    named.forEach(([oid, file], index) => {
+        const [, name, hash] = /\npath ([^\n]+)\n+content ([0-9a-f]{64}) /.exec(texts[index]) ?? []
+        if (hash === undefined) {
+            throw new Error(`Not a record: ${file}: ${texts[index]}`)
+        }
+        const id = path.posix.basename(file)
+        const sample = found.get(id) ?? {now: null, paths: new Set(), contents: new Set()}
+        found.set(id, sample)
+        sample.paths.add(name)
+        sample.contents.add(hash)
+        sample.now = present.has(oid) ? name : sample.now
+    })
+    return found
+}
+
 export interface Stored {
     readonly size: number
     /** Whether the file has the content that its name tells. */
@@ -136,6 +166,11 @@ export function stored(lab: Pick<LibraryLab, 'data'>): ReadonlyMap<ContentHash, 
 export function claimed({data}: Pick<LibraryLab, 'data'>, archive: string): ReadonlySet<ContentHash> {
     const file = path.join(data, 'archived', archive)
     return new Set(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(line => line !== '') : [])
+}
+
+/** The same of every archive that it has a list of, also of one that is no more. */
+export function claimedByAny(lab: Pick<LibraryLab, 'data'>): ReadonlySet<ContentHash> {
+    return new Set(filesBelow(lab, 'archived').flatMap(archive => [...claimed(lab, archive)]))
 }
 
 /** The stored audio that this machine has written down as damaged. */

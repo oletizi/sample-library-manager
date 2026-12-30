@@ -4,6 +4,7 @@
  *
  *   killAt      the step at which the process kills itself, counted over all programs that use the same `count`
  *   count       a file that gets one byte for each step
+ *   within      only steps on files that have this in their path are counted, so not the start of other programs
  *   afterwards  whether that step is still done; a program that it starts goes on by itself then
  *   aheadMs     how far ahead the clock is
  *
@@ -13,7 +14,7 @@ const childProcess = require('node:child_process')
 const fs = require('node:fs')
 const promises = require('node:fs/promises')
 
-const {killAt = null, count = null, afterwards = false, aheadMs = 0} = fs.existsSync(process.env.LAB_HOOKS)
+const {killAt = null, count = null, within = null, afterwards = false, aheadMs = 0} = fs.existsSync(process.env.LAB_HOOKS)
     ? JSON.parse(fs.readFileSync(process.env.LAB_HOOKS, 'utf8')) : {}
 
 if (aheadMs !== 0) {
@@ -26,8 +27,8 @@ if (aheadMs !== 0) {
 
 const die = () => process.kill(process.pid, 'SIGKILL')
 
-function isLast() {
-    if (killAt === null) {
+function isLast(files) {
+    if (killAt === null || (within !== null && !files.some(file => String(file).includes(within)))) {
         return false
     }
     fs.appendFileSync(count, 'x')
@@ -38,7 +39,7 @@ const {open, ...others} = promises
 for (const name of ['rename', 'link', 'unlink', 'mkdir', 'mkdtemp', 'rm', 'rmdir', 'chmod', 'copyFile', 'utimes', 'writeFile']) {
     const actual = others[name]
     promises[name] = async (...args) => {
-        const isEnd = isLast()
+        const isEnd = isLast(args)
         if (isEnd && !afterwards) {
             die()
         }
@@ -51,7 +52,7 @@ for (const name of ['rename', 'link', 'unlink', 'mkdir', 'mkdtemp', 'rm', 'rmdir
 }
 
 promises.open = async (...args) => {
-    if (args[1] !== undefined && args[1] !== 'r' && isLast()) {
+    if (args[1] !== undefined && args[1] !== 'r' && isLast(args)) {
         if (afterwards) {
             await open(...args)
         }
@@ -65,7 +66,7 @@ promises.open = async (...args) => {
 
 const {spawn} = childProcess
 childProcess.spawn = (...args) => {
-    const isEnd = isLast()
+    const isEnd = isLast([])
     if (isEnd && !afterwards) {
         die()
     }

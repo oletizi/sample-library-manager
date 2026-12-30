@@ -15,6 +15,8 @@ import {Random} from "../manager/random"
 import {hashOf} from "../manager/sample-folder"
 import {compiledCli} from "./compiled-cli"
 import {noteLoss} from "./fleet-excuses"
+import {headOf} from "./fleet-reading"
+import {createRulesModel, RulesModel, Typed} from "./fleet-rules"
 import {LabMachine, MachineLab} from "./machine-lab"
 
 /** A file that its owner wrote and has not recorded. */
@@ -22,6 +24,8 @@ export interface OwnFile {
     readonly content: string
     /** The sample that was edited, with which the file moves; null for a new file. */
     readonly sample: SampleId | null
+    /** What the sample had when it was edited: its audio has to stay as long as the edit does. */
+    readonly base: ContentHash | null
 }
 
 /** What the test knows of the state of a machine, all of which a backup takes along. */
@@ -32,8 +36,10 @@ interface Known {
     readonly metadata: Map<LibraryPath, string>
     /** Samples whose files the owner has removed by hand. They come back with the next change that the folder follows, not before. */
     readonly removed: Set<SampleId>
-    /** All audio that was seen sound in its store. None of it may ever be lost there. */
+    /** All audio that was seen sound in its store, without what it has rightly let go of. None of it may ever be lost there. */
     readonly sound: Set<ContentHash>
+    /** The same with what it has let go of: an archive has to have all of that in the end. */
+    readonly ever: Set<ContentHash>
     /** Audio in its store that the test has damaged. */
     readonly damaged: Set<ContentHash>
     /** What it has written down as held by each archive, by the ID of that. */
@@ -59,6 +65,8 @@ export interface Station {
 
 export interface Hooks {
     readonly killAt?: number
+    /** Counts only steps on files with this in their path. */
+    readonly within?: string
     readonly afterwards?: boolean
 }
 
@@ -77,6 +85,13 @@ export interface Fleet {
     readonly lostWith: Set<ContentHash>
     /** Every content that was ever made, by its hash. */
     readonly texts: Map<ContentHash, string>
+    /** Which folders each machine is to have. */
+    readonly rules: RulesModel
+    /** How much audio was let go of, and what else the checks have counted. */
+    readonly counts: Map<string, number>
+    count(what: string, by?: number): void
+    /** Notes what was typed on a machine for the change that it has made by that. False if it has made none. */
+    noteTyped(station: Station, typed: Typed): boolean
     open(station: Station, deps?: Partial<LibraryDeps>): Promise<SampleLibrary>
     /** Through the API. Without `to`, with all that it knows. */
     sync(from: Station, to?: readonly Station[], deps?: Partial<LibraryDeps>): Promise<SyncReport>
@@ -88,8 +103,8 @@ export interface Fleet {
     quiet(): Promise<void>
     backUp(station: Station): void
     restore(station: Station): void
-    /** The machine is lost, and joins the library again as a new one. True if the join was killed in between. */
-    wipe(station: Station, through: Station, hooks: Hooks): Promise<boolean>
+    /** The machine is lost, and joins the library again as a new one, with these folders or with all. True if the join was killed in between. */
+    wipe(station: Station, through: Station, hooks: Hooks, folders?: readonly LibraryPath[]): Promise<boolean>
     /** From here on, it is so much later on all machines. */
     wait(ms: number): void
 }
@@ -100,13 +115,13 @@ export type Shape = typeof SHAPES[number]
 
 const NAMES = ['studio', 'laptop', 'desktop', 'mobile', 'attic']
 
-const copyOf = ({own, metadata, removed, sound, damaged, claims, shared, head}: Known): Known => ({
-    own: new Map(own), metadata: new Map(metadata), removed: new Set(removed), sound: new Set(sound), damaged: new Set(damaged),
-    claims: new Map(claims),
-    shared: new Set(shared), head,
+const copyOf = ({own, metadata, removed, sound, ever, damaged, claims, shared, head}: Known): Known => ({
+    own: new Map(own), metadata: new Map(metadata), removed: new Set(removed), sound: new Set(sound), ever: new Set(ever),
+    damaged: new Set(damaged), claims: new Map(claims), shared: new Set(shared), head,
 })
 const nothingKnown = (): Known => ({
-    own: new Map(), metadata: new Map(), removed: new Set(), sound: new Set(), damaged: new Set(), claims: new Map(), shared: new Set(), head: null,
+    own: new Map(), metadata: new Map(), removed: new Set(), sound: new Set(), ever: new Set(), damaged: new Set(), claims: new Map(),
+    shared: new Set(), head: null,
 })
 
 /** The first machine is the archive. */
@@ -132,7 +147,9 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
     const hooksFile = path.join(__dirname, 'program-hooks.js')
     const gone = new Set<string>()
     const lostWith = new Set<ContentHash>()
-    let [counts, aheadMs] = [0, 0]
+    const rules = createRulesModel()
+    const counts = new Map<string, number>()
+    let [runs, aheadMs] = [0, 0]
     const now = (): Date => new Date(Date.now() + aheadMs)
 
     // The program takes the first ssh that it finds.
@@ -146,7 +163,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
     const hereHooks = ({name}: Pick<Station, 'name'>): string => path.join(home, `hooks-${name}-here.json`)
 
     function writeHooks(file: string, hooks: Hooks): string {
-        const count = path.join(home, `steps-${prefix}-${++counts}`)
+        const count = path.join(home, `steps-${prefix}-${++runs}`)
         fs.writeFileSync(count, '')
         fs.writeFileSync(file, JSON.stringify({...hooks, count, aheadMs}))
         return count
@@ -207,10 +224,21 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
         }
     }
 
+    function noteTyped({name, lab}: Station, typed: Typed): boolean {
+        const made = rules.unnoted(lab, lab.id, headOf(lab))
+        if (made.length > 1) {
+            throw new Error(`${name} has made more than one hold or release for one that was typed: ${made.join(', ')}`)
+        }
+        made.forEach(change => rules.note(change, typed))
+        return made.length === 1
+    }
+
     const parts = ({lab}: Station): readonly string[] => [lab.folder, lab.data]
 
     return {
-        machines, stations, open, run, quiet, gone, lostWith, texts: new Map(Object.values(files).map(text => [hashOf(text), text])),
+        machines, stations, open, run, quiet, gone, lostWith, rules, counts, noteTyped,
+        count: (what, by = 1) => void counts.set(what, (counts.get(what) ?? 0) + by),
+        texts: new Map(Object.values(files).map(text => [hashOf(text), text])),
         sync: async (from, to = [], deps = {}) => (await open(from, deps)).sync({machines: to.map(({name}) => name)}),
         async killingThere(station, hooks, work) {
             const steps = writeHooks(thereHooks(station), hooks)
@@ -240,7 +268,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
             }
             station.known = copyOf(known)
         },
-        async wipe(station, through, hooks) {
+        async wipe(station, through, hooks, folders = []) {
             noteLoss(station, new Set(), {stations, lostWith})
             gone.add(station.lab.id)
             fs.rmSync(station.lab.root, {recursive: true})
@@ -248,7 +276,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
             Object.assign(station, {lab, known: nothingKnown(), backup: null, wasStopped: false})
             hookIn(station)
             const words = ['join', through.name, `--program=${through.lab.peer.program}`, `--to=${lab.folder}`, `--name=${station.name}`,
-                '--accept-double-space']
+                '--accept-double-space', ...folders.map(folder => `--hold=${folder}`)]
             const ended = await run(station, words, hooks)
             const {isKilled} = ended
             if (isKilled) {
@@ -259,6 +287,9 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
             const {code, said} = isKilled ? await run(station, words) : ended
             if (code !== 0 && code !== 4 && !(isKilled && said.includes('is a library already'))) {
                 throw new Error(`The join did not come to its end${isKilled ? ' when it was run again' : ''}: ${said}`)
+            }
+            if (folders.length > 0 && !noteTyped(station, {kind: 'hold', folders, only: true})) {
+                throw new Error(`${station.name} has joined with some folders, but its history does not tell which`)
             }
             station.knows.add(through)
             await connectAll(station)

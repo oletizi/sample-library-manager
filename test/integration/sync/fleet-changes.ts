@@ -2,12 +2,15 @@
 import fs from "node:fs"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
-import {SampleLibrary} from "@/manager/sample-library"
+import {ApplyResult, LibraryDeps, SampleLibrary} from "@/manager/sample-library"
 import {ContentHash, FolderChoice, LibraryPath, Operation} from "@/manager/types"
 import {bringIn, choose, comparisonOf, importOf, oldFolder} from "../manager/import-lab"
 import {Random} from "../manager/random"
 import {hashOf} from "../manager/sample-folder"
 import {Fleet, Station} from "./fleet"
+import {checkOwners} from "./fleet-checks"
+import {checkFolder} from "./fleet-end"
+import {checkToFetch} from "./fleet-part"
 import {samples, ShownSample, stored, versions} from "./fleet-reading"
 
 /** In every older copy. It is never taken in. */
@@ -22,11 +25,35 @@ export type Doing = (station: Station) => Promise<string | null>
 /** The same with two machines that know nothing of what the other one does. */
 export type DoingBoth = (one: Station, other: Station) => Promise<string | null>
 
+/** How an operation is tried. */
+export interface Trying {
+    /** What it may be refused with beside the usual. */
+    readonly also?: readonly string[]
+    readonly deps?: Partial<LibraryDeps>
+    /** Whether something else is at work on the machine, so that its folder cannot be judged at once. */
+    readonly isCrowded?: boolean
+}
+
 export interface Owners {
     readonly alone: Readonly<Record<string, Doing>>
     readonly together: Readonly<Record<string, DoingBoth>>
     /** Without any of this, for use while a sync runs: what the lock refuses is no failure then. */
     change(station: Station, isLockedFine?: boolean): Promise<string>
+    /** Does the operation and looks at what came of it. Gives the code that it was refused with, if it was. */
+    tryTo(station: Station, operation: Operation, how?: Trying): Promise<ApplyResult | string>
+    /** The same, told in words. */
+    doing(station: Station, operation: Operation): Promise<string>
+    /** The owner edits the file of a sample, which has the content that is given with it, and leaves it so. */
+    edit(station: Station, sample: ShownSample, content: string): void
+    /** The same, and he records it. */
+    record(station: Station, name: LibraryPath, content: string): Promise<string>
+    /** A content that nobody has had yet. */
+    text(what: string): string
+    /** The samples whose file is as it was recorded. */
+    clean(station: Station): readonly ShownSample[]
+    /** Somewhere in the usual folders, or a place that never was. */
+    newPath(): LibraryPath
+    freshName(what: string): LibraryPath
     add(station: Station, name: LibraryPath): Promise<string>
     /** Adds the audio of a sample once more, if there is one with such audio. Gives which it was. */
     addAgain(station: Station, isWanted: (hash: ContentHash) => boolean): Promise<ContentHash | null>
@@ -41,18 +68,34 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
         return content
     }
 
-    /** Null if the operation was refused, otherwise how many samples it was about. */
-    async function apply(station: Station, operation: Operation, also: readonly string[] = []): Promise<number | null> {
-        const library: SampleLibrary = await fleet.open(station)
+    async function tryTo(station: Station, operation: Operation, {also = [], deps, isCrowded = false}: Trying = {}): Promise<ApplyResult | string> {
+        const library: SampleLibrary = await fleet.open(station, deps)
         try {
-            const {affected} = await library.apply(await library.plan(operation))
-            return affected
+            const plan = await library.plan(operation)
+            const result = await library.apply(plan)
+            if ((operation.kind === 'hold' || operation.kind === 'release') && !fleet.noteTyped(station, operation)) {
+                throw new Error(`${station.name} has not recorded what was typed: ${JSON.stringify(operation)}`)
+            }
+            if (!isCrowded) {
+                checkOwners(station, fleet)
+                const lacking = checkToFetch(station, fleet, plan, result)
+                if (result.change !== plan.expectedHead) {
+                    checkFolder(station, fleet, lacking)
+                }
+            }
+            return result
         } catch (e) {
             if (e instanceof ManagerError && [...REFUSALS, ...also].includes(e.code)) {
-                return null
+                return e.code
             }
             throw e
         }
+    }
+
+    /** Null if the operation was refused, otherwise how many samples it was about. */
+    async function apply(station: Station, operation: Operation, how?: Trying): Promise<number | null> {
+        const result = await tryTo(station, operation, how)
+        return typeof result === 'string' ? null : result.affected
     }
 
     const told = (what: string, affected: number | null): string => `${what}${affected === null ? ' (refused)' : ''}`
@@ -88,9 +131,9 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
     }
 
     /** The owner edits a file and leaves it so. */
-    function edit(station: Station, {id, path: name}: ShownSample, content: string): void {
+    function edit(station: Station, {id, path: name, hash}: ShownSample, content: string): void {
         station.lab.write(name, content)
-        station.known.own.set(name, {content, sample: id})
+        station.known.own.set(name, {content, sample: id, base: hash})
     }
 
     async function record(station: Station, name: LibraryPath): Promise<string> {
@@ -172,7 +215,7 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
             }
             const content = text('unrecorded file')
             station.lab.write(name, content)
-            station.known.own.set(name, {content, sample: null})
+            station.known.own.set(name, {content, sample: null, base: null})
             return `write ${name} and leave it`
         },
         async recordAll(station) {
@@ -294,7 +337,7 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
             const name = `Way ${++made}.wav`
             const content = text('unrecorded file in the way')
             one.lab.write(name, content)
-            one.known.own.set(name, {content, sample: null})
+            one.known.own.set(name, {content, sample: null, base: null})
             return `write ${name} and leave it, while the other does ${await add(other, random.chance(0.3) ? `${name}/inside.wav` : name)}`
         },
         async importBoth(one, other) {
@@ -307,6 +350,16 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
 
     return {
         alone, together, add,
+        async record(station, name, content) {
+            const sample = clean(station).find(({path: at}) => at === name)
+            if (sample === undefined) {
+                throw new Error(`${station.name} has no such file as it was recorded: ${name}`)
+            }
+            edit(station, sample, content)
+            return record(station, name)
+        },
+        tryTo, doing, edit, text, clean, newPath,
+        freshName: what => `${what} ${++made}`,
         async addAgain(station, isWanted) {
             const found = clean(station).filter(({hash}) => isWanted(hash))
             if (found.length === 0) {
@@ -318,7 +371,8 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
         },
         async change(station, isLockedFine = false) {
             const name = `Meanwhile ${++made}.wav`
-            return told(`add ${name}`, await apply(station, addText(station, name, text('meanwhile')), isLockedFine ? ['LOCKED', 'STALE_PLAN'] : []))
+            return told(`add ${name}`, await apply(station, addText(station, name, text('meanwhile')),
+                {also: isLockedFine ? ['LOCKED', 'STALE_PLAN'] : [], isCrowded: isLockedFine}))
         },
     }
 }

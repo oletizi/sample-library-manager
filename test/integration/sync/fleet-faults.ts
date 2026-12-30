@@ -72,6 +72,9 @@ function damage({lab, known: {damaged}}: Station, hash: ContentHash, how: (conte
 /** Damages this file in the store of a machine in a way that its size does not tell. */
 export const damageSecretly = (station: Station, hash: ContentHash): void => damage(station, hash, DAMAGES[0])
 
+/** Damages this file in the store of a machine in any way. */
+export const damageAnyhow = (station: Station, hash: ContentHash, random: Random): void => damage(station, hash, random.pick(DAMAGES))
+
 /** Damages one sound file in the store of a machine, as a bad disk does. Gives its hash, or null if there is none. */
 export function damageStored(station: Station, random: Random): ContentHash | null {
     const {sound, damaged} = station.known

@@ -4,7 +4,8 @@
  */
 import fs from "node:fs"
 import {createMachineLab, LAB_TIMEOUT, MachineLab} from "./machine-lab"
-import {session, SessionPlan, Tally} from "./session-sync"
+import {session, SessionPlan} from "./session-sync"
+import {Tally} from "./session-tools"
 
 const {SYNC_SEEDS, SYNC_SHORT, SYNC_RESULTS, SYNC_STEPS} = process.env
 const [first, count] = (SYNC_SEEDS ?? '35:1').split(':').map(Number)
