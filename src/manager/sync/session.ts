@@ -52,9 +52,9 @@ export interface Session {
     /** Sends those of the contents that it lacks and we have. If it is an archive, what it holds of them is noted. */
     send(contents: readonly Content[]): Promise<void>
     /**
-     * Has it read these contents now, and gives those that it found sound. Only this shows that we can let go of our own copy. Empty
-     * if it is no archive, at the end of the reading too, or is not open, or if both machines have one store folder. If it fails on the way, what it had answered before counts. Rejects also if this
-     * machine cannot find out about its own store: then nothing is confirmed.
+     * Has it read these contents now, and gives those that it found sound. Only this shows that we can let go of our own copy. Empty if it
+     * is no archive, at the end of the reading too, or is not open, or if both machines have one store folder. If it fails on the way, what
+     * it had answered before counts. Rejects also if this machine cannot find out about its own store: then nothing is confirmed.
      */
     confirm(contents: readonly Content[]): Promise<ReadonlySet<ContentHash>>
     /** Has it take in our history up to this change. */

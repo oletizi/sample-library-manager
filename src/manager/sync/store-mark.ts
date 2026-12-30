@@ -1,7 +1,7 @@
 /**
- * Shows whether two libraries use one store folder, be it through a link or because both are given the same place. Then a file that
- * one of them removes is gone from both, and what one of them has is no proof of a second copy. The machine that asks puts an empty file with a
- * name that nobody else can know into its store, and the one that answers looks for that name in its own.
+ * Shows whether two libraries use one store folder, be it through a link or because both are given the same place. Then a file that one of
+ * them removes is gone from both, and what one has is no proof of a second copy. The machine that asks puts an empty file with a name that
+ * nobody else can know into its store, and the one that answers looks for that name in its own.
  */
 import {randomUUID} from "node:crypto"
 import {lstat, open, readdir, unlink} from "node:fs/promises"
@@ -53,7 +53,10 @@ export async function withMark(store: string, machine: string, work: (mark: Stor
     }), () => unlink(file))
 }
 
-/** Clears what a question of this machine has left that was killed. Only for whoever holds `sync.lock`, or it would take the mark of another sync away. */
+/**
+ * Clears what a question of this machine that was killed has left. Only for whoever holds `sync.lock`, or it could take the mark of a sync
+ * that is just asking.
+ */
 export async function sweepMarks(store: string, machine: string): Promise<void> {
     try {
         for (const name of (await readdir(store)).filter(each => isMarkOf(each, machine))) {
