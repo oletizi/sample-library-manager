@@ -49,6 +49,23 @@ export function requireNoRules(rules: Rules, folder: string): void {
     }
 }
 
+/**
+ * A folder that was named, as the library spells it by a sample in it or a rule about it. If the name is that of a sample, that is
+ * `single`, and `name` is the folder around it.
+ */
+export function findFolder(wanted: LibraryPath, live: readonly SampleRecord[], rules: Rules):
+    {readonly name: LibraryPath; readonly single: LibraryPath | null} {
+    // A folder that a rule is about can lose its samples, and the rule has to go then too.
+    const ruled = rules.find(({folder}) => folder !== '' && isUnder(folder, wanted))?.folder
+    const found = live.find(record => isUnder(record.path, wanted))?.path ?? ruled
+    if (found === undefined) {
+        throw new ManagerError('NOT_FOUND', `The library has no folder ${JSON.stringify(wanted)} with samples in it`, [wanted])
+    }
+    const names = found.split('/')
+    return ruled === undefined && pathKey(found) === pathKey(wanted) ? {name: names.slice(0, -1).join('/'), single: found}
+        : {name: names.slice(0, wanted.split('/').length).join('/'), single: null}
+}
+
 /** The folders of an operation, as the library spells them; '' is all of it. Refuses what is no folder of the library. */
 function foldersOf(operation: Holding, {records, part, folder: library}: HeldLibrary): readonly LibraryPath[] {
     if (operation.folders.length === 0) {
@@ -61,18 +78,11 @@ function foldersOf(operation: Holding, {records, part, folder: library}: HeldLib
         if (wanted === '') {
             return ''
         }
-        // A folder that a rule is about can lose its samples, and the rule has to go then too.
-        const ruled = part.rules.find(({folder}) => folder !== '' && isUnder(folder, wanted))?.folder
-        const found = live.find(record => isUnder(record.path, wanted))?.path ?? ruled
-        if (found === undefined) {
-            throw new ManagerError('NOT_FOUND', `The library has no folder ${JSON.stringify(wanted)} with samples in it`, [wanted])
+        const found = findFolder(wanted, live, part.rules)
+        if (found.single !== null) {
+            single.push(found.single)
         }
-        const names = found.split('/')
-        if (ruled === undefined && pathKey(found) === pathKey(wanted)) {
-            single.push(found)
-            return names.slice(0, -1).join('/')
-        }
-        return names.slice(0, wanted.split('/').length).join('/')
+        return found.name
     })
     if (single.length > 0) {
         const command = commandFor(operation.kind, [...new Set(folders)], wholePath(library), operation.kind === 'hold' && operation.only)
@@ -95,7 +105,7 @@ export function rulesAfter(operation: Holding, library: HeldLibrary): {readonly 
     return {rules, folders}
 }
 
-function summaryOf(operation: Holding, folders: readonly LibraryPath[], count: number): string {
+export function summaryOf(operation: Holding, folders: readonly LibraryPath[], count: number): string {
     const verb = operation.kind === 'release' ? 'Release' : operation.only ? 'Hold only' : 'Hold'
     const names = folders.slice(0, NAMED).map(folder => folder === '' ? 'the whole library' : folder)
     const more = folders.length > NAMED ? ` and ${folders.length - NAMED} more` : ''

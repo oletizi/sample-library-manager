@@ -6,13 +6,13 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, replaceFile} from "@/manager/files"
 import {CHANGE_ID} from "@/manager/journal/change-meta"
 import {dataLayout, Layout, statsIfAny} from "@/manager/layout"
-import {UUID} from "@/manager/record"
+import {isRecordablePath, UUID} from "@/manager/record"
 import {isIdentity} from "@/manager/sync/peers"
 import {MachineIdentity, PeerAddress} from "@/manager/sync/types"
-import {ChangeId} from "@/manager/types"
+import {ChangeId, LibraryPath} from "@/manager/types"
 
 export interface Joining {
-    readonly version: 1
+    readonly version: 2
     /** The ID of this machine, which stays the same however often the join has to be run. */
     readonly id: string
     /** The first change of the library that is joined. */
@@ -25,6 +25,8 @@ export interface Joining {
     readonly name: string
     readonly audioFrom: string | null
     readonly acceptDoubleSpace: boolean
+    /** The folders that this machine is to hold, as they were typed when the join was begun. Null for the whole library. */
+    readonly hold: readonly LibraryPath[] | null
 }
 
 /** An unfinished join, and the folder that this was found in: the library data, or what is to become that. */
@@ -36,10 +38,11 @@ export interface UnfinishedJoin extends Joining {
 
 /** What to do about an unfinished join that is in the way of what was asked for, and why it is. The command is last, to be copied. */
 export function aboutUnfinished({folder}: Pick<Layout, 'folder'>, left: UnfinishedJoin, why: string): string {
-    const {dir, isMember, machine, address, program, name, audioFrom, acceptDoubleSpace} = left
+    const {dir, isMember, machine, address, program, name, audioFrom, acceptDoubleSpace, hold} = left
     // In one piece with its option, a value can begin with a hyphen.
     const again = [
         `sample-library join ${address} --program=${shellWord(program)} --to=${shellWord(folder)} --name=${shellWord(name)}`,
+        ...(hold ?? []).map(folder => `--hold=${shellWord(folder)}`),
         ...audioFrom === null ? [] : [`--audio-from=${shellWord(audioFrom)}`],
         ...acceptDoubleSpace ? ['--accept-double-space'] : [],
     ].join(' ')
@@ -50,10 +53,13 @@ export function aboutUnfinished({folder}: Pick<Layout, 'folder'>, left: Unfinish
 /** Where the library data is made. It gets its name only when it is whole. */
 export const partialOf = ({data}: Pick<Layout, 'data'>): string => `${data}.partial`
 
+const isChoice = (value: unknown): boolean =>
+    Array.isArray(value) && value.length > 0 && value.every(folder => typeof folder === 'string' && isRecordablePath(folder))
+
 function isJoining(value: unknown): value is Joining {
     return typeof value === 'object' && value !== null
-        && Object.keys(value).length === 9
-        && 'version' in value && value.version === 1
+        && Object.keys(value).length === 10
+        && 'version' in value && value.version === 2
         && 'id' in value && typeof value.id === 'string' && UUID.test(value.id)
         && 'library' in value && typeof value.library === 'string' && CHANGE_ID.test(value.library)
         && 'machine' in value && isIdentity(value.machine)
@@ -62,6 +68,7 @@ function isJoining(value: unknown): value is Joining {
         && 'name' in value && typeof value.name === 'string'
         && 'audioFrom' in value && (value.audioFrom === null || typeof value.audioFrom === 'string')
         && 'acceptDoubleSpace' in value && typeof value.acceptDoubleSpace === 'boolean'
+        && 'hold' in value && (value.hold === null || isChoice(value.hold))
 }
 
 /** Null if there is none. */
@@ -84,7 +91,7 @@ async function loadJoining(file: string): Promise<Joining | null> {
         throw bad(String(e))
     }
     if (!isJoining(value)) {
-        throw bad('it does not have just the keys and types of version 1')
+        throw bad('it does not have just the keys and types of version 2')
     }
     return value
 }

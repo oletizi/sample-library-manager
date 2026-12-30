@@ -30,8 +30,9 @@ const OPTIONS = {
     'audio-from': {type: 'string', requiresArg: true, describe: 'older copy of the samples to take audio from; it is only read'},
     'archive': {type: 'boolean', describe: 'mark this machine to keep every version of all audio'},
     'no-archive': {type: 'boolean', describe: 'take that mark away'},
+    'hold': {type: 'string', requiresArg: true, describe: 'folder of the library to have on this machine; can be given several times (default: all)'},
     'only': {type: 'boolean', describe: 'hold these folders and no others'},
-    'all-versions': {type: 'boolean', describe: 'also fetch the audio of replaced versions and deleted samples'},
+    'all-versions': {type: 'boolean', describe: 'also fetch the audio of replaced versions and deleted samples, of the folders that this machine holds'},
     'moved': {type: 'string', requiresArg: true, describe: 'move the samples to where their files are in this folder of the older copy; can be given several times'},
     'copies': {type: 'string', requiresArg: true, describe: 'add the files in this folder as further samples; with --moved, those that no sample can move to'},
     'leave': {type: 'string', requiresArg: true, describe: 'leave the library as it is for this folder; with --moved, for the files that no sample can move to'},
@@ -58,7 +59,7 @@ function command(usage: string, describe: string, min: number, max: number, ...o
 
 export const COMMANDS: readonly Command[] = [
     command('init <folder>', 'Make a library from an existing folder', 1, 1, 'name', 'accept-double-space'),
-    command('join <address> --to <folder>', 'Become a member of the library that another machine has, in a new folder', 1, 1, 'to', 'audio-from',
+    command('join <address> --to <folder> [--hold <folder>]..', 'Become a member of the library that another machine has, in a new folder', 1, 1, 'to', 'hold', 'audio-from',
         'program', 'name', 'accept-double-space'),
     command('import <folder>', 'Compare an older copy of the samples with the library, and take in what that lacks', 1, 1, 'moved', 'copies', 'leave'),
     command('add <files..>', 'Copy files or folders into the library', 1, Infinity, 'into'),
@@ -106,6 +107,8 @@ export interface Arguments {
     readonly archive?: boolean
     readonly allVersions: boolean
     readonly only: boolean
+    /** Folders of the library, as they were typed. */
+    readonly hold: readonly string[]
     readonly program?: string
     /** Folders of an older copy, as they were typed. */
     readonly moved: readonly string[]
@@ -223,7 +226,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
         machine: text('machine'), program: text('program'), allVersions: flag('all-versions'), only: flag('only'), at: text('at'), to: text('to'),
-        audioFrom: text('audio-from'), moved: texts('moved'), copies: texts('copies'), leave: texts('leave'),
+        audioFrom: text('audio-from'), hold: texts('hold'), moved: texts('moved'), copies: texts('copies'), leave: texts('leave'),
         archive: flag('archive') ? true : flag('no-archive') ? false : undefined,
     }
 }

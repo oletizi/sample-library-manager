@@ -1,8 +1,10 @@
 /** What is said about other machines. */
 import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
+import {notHeldLines} from "@/cli/holding-lines"
 import {sizeText} from "@/manager/sizes"
-import {Reading, TakenAudio} from "@/manager/join"
+import {Joined, Reading, TakenAudio} from "@/manager/join"
 import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport, Unrecorded} from "@/manager/sync/types"
+import {LibraryPath} from "@/manager/types"
 
 const nameOf = (name: string, address: string): string => address === '' || address === name ? name : `${name} (${address})`
 
@@ -15,6 +17,9 @@ export function progressLine({machine, direction, files, ofFiles, bytes, ofBytes
 
 export const readingLine = ({files, bytes}: Reading): string =>
     `Reading ${some(files, 'file')} (${sizeText(bytes)}) of the older copy that can be of use; this can take a long time for many.`
+
+export const heldAsBegunLine = (folders: readonly LibraryPath[]): string =>
+    `This join was begun with --hold, and goes on with that: only these folders come to this machine: ${folders.join(', ')}`
 
 export function connectedLines({address, machine: {name, archive}, note}: Connected): string[] {
     return [
@@ -61,12 +66,13 @@ const KEPT = 'Left as they were in the folder: another file or an edit is there,
 const UNREAD = 'Cannot be read in the older copy, so nobody can tell what they hold; what the library needs was fetched if it could be'
 
 /** `isWhole` says whether everything was done, which the exit code tells too. */
-export function joinedLines({folder, samples, report: {machines, missing, kept, damagedList, unrecorded}, taken}: {
-    readonly folder: string; readonly samples: number; readonly report: SyncReport; readonly taken: TakenAudio | null
+export function joinedLines({folder, samples, notHeld, report: {machines, missing, kept, damagedList, unrecorded}, taken}: {
+    readonly folder: string; readonly samples: number; readonly notHeld: Joined['notHeld']; readonly report: SyncReport; readonly taken: TakenAudio | null
 }, isWhole: boolean): string[] {
     return [
         `This machine is a member of the library now: ${folder}`,
         `Samples: ${samples}`,
+        ...notHeldLines({notHeld}),
         ...taken === null ? [] : [`${some(taken.files, 'file')} of audio (${sizeText(taken.bytes)}) taken from the older copy, which is as it was.`],
         ...machines.flatMap(machineLines),
         ...group(UNREAD, taken?.unreadable ?? []),
