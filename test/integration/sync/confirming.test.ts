@@ -18,6 +18,7 @@ import {createSyncLab, expectDone, peersOf, SyncLab} from "./sync-lab"
 jest.setTimeout(120_000)
 
 const GIB = 1024 ** 3
+const WRITTEN = new Date('2026-01-01T00:00:00Z')
 
 let machines: MachineLab
 let lab: SyncLab
@@ -189,6 +190,25 @@ describe('a link is no proof that the archive has the audio itself', () => {
             },
         }, ['kick', 'snare', 'sub'].map(contentOf))
         expect(sound).toEqual([hashOf('snare')])
+    })
+
+    it('a file that is written to in place while it is read is not confirmed, also if its size and time are as before', async () => {
+        const {studio} = await archiveAnd()
+        const {layout, store} = await partsOf(studio)
+        const file = storedAt(studio, 'sub')
+        // Whole milliseconds, so that the time can be put back exactly.
+        fs.utimesSync(file, WRITTEN, WRITTEN)
+        const {sound} = await readToConfirm(layout, {
+            ...store,
+            async confirm(hashes) {
+                const read = await store.confirm(hashes)
+                fs.chmodSync(file, 0o644)
+                fs.writeFileSync(file, 'sUb')
+                fs.utimesSync(file, WRITTEN, WRITTEN)
+                return read
+            },
+        }, ['kick', 'sub'].map(contentOf))
+        expect([sound, fs.statSync(file).mtimeMs]).toEqual([[hashOf('kick')], WRITTEN.getTime()])
     })
 })
 

@@ -1,5 +1,5 @@
 /** The work with one other machine during a sync. What goes wrong with it stays here, and is told in the end. */
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, MARKS} from "@/manager/errors"
 import {Journal} from "@/manager/journal/git-journal"
 import {isOlder} from "@/manager/journal/receiver"
 import {Layout} from "@/manager/layout"
@@ -12,7 +12,7 @@ import {placingThere} from "@/manager/sync/placing"
 import type {PeerLink} from "@/manager/sync/peer-link"
 import {historyFailure, isToldBy} from "@/manager/sync/ssh"
 import {Hello, MachineOutcome, Peer} from "@/manager/sync/types"
-import {ConfirmAnswer, SAME_ID} from "@/manager/sync/wire"
+import {ConfirmAnswer} from "@/manager/sync/wire"
 import {ChangeId, Content, ContentHash} from "@/manager/types"
 
 export interface SessionDeps {
@@ -242,7 +242,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             return answer.machine.id === peer.machine.id ? answer : anotherAnswers()
         } catch (e) {
             // This machine itself, or a copy of it: it refuses to answer.
-            if (e instanceof ManagerError && isToldBy(peer, e) && e.details.includes(SAME_ID)) {
+            if (e instanceof ManagerError && isToldBy(peer, e) && e.details.includes(MARKS.sameId)) {
                 return `${anotherAnswers()}. ${e.message}`
             }
             throw e
@@ -310,7 +310,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             } catch (e) {
                 // With another version it has answered too, only not what was asked.
                 reached = e instanceof ManagerError
-                    && (isToldBy(peer, e) || e.details.includes('protocol') || e.details.includes('format'))
+                    && (isToldBy(peer, e) || e.details.includes(MARKS.protocol) || e.details.includes(MARKS.format))
                 throw e
             }
             reached = true

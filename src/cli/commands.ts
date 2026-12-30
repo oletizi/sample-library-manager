@@ -21,7 +21,7 @@ import {plain} from "@/cli/plain"
 import {askingForSpace, configPath, defaultDeps, endJoin, isSameFolder, setUp, setUpMeanwhile} from "@/cli/setup"
 import {connectMachine, disconnectMachine, joinMachine, syncMachines} from "@/cli/sync-commands"
 import {uncertainWarning} from "@/cli/uncertain-lines"
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, toldDetails} from "@/manager/errors"
 import {isHolding} from "@/manager/holding/planner"
 import {findFolder, layoutFor, LibraryConfig, loadConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
@@ -401,14 +401,14 @@ const EXITS: ReadonlyMap<string, number> = new Map([['BAD_USAGE', 2], ['NEEDS_CO
 /** Prints an error and returns the exit code it stands for. */
 function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number {
     const parts = errorParts(error)
-    const {code, message, details} = parts
+    const {code, message} = parts
     if (json) {
         io.out(toJson({error: parts}))
     } else {
         io.err(plain(message))
         // What would be affected has been shown already.
         if (code !== 'NEEDS_CONFIRMATION') {
-            details.filter(detail => detail !== '' && !message.includes(detail))
+            toldDetails(parts).filter(detail => detail !== '' && !message.includes(detail))
                 .forEach(detail => io.err(plain(detail)))
         }
         if (code === 'BAD_USAGE') {

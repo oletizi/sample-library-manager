@@ -1,6 +1,6 @@
 /** What this machine can ask of another one. */
 import {requireAddress, requireProgram} from "@/manager/addresses"
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, MARKS} from "@/manager/errors"
 import {CommandRunner} from "@/manager/process"
 import {Adoption} from "@/manager/sync/adoption"
 import {CONFIRM_MS} from "@/manager/sync/limits"
@@ -65,12 +65,12 @@ function requireSameVersion({address}: PeerAddress, value: unknown): void {
     }
     if ('protocol' in value && typeof value.protocol === 'number' && value.protocol !== PROTOCOL) {
         throw new ManagerError('PEER_FAILED', `sample-library on ${address} speaks version ${value.protocol} of the language in which `
-            + `machines ask each other, and this one version ${PROTOCOL}. ${advice(value.protocol > PROTOCOL)}`, ['protocol'])
+            + `machines ask each other, and this one version ${PROTOCOL}. ${advice(value.protocol > PROTOCOL)}`, [MARKS.protocol])
     }
     if ('format' in value && typeof value.format === 'string' && /^[1-9][0-9]{0,8}$/.test(value.format)
         && value.format !== OUR_FORMAT) {
         throw new ManagerError('PEER_FAILED', `The library on ${address} is in format ${value.format}, and that of this machine in `
-            + `format ${OUR_FORMAT}. ${advice(Number(value.format) > Number(OUR_FORMAT))}`, ['format'])
+            + `format ${OUR_FORMAT}. ${advice(Number(value.format) > Number(OUR_FORMAT))}`, [MARKS.format])
     }
 }
 

@@ -1,7 +1,7 @@
 /** What this machine does when another one asks. */
 import {mkdir} from "node:fs/promises"
 import {knownDamage, withoutDamaged} from "@/manager/damaged-audio"
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, MARKS} from "@/manager/errors"
 import {freeBytesOf} from "@/manager/file-cloner"
 import {mapLimited} from "@/manager/files"
 import {runGit} from "@/manager/journal/git"
@@ -13,7 +13,7 @@ import {Adoption, deliveredBy, takeIn} from "@/manager/sync/adoption"
 import {Confirmation, readToConfirm} from "@/manager/sync/confirming"
 import {RsyncVerb, serverArguments} from "@/manager/sync/rsync"
 import {Hello} from "@/manager/sync/types"
-import {OUR_FORMAT, PROTOCOL, requireMachineId, SAME_ID} from "@/manager/sync/wire"
+import {OUR_FORMAT, PROTOCOL, requireMachineId} from "@/manager/sync/wire"
 import {Content} from "@/manager/types"
 
 /**
@@ -53,7 +53,7 @@ export async function openPeerService(
         if (asker === machine.id) {
             throw new ManagerError('PEER_FAILED', 'This machine has the same ID as the one that asks, so one of the two has a copy '
                 + "of the other's library data. A copy cannot sync. It has to join the library instead, which gives it an ID of "
-                + 'its own', [asker, SAME_ID])
+                + 'its own', [MARKS.sameId])
         }
     }
 

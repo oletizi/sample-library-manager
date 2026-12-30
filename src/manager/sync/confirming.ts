@@ -18,7 +18,7 @@ export interface Confirmation {
 
 const FILES_AT_ONCE = 8
 
-/** A file of the store itself, with what changes if another file takes its place or it is written to. */
+/** A file of the store itself, with what changes if another file takes its place or it is written to, also if its time is put back then. */
 interface OwnFile {
     readonly size: number
     readonly mark: string
@@ -41,7 +41,7 @@ async function lookAt(store: BlobStore, root: string, hash: ContentHash): Promis
         if (!(await realpath(file)).startsWith(`${await realpath(root)}${path.sep}`)) {
             return 'linked'
         }
-        return {size: stats.size, mark: `${identity(stats)} ${stats.size} ${stats.mtimeMs}`}
+        return {size: stats.size, mark: `${identity(stats)} ${stats.size} ${stats.mtimeMs} ${stats.ctimeMs}`}
     } catch (e) {
         const code = errorCode(e)
         if (code === 'ELOOP') {

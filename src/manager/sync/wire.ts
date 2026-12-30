@@ -25,9 +25,6 @@ export function requireMachineId(asker: string): void {
     }
 }
 
-/** Among the details of the refusal by a machine that has the same ID as the one that asks. */
-export const SAME_ID = 'same-id'
-
 /** Far more than a large library has in all its versions, and still a list that fits in memory. */
 export const MOST_CONTENTS = 5_000_000
 
