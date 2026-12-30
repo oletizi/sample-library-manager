@@ -3,6 +3,7 @@ import {execFileSync} from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import {depsWith, stoppingAt} from "../manager/library-lab"
+import {damage, forget, storedFile} from "../manager/import-lab"
 import {CliLab, createCliLab, Ran, run} from "./cli-lab"
 import {commandsAfter, wordsOf} from "./printed-commands"
 
@@ -143,14 +144,39 @@ it('a file that has just the sound of the sample there is not to be recorded aga
     expect(await lab.ok('status')).toContain('Nothing unrecorded.')
 })
 
-it('such a file is not to be removed if the store lacks the audio', async () => {
-    await lab.ok('release', 'Drums')
-    lab.write('Samples/Drums/kick.wav', 'kick')
-    fs.rmSync(path.join(`${lab.folder}.library-data`, 'store'), {recursive: true})
-    const status = await lab.ok('status')
-    expect(status).toContain('the very sound')
-    expect(status).toMatch(/^ +sample-library hold /m)
-    expect(status).not.toMatch(/rm -i|sample-library record/)
+describe.each([['damaged', damage], ['missing', forget]] as const)('such a file where the stored copy is %s', (_, spoil) => {
+    it.each(["Kit's $1/kick.wav", 'kick.wav'])('is never to be removed, and what is printed stores its audio again: %s', async name => {
+        await lab.ok('mv', 'Drums/kick.wav', name)
+        await lab.ok('release', name.includes('/') ? path.dirname(name) : lab.folder)
+        lab.write(path.join('Samples', name), 'kick')
+        const store = {data: `${lab.folder}.library-data`}
+        spoil(store, 'kick')
+
+        const status = await lab.ok('status')
+        expect(status).toContain('the very sound')
+        expect(status).toContain('do not remove it')
+        expect(status).not.toMatch(/rm -i|sample-library record|can be removed|is stored/)
+        const lines = status.split('\n')
+        const from = lines.indexOf(`    For ${name}, type`) + 1
+        expect(from).toBeGreaterThan(0)
+        const commands = lines.slice(from).filter(line => line.startsWith('      ')).map(line => line.trim())
+        expect(commands).toHaveLength(3)
+        for (const command of commands.map(text => text.replaceAll('<a new folder outside the library>', path.join(lab.root, 'my copy')))) {
+            if (command.startsWith('sample-library ')) {
+                expect(await type(command)).toMatchObject({code: 0})
+            } else {
+                execFileSync('/bin/sh', ['-c', command], {cwd: '/', stdio: 'pipe'})
+            }
+            expect(lab.snapshot()[name]).toBe('kick')
+        }
+        expect(fs.readFileSync(storedFile(store, 'kick'), 'utf8')).toBe('kick')
+        expect(await lab.ok('check')).not.toMatch(/damaged|missing/)
+        // No second sample of it, and only now it can go.
+        expect((await lab.ok('ls')).split('\n')).toHaveLength(3)
+        expect(await lab.ok('status')).toContain(`rm -i `)
+        await lab.ok('hold', lab.folder)
+        expect(lab.snapshot()[name]).toBe('kick')
+    })
 })
 
 it('import says what it does to a folder that holds only a part', async () => {

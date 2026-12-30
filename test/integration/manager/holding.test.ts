@@ -4,7 +4,7 @@ import {serializeRules} from "@/manager/holding/rules-file"
 import {SampleLibrary} from "@/manager/sample-library"
 import {Operation, Plan} from "@/manager/types"
 import {BASS, FILES, hold, holdOnly, isThere, parted, release, RELEASED_DRUMS, storeOf} from "./holding-lab"
-import {forget} from "./import-lab"
+import {damage, forget} from "./import-lab"
 import {carryOut, createLibraryLab, hashes, LibraryLab, listed, refusal, runner} from "./library-lab"
 import {hashOf} from "./sample-folder"
 import {CLEAN, createTwin, edit, journalOf, machineOf, pull} from "./twin-lab"
@@ -193,8 +193,11 @@ it('a file that is just the sample which is not held there is told apart, and is
     lab.write('Drums/snare.wav', 'SNARE')
     const [kick, snare] = [{path: 'Drums/kick.wav', samples: ['Drums/kick.wav'], notHeld: true}, {path: 'Drums/snare.wav', samples: ['Drums/snare.wav'], notHeld: true}]
     expect((await library.status()).inTheWay).toEqual([{...kick, sameAudio: 'stored'}, snare])
+    // Only the size of this one is right.
+    damage(lab, 'kick')
+    expect((await library.status()).inTheWay).toEqual([{...kick, sameAudio: 'not sound'}, snare])
     forget(lab, 'kick')
-    expect((await library.status()).inTheWay).toEqual([{...kick, sameAudio: 'not stored'}, snare])
+    expect((await library.status()).inTheWay).toEqual([{...kick, sameAudio: 'not sound'}, snare])
     lab.remove('Drums/snare.wav')
     expect(await carryOut(library, hold('Drums'))).toMatchObject({kept: [], missing: []})
     expect(lab.snapshot()).toEqual(FILES)

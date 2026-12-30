@@ -6,10 +6,11 @@ import {SampleRecord} from "@/manager/types"
 
 /**
  * Notes which files at the path of a sample that is not held have just its audio: to record one under another name would make a second
- * sample of it. Only these files are read, and only if the size is right.
+ * sample of it. Only these files are read, and only if the size is right. The stored copy is read too: if it is missing or damaged,
+ * the file may be the only sound one.
  */
 export async function withSameAudio(folder: string, files: readonly FileInTheWay[], onDisk: readonly DiskFile[],
-    live: readonly SampleRecord[], store: Pick<BlobStore, 'holds'>): Promise<readonly FileInTheWay[]> {
+    live: readonly SampleRecord[], store: Pick<BlobStore, 'verify'>): Promise<readonly FileInTheWay[]> {
     if (!files.some(({notHeld}) => notHeld)) {
         return files
     }
@@ -19,10 +20,10 @@ export async function withSameAudio(folder: string, files: readonly FileInTheWay
         return notHeld && file && record && file.size === record.content.size ? [{path, file, content: record.content}] : []
     })
     const hashes = await hashDiskFiles(folder, likely.map(({file}) => file))
-    const same = new Map<string, 'stored' | 'not stored'>()
+    const same = new Map<string, NonNullable<FileInTheWay['sameAudio']>>()
     for (const [index, {path, content}] of likely.entries()) {
         if (hashes[index] === content.hash) {
-            same.set(path, await store.holds(content) ? 'stored' : 'not stored')
+            same.set(path, await store.verify(content.hash) ? 'stored' : 'not sound')
         }
     }
     return files.map(file => {

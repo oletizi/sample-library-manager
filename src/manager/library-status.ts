@@ -24,8 +24,11 @@ export interface FileInTheWay {
     readonly samples: readonly LibraryPath[]
     /** That none of them belongs on this machine, so that none is put there once the file is gone. */
     readonly notHeld?: true
-    /** For one that is not held: that the file has just the audio of the sample, and whether the store has that too. */
-    readonly sameAudio?: 'stored' | 'not stored'
+    /**
+     * For one that is not held: that the file has just the audio of the sample. It is 'stored' if the stored copy was read just now and is
+     * right, and 'not sound' if that is missing or damaged, so that the file may be the only good one.
+     */
+    readonly sameAudio?: 'stored' | 'not sound'
 }
 
 export interface LibraryStatus {
