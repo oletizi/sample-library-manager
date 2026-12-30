@@ -27,7 +27,7 @@ const FILES: Contents = {
     'Bass/deep.wav': 'deep', 'again.wav': 'kick',
 }
 /** What a short session has, in any order: a bit of everything that can go wrong. */
-const SHORT = ['editBoth', 'leaveEdit', 'killedThere', 'damagedOnTheWay', 'outAndIn']
+const SHORT = ['editBoth', 'leaveEditOfDeleted', 'killedThere', 'damagedOnTheWay', 'outAndIn']
 /** Makes other numbers than those of any seed of a session. */
 const ASIDE = 1_000_000
 

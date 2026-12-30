@@ -8,7 +8,7 @@ import {session, SessionPlan} from "./session-sync"
 import {Tally} from "./session-tools"
 
 const {SYNC_SEEDS, SYNC_SHORT, SYNC_RESULTS, SYNC_STEPS} = process.env
-const [first, count] = (SYNC_SEEDS ?? '311:1').split(':').map(Number)
+const [first, count] = (SYNC_SEEDS ?? '405:1').split(':').map(Number)
 const plans: readonly SessionPlan[] = Array.from({length: count}, (_, index) =>
     ({seed: first + index, isShort: SYNC_SEEDS === undefined || SYNC_SHORT !== undefined}))
 
@@ -17,7 +17,7 @@ const plans: readonly SessionPlan[] = Array.from({length: count}, (_, index) =>
  * without the hash check on arrival, if an unrecorded edit is overwritten, if the history goes before the audio, and if a version gets lost.
  */
 const CHOSEN_FOR = ['killed there', 'damaged on the way', 'unrecorded at the end', 'conflicts', 'files of other programs at the end',
-    'audio let go of', 'machines with rules at the end']
+    'audio let go of', 'undone or redone without the audio']
 const all: Tally = {}
 
 let machines: MachineLab

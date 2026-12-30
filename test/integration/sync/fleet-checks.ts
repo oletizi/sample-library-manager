@@ -6,7 +6,7 @@ import {SyncReport} from "@/manager/sync/types"
 import {ChangeId, ContentHash, LibraryPath} from "@/manager/types"
 import {hashOf} from "../manager/sample-folder"
 import {Fleet, OwnFile, Station} from "./fleet"
-import {audioOf, judgeFolder, mayHaveTrouble, noteShared, unsentOf} from "./fleet-excuses"
+import {audioOf, judgeFolder, mayHaveTrouble, noteShared, touches, unsentOf} from "./fleet-excuses"
 import {checkMetadata} from "./fleet-metadata"
 import {belongingOf, checkGone, checkHolding, checkLetGo, mayBeGone, neededBy, stillNeededBy, Store, storeIn, Stores, storesOf} from "./fleet-part"
 import {claimed, contains, filesBelow, headOf, MAIN, noted, refs, samples, stored, versions} from "./fleet-reading"
@@ -315,13 +315,16 @@ function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: S
 
 /** What `status` says of the owner's files and of other machines, which it does from memory alone. `isSynced`: all have all of this one. */
 export async function checkStatus(station: Station, fleet: Fleet, stores: Stores, isSynced: boolean): Promise<void> {
-    const {name, lab, isArchive, known: {own}} = station
+    const {name, lab, isArchive, known: {own, metadata}} = station
     const status = await (await fleet.open(station)).status()
     const {pending, sharing: {notArchived, unsent}, scan: {edited, unknown}} = status
     await checkHolding(station, fleet, stores, status)
     const [store, recorded] = [storeIn(stores, station), versions(lab)]
+    // What another program left is told of only where a sample belongs, as it is in the way there. `checkMetadata` looks after it.
+    const isInTheWay = new Set(status.inTheWay.map(({path: at}) => at))
+    const places = [...metadata.keys()].filter(at => isInTheWay.has(at) && samples(lab).some(({path: wanted}) => touches(at, wanted)))
     // A file with audio that is recorded, and that nobody has to look after, may be told of or not.
-    const told = [...edited.map(({path: at}) => at), ...unknown].filter(at => {
+    const told = [...edited.map(({path: at}) => at), ...unknown].filter(at => !places.includes(at)).filter(at => {
         const hash = hashOf(lab.read(at))
         return !(recorded.has(hash) && (store.get(hash)?.isSound || mayBeGone(station, fleet, stores, hash)))
     })
