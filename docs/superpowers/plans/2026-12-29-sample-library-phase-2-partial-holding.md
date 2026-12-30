@@ -175,7 +175,7 @@ What other machines refuse, in `checkReceived`:
 | Change | May alter `holdings/` |
 |---|---|
 | `hold`, `release` | Exactly the file of its own `machine`, and nothing else at all |
-| `merge` | Each file is as in one of its parents. It is as the change that counts has it, see below |
+| `merge` | Each file is as the change that counts has it, see below. That need not be so in either parent |
 | any other | Nothing |
 
 Which rules of a machine count is told by the history alone: of its `hold` and `release` changes that no other of them came after, the one with the highest change ID. Mostly there is only one. There are two if a machine was put back from a backup and changed its rules before its next sync. A merge takes the file as that change left it, so all machines agree, in whatever order they merge.
