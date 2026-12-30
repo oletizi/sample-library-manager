@@ -60,6 +60,7 @@ const SLOW = new Map([
     ['test/integration/manager/sample-library.test.ts', 50],
     ['test/integration/manager/journal-receive-merges.test.ts', 40],
     ['test/integration/sync/join-audio.test.ts', 40],
+    ['test/integration/sync/confirming.test.ts', 40],
     ['test/integration/manager/skipped-files.test.ts', 40],
     ['test/integration/manager/library-import.test.ts', 40],
     ['test/integration/cli/cli-uncertain.test.ts', 40],

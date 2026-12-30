@@ -5,7 +5,7 @@ import {isOlder} from "@/manager/journal/receiver"
 import {Layout} from "@/manager/layout"
 import {fetchedFrom} from "@/manager/sync/adoption"
 import {loadArchived, saveArchived} from "@/manager/sync/archived"
-import {fetchAudio, sendAudio, TransferDeps, Trouble} from "@/manager/sync/audio-transfer"
+import {DEFAULT_LIMITS, fetchAudio, sendAudio, toBatches, TransferDeps, Trouble, unique} from "@/manager/sync/audio-transfer"
 import {storedOf} from "@/manager/sync/contents"
 import {archiveLost, replacedNote, requireSameLibrary} from "@/manager/sync/known-machines"
 import {placingThere} from "@/manager/sync/placing"
@@ -49,6 +49,11 @@ export interface Session {
     readonly doubtful: ReadonlySet<ContentHash>
     /** Sends those of the contents that it lacks and we have. If it is an archive, what it holds of them is noted. */
     send(contents: readonly Content[]): Promise<void>
+    /**
+     * Has it read these contents now, and gives those that it found sound. Only this shows that we can let go of our own copy. Empty
+     * if it is no archive, at the end of the reading too, or is not open. If it fails on the way, what it had answered before counts.
+     */
+    confirm(contents: readonly Content[]): Promise<ReadonlySet<ContentHash>>
     /** Has it take in our history up to this change. */
     deliver(head: ChangeId): Promise<void>
     /** Ends the work with it, as something is wrong with what came from it. That is told beside what was wrong before. */
@@ -124,6 +129,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
 
     /** Trouble with audio keeps no history back, unless the machine is out of reach. */
     const isAboutAudio = (error: ManagerError): boolean => error.code !== 'UNREACHABLE'
+
+    const isOpen = (): boolean => !isOver && hello !== null
 
     const requireHello = (): Hello => {
         if (hello === null) {
@@ -227,6 +234,23 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         isOver = trouble.problem?.code === 'UNREACHABLE' && lacking.length > 0
     }
 
+    /** Adds to `confirmed` after each batch, so that a connection that breaks costs only one. */
+    async function askToConfirm(contents: readonly Content[], confirmed: Set<ContentHash>): Promise<void> {
+        for (const batch of toBatches(unique(contents), transfer.limits ?? DEFAULT_LIMITS)) {
+            const {machine, sound} = await link.confirm(batch)
+            const isSame = machine.id === peer.machine.id
+            if (!isSame || !machine.archive) {
+                // Then what was said before is not worth anything either.
+                confirmed.clear()
+                if (!isSame) {
+                    refuse(anotherAnswers())
+                }
+                return
+            }
+            sound.forEach(hash => confirmed.add(hash))
+        }
+    }
+
     /** Whether a head of the other machine contains one of ours. */
     async function hasAll(theirs: ChangeId, ours: ChangeId): Promise<boolean> {
         try {
@@ -240,6 +264,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         }
     }
 
+    const anotherAnswers = (): string => `Another machine answers at ${peer.address} than at the beginning of this sync`
+
     function refusedByThem(error: ManagerError): string {
         const {address} = peer
         return isOlder(error)
@@ -252,7 +278,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     }
 
     return {
-        isOpen: () => !isOver && hello !== null,
+        isOpen,
         isArchive: () => peer.machine.archive,
         peer: () => peer,
         mayHave: hash => offered.has(hash) || (reached && problem !== null && !answered.has(hash)),
@@ -318,11 +344,18 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
                 await sendLacking(contents)
             }
         }, isAboutAudio),
+        async confirm(contents) {
+            const confirmed = new Set<ContentHash>()
+            if (isOpen() && peer.machine.archive) {
+                await trying(() => askToConfirm(contents, confirmed), isAboutAudio)
+            }
+            return confirmed
+        },
         deliver: head => trying(async () => {
             // Asked again, since the place to deliver to is only for now.
             const now = await link.hello()
             if (now.machine.id !== peer.machine.id) {
-                throw new ManagerError('PEER_FAILED', `Another machine answers at ${peer.address} than at the beginning of this sync`)
+                throw new ManagerError('PEER_FAILED', anotherAnswers())
             }
             // Also if its library has all of this already: only from what was delivered does it know that its changes are here.
             if (now.received !== head) {

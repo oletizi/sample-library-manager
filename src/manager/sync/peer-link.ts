@@ -3,11 +3,13 @@ import {requireAddress, requireProgram} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {CommandRunner} from "@/manager/process"
 import {Adoption} from "@/manager/sync/adoption"
+import {CONFIRM_MS} from "@/manager/sync/limits"
 import {findIPv4, IPv4Finder, optionsForName} from "@/manager/sync/local-name"
 import {askOverSsh, badAnswer, Question, questionCutOff, sshWords} from "@/manager/sync/ssh"
 import {Hello, PeerAddress} from "@/manager/sync/types"
 import {
-    contentLine, isAcceptAnswer, isAdoptAnswer, isHello, isLackingAnswer, OUR_FORMAT, PROTOCOL, requireMachineId,
+    ConfirmAnswer, contentLine, isAcceptAnswer, isAdoptAnswer, isConfirmAnswer, isHello, isLackingAnswer, OUR_FORMAT, PROTOCOL,
+    requireMachineId,
 } from "@/manager/sync/wire"
 import {Content} from "@/manager/types"
 
@@ -25,6 +27,8 @@ export interface PeerLink {
     accept(ref: string): Promise<void>
     /** Has it check and take in the audio that was sent, and tell which of these contents its store now holds. */
     adopt(expected: readonly Content[]): Promise<Adoption>
+    /** Has it read these contents now, and tell which are sound, and who it is. All of them are one batch: see `toBatches`. */
+    confirm(contents: readonly Content[]): Promise<ConfirmAnswer>
     /** The machine that is asked, and the ID of the one that asks. */
     readonly peer: PeerAddress
     readonly asker: string
@@ -38,11 +42,14 @@ export interface AnswerLimits {
     readonly lacking: number
     readonly accept: number
     readonly adopt: number
+    readonly confirm: number
 }
 
 const MINUTE = 60_000
 /** All but the first can have much to read on a slow disk. */
-const DEFAULT_LIMITS: AnswerLimits = {hello: MINUTE, lacking: 30 * MINUTE, accept: 30 * MINUTE, adopt: 30 * MINUTE}
+const DEFAULT_LIMITS: AnswerLimits = {
+    hello: MINUTE, lacking: 30 * MINUTE, accept: 30 * MINUTE, adopt: 30 * MINUTE, confirm: CONFIRM_MS,
+}
 
 /** More than any answer that does not tell of contents one by one. */
 const ANSWER_LIMIT = 1024 * 1024
@@ -122,6 +129,17 @@ export function createPeerLink(peer: PeerAddress, asker: string,
                 throw refuse(value)
             }
             return {held: value.held, refused: value.refused}
+        },
+        async confirm(contents) {
+            const value = await ask('confirm', {input: listOf(contents), maxAnswer: ANSWER_LIMIT + CONTENT_LIMIT * contents.length})
+            const hashes = new Set(contents.map(({hash}) => hash))
+            if (isConfirmAnswer(value) && value.asked !== contents.length) {
+                throw questionCutOff(peer)
+            }
+            if (!isConfirmAnswer(value) || !value.sound.every(hash => hashes.has(hash)) || new Set(value.sound).size !== value.sound.length) {
+                throw refuse(value)
+            }
+            return value
         },
         async accept(ref) {
             const value = await ask('accept', {words: [ref]})

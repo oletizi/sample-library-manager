@@ -62,7 +62,7 @@ describe('asking another machine', () => {
         const [head, library] = [await journal.head(), await journal.firstChange()]
         const hello = await link.hello()
         expect(hello).toEqual({
-            protocol: 1, format: '3', library, head, received: null,
+            protocol: 2, format: '3', library, head, received: null,
             machine: {id: studio.id, name: 'studio', archive: false},
             journal: journalOf(studio), inbox: expect.stringMatching(new RegExp(`^refs/inbox/${laptop.id}/\\d+-`)),
             freeBytes: expect.any(Number), sharesBlocks: expect.any(Boolean),
@@ -164,9 +164,9 @@ describe('asking another machine', () => {
         const hello = await link.hello()
         const [there, here] = ['Update sample-library on studio', 'Update sample-library on this machine']
         for (const [changed, advice] of [
-            [{protocol: 2}, here], [{protocol: 0}, there], [{format: '4'}, here], [{format: '2'}, there],
+            [{protocol: 3}, here], [{protocol: 1}, there], [{format: '4'}, here], [{format: '2'}, there],
             // Whatever else a newer program says, this comes first.
-            [{protocol: 2, more: true}, here],
+            [{protocol: 3, more: true}, here],
         ] as const) {
             const error = await refusal(answering('other-version', JSON.stringify({...hello, ...changed})).hello())
             expect(error.code).toBe('PEER_FAILED')
@@ -236,11 +236,12 @@ describe('asking another machine', () => {
 
     it('a program that never answers is UNREACHABLE once its time is over, and no ssh is left', async () => {
         const program = lab.script('hanging', 'exec sleep 6')
-        const limits = {hello: 1000, lacking: 1500, accept: 2000, adopt: 2500}
+        const limits = {hello: 1000, lacking: 1500, accept: 2000, adopt: 2500, confirm: 3000}
         const hanging = createPeerLink({address: 'studio', program}, laptop.id, {runner, ssh: lab.ssh, limits})
         for (const [ask, time] of [
             [() => hanging.hello(), '1 s'], [() => hanging.lacking([contentOf('kick')]), '1.5 s'],
             [() => hanging.accept(inboxRef(laptop.id, new Date())), '2 s'], [() => hanging.adopt([contentOf('kick')]), '2.5 s'],
+            [() => hanging.confirm([contentOf('kick')]), '3 s'],
         ] as const) {
             const error = await refusal(ask())
             expect(error.code).toBe('UNREACHABLE')
@@ -265,6 +266,7 @@ describe('asking another machine', () => {
         // A short question is gone before that shows, but the answer tells how much of it arrived.
         const noInput = createPeerLink(studio.peer, laptop.id, {runner, ssh: [...lab.ssh, '-o', 'StdinNull=yes']})
         expectNamed(await refusal(noInput.lacking([contentOf('kick')])), 'studio', 'did not take the whole question')
+        expectNamed(await refusal(noInput.confirm([contentOf('kick')])), 'studio', 'did not take the whole question')
     })
 
     it('where ssh says nothing, the message names the command that makes it speak', async () => {
@@ -286,7 +288,7 @@ describe('asking another machine', () => {
     it('an answer that is not just what we asked for is PEER_FAILED', async () => {
         const hello = await link.hello()
         const wrong = [
-            '', 'null', '[]', '{}', '"hello"', '{"protocol":1', JSON.stringify({error: 'no'}),
+            '', 'null', '[]', '{}', '"hello"', '{"protocol":2', JSON.stringify({error: 'no'}),
             ...[
                 {format: 2}, {library: 'x'}, {head: `${hello.head}\n`}, {received: 'main'}, {journal: 'journal'}, {journal: '/a\0b'},
                 {inbox: 'refs/heads/main'}, {inbox: inboxRef(studio.id, new Date())}, {freeBytes: -1}, {freeBytes: '1'},

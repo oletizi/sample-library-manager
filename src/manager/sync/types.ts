@@ -4,7 +4,7 @@ import {ChangeId, ContentHash, LibraryPath} from "@/manager/types"
 export interface PeerAddress { readonly address: string; readonly program: string }
 export interface MachineIdentity { readonly id: string; readonly name: string; readonly archive: boolean }
 export interface Hello {
-    readonly protocol: 1
+    readonly protocol: 2
     readonly format: string                  // of its journal, such as "3"
     readonly library: ChangeId               // the first change of its history
     readonly head: ChangeId

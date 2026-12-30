@@ -17,3 +17,5 @@ export interface SyncLimits {
 export const GIT_MS = 30 * MINUTE
 /** Taking in a large folder can take that long. */
 export const LOCK_MS = 30 * MINUTE
+/** For one batch of audio that another machine reads to confirm it: a slow disk needs a while for 1 GiB, or for one large file. */
+export const CONFIRM_MS = 30 * MINUTE

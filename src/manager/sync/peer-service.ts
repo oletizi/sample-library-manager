@@ -10,6 +10,7 @@ import {inboxRef} from "@/manager/journal/passing-refs"
 import {openParts} from "@/manager/library-parts"
 import type {LibraryDeps} from "@/manager/sample-library"
 import {Adoption, deliveredBy, takeIn} from "@/manager/sync/adoption"
+import {Confirmation, readToConfirm} from "@/manager/sync/confirming"
 import {RsyncVerb, serverArguments} from "@/manager/sync/rsync"
 import {Hello} from "@/manager/sync/types"
 import {OUR_FORMAT, PROTOCOL, requireMachineId} from "@/manager/sync/wire"
@@ -31,6 +32,8 @@ export interface PeerService {
     accept(asker: string, ref: string): Promise<void>
     /** Checks the audio that the asker has delivered, takes it into the store, and tells which of these contents that now holds. */
     adopt(asker: string, expected: readonly Content[]): Promise<Adoption>
+    /** Reads these contents, and tells which are sound. Of all that is asked here, only this shows that the asker can let go of its own. */
+    confirm(asker: string, contents: readonly Content[]): Promise<Confirmation>
     /**
      * How to start rsync for the asker: the folder that the verb is about, which is made if it is not there, and the words.
      * PEER_FAILED if the words that the asker gives are not those of our own command.
@@ -88,6 +91,11 @@ export async function openPeerService(
         async adopt(asker, expected) {
             requireOther(asker)
             return takeIn(store, deliveredBy(layout, asker), expected)
+        },
+        async confirm(asker, contents) {
+            // A copy of the asker's own library would confirm what may be the asker's only audio.
+            requireOther(asker)
+            return readToConfirm(layout, store, contents)
         },
         async rsync(asker, verb, words) {
             requireOther(asker)

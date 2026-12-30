@@ -13,7 +13,9 @@ import type {LibraryDeps} from "@/manager/sample-library"
 import {runInPlace} from "@/manager/process"
 import {openPeerService, PeerService} from "@/manager/sync/peer-service"
 import {RsyncVerb} from "@/manager/sync/rsync"
-import {AcceptAnswer, AdoptAnswer, contentLine, ErrorAnswer, LackingAnswer, readContents, requireMachineId} from "@/manager/sync/wire"
+import {
+    AcceptAnswer, AdoptAnswer, ConfirmAnswer, contentLine, ErrorAnswer, LackingAnswer, readContents, requireMachineId,
+} from "@/manager/sync/wire"
 
 export interface PeerIo {
     /** Read only by the verbs that take a list. */
@@ -104,6 +106,11 @@ const VERBS: ReadonlyMap<string, Verb> = new Map([
         const service = await openService(call)
         const expected = await readContents(call.io.input)
         return {asked: expected.length, ...await service.adopt(asker, expected)}
+    })],
+    ['confirm', answering([], async (call, asker): Promise<ConfirmAnswer> => {
+        const service = await openService(call)
+        const contents = await readContents(call.io.input)
+        return {asked: contents.length, ...await service.confirm(asker, contents)}
     })],
     ['rsync-out', moving('rsync-out')],
     ['rsync-in', moving('rsync-in')],

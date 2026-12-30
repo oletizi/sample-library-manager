@@ -187,7 +187,8 @@ async function moveAll(batches: readonly (readonly Content[])[], way: Way, held:
     return {problem}
 }
 
-function unique(contents: readonly Content[]): readonly Content[] {
+/** Each content once, by its hash. */
+export function unique(contents: readonly Content[]): readonly Content[] {
     return [...new Map(contents.map(content => [content.hash, content])).values()]
 }
 

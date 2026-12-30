@@ -244,7 +244,7 @@ describe('trouble in a sync', () => {
         const refusal = JSON.stringify({error: {code: 'JOURNAL_REFUSED', message: 'The history is odd', details: []}})
         const cases = {
             refuses: ['if [ "$2" = accept ]; then', `cat <<'END'`, refusal, 'END', 'exit 1; fi'],
-            older: [`if [ "$2" = hello ] && [ $n -gt 1 ]; then $real "$@" | sed 's/"protocol":1/"protocol":0/'; exit; fi`],
+            older: [`if [ "$2" = hello ] && [ $n -gt 1 ]; then $real "$@" | sed 's/"protocol":2/"protocol":1/'; exit; fi`],
             unsure: [`if [ "$2" = adopt ]; then echo "{\\"asked\\":$(($(wc -l))),\\"held\\":[],\\"refused\\":[]}"; exit; fi`],
         }
         for (const [name, lines] of Object.entries(cases)) {
