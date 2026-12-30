@@ -1,0 +1,52 @@
+import {HoldRule, normaliseRules, Rules} from "@/manager/holding/rules"
+import {ancestors, isUnder, pathKey, rebase} from "@/manager/paths"
+import {LibraryPath} from "@/manager/types"
+
+export interface FolderMove { readonly from: LibraryPath; readonly to: LibraryPath }
+
+/** The names that a folder has had by path key, the one it got last at the end. */
+type Names = ReadonlyMap<string, LibraryPath>
+
+function namesAfter(folder: LibraryPath, moves: readonly FolderMove[]): Names {
+    const names = new Map([[pathKey(folder), folder]])
+    for (const {from, to} of moves) {
+        for (const name of [...names.values()].filter(known => isUnder(known, from))) {
+            const next = rebase(name, from, to)
+            const key = pathKey(next)
+            // Taken out first: a name that comes back is the last one again, in the letters it has now.
+            names.delete(key)
+            names.set(key, next)
+        }
+    }
+    return names
+}
+
+/** Those of the folder keys that have a live sample. */
+function withSamples(folders: ReadonlySet<string>, live: Iterable<LibraryPath>): ReadonlySet<string> {
+    const found = new Set<string>()
+    for (const path of live) {
+        for (const folder of ancestors(pathKey(path))) {
+            if (folders.has(folder)) {
+                found.add(folder)
+            }
+        }
+    }
+    return found
+}
+
+/**
+ * Follows rules through the moves made since they were written, each move after those it was made after. Moves that knew
+ * nothing of each other, or an undo that could not take everything back, can leave a folder at several places. If it is
+ * held, it is held at each that has live samples; if it is released, only the last place is. So when in doubt, more is
+ * held and not less.
+ */
+export function followMoves(rules: Rules, moves: readonly FolderMove[], live: Iterable<LibraryPath>): Rules {
+    const followed = rules.map(({folder, held}) => ({held, names: namesAfter(folder, moves)}))
+    const uncertain = followed.filter(({held, names}) => held && names.size > 1).flatMap(({names}) => [...names.keys()])
+    const used = uncertain.length > 0 ? withSamples(new Set(uncertain), live) : new Set<string>()
+    return normaliseRules(followed.flatMap(({held, names}): HoldRule[] => {
+        const inUse = held ? [...names].filter(([key]) => used.has(key)) : []
+        const counting = inUse.length > 0 ? inUse : [...names].slice(-1)
+        return counting.map(([, folder]) => ({folder, held}))
+    }))
+}
