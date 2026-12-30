@@ -1,7 +1,7 @@
 import {ManagerError} from "@/manager/errors"
 import {Rules} from "@/manager/holding/rules"
-import {isMachineId, parseMeta} from "@/manager/journal/change-meta"
 import {LoggedChange} from "@/manager/journal/altered-files"
+import {isMachineId, parseMeta} from "@/manager/journal/change-meta"
 import {Entry, HOLDINGS, listFolders, machineOf, readEntry, readObjects} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
 import {ChangeId} from "@/manager/types"
@@ -12,7 +12,7 @@ export interface WrittenRules {
     readonly writtenBy: ChangeId | null
 }
 
-/** The machine whose rules a change wrote; null if it wrote none. It did also if they are the same as before. */
+/** The machine whose rules a change wrote, be they the same as before; null if it wrote none. */
 function writerOf(id: ChangeId, message: string): string | null {
     const {kind, machine} = parseMeta(id, message)
     return kind === 'hold' || kind === 'release' ? machine : null
@@ -23,7 +23,7 @@ function writerOf(id: ChangeId, message: string): string | null {
  * rules can be written again as they were, so as not to follow the moves made since.
  */
 export async function ruleWriters(git: Git, head: ChangeId): Promise<ReadonlyMap<ChangeId, string>> {
-    // Git only passes over most of the others; the metadata decides.
+    // This only saves reading most of the other changes. A summary can have these words too, so the metadata decides.
     const out = await git.text(['log', '-z', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%B', '--fixed-strings',
         '--grep="kind":"hold"', '--grep="kind":"release"', head])
     const parts = out.split('\0')

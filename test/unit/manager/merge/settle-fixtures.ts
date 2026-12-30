@@ -1,7 +1,7 @@
 import {isDeepStrictEqual} from "node:util"
 import {settleChange} from "@/manager/merge/settle"
 import {show} from "@/manager/merge/show"
-import {ConflictEntry, Field, SampleWrites, ShownSamples, ShownDelta, Write} from "@/manager/merge/types"
+import {ConflictEntry, Field, SampleWrites, ShownDelta, ShownSamples, Write} from "@/manager/merge/types"
 import {readWrites, writtenFields} from "@/manager/merge/writes"
 import {SampleId, SampleRecord} from "@/manager/types"
 

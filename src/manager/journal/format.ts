@@ -10,13 +10,14 @@ import {batchObjects, Git} from "@/manager/journal/git"
  *   (change-meta.ts), and which fields each kind of change has;
  * - the text of a machine's rules, which tell what folders it holds (holding/rules-file.ts), and that they are in
  *   `holdings/<ID of the machine>`. A machine that holds everything has no such file;
- * - who may write rules: a `hold` or `release`, which alters the file of its own machine and nothing else. It
- *   writes them also if they are the same as before. Of a merge the file is as on the side that wrote it since the
- *   histories parted. If both did, two computers use one ID, and the merge is refused
- *   (merge/merge-holdings.ts, journal/merged-rules-check.ts);
+ * - who may write rules: a `hold` or `release`, which alters the file of its own machine and nothing else. It counts
+ *   as writing them also if they stay the same. A merge has the file as the side has it that wrote it since the
+ *   histories parted. If both did, two computers use one ID, and the merge is refused (merge/merge-holdings.ts,
+ *   journal/merged-rules-check.ts);
  * - how rules follow folders that were moved since they were written, as every machine works that out itself for all of
  *   them (holding/follow.ts): which moves count, and in which order (journal/moves.ts, journal/order.ts). A `move` says
- *   what it moved where. An `undo` or `redo` moves back what the change in its `target` moved, unless it has a path;
+ *   what it moved where. An `undo` or `redo` moves back what the change in its `target` moved, unless it has a path.
+ *   That change must be in its history;
  * - what a merge makes of two histories, and how the result is shown: which version keeps its name, and in which order
  *   names are given out (merge/merge.ts, merge/show.ts, merge/writes.ts, merge/settle.ts);
  * - the names of conflict copies (merge/conflict-names.ts): the words "(conflict ...)", 255 bytes at most when

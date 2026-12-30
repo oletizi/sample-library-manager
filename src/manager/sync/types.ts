@@ -5,7 +5,7 @@ export interface PeerAddress { readonly address: string; readonly program: strin
 export interface MachineIdentity { readonly id: string; readonly name: string; readonly archive: boolean }
 export interface Hello {
     readonly protocol: 1
-    readonly format: string                  // of its journal, such as "2"
+    readonly format: string                  // of its journal, such as "3"
     readonly library: ChangeId               // the first change of its history
     readonly head: ChangeId
     readonly received: ChangeId | null       // what it has of the machine that asks

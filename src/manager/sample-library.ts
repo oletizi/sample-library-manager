@@ -15,7 +15,7 @@ import {LibraryStatus, readStatus} from "@/manager/library-status"
 import {withLock} from "@/manager/lock"
 import {loadMachine, saveMachine} from "@/manager/machine-file"
 import {settleChange} from "@/manager/merge/settle"
-import {ShownSamples, ShownDelta} from "@/manager/merge/types"
+import {ShownDelta, ShownSamples} from "@/manager/merge/types"
 import {createMerging, MergeResult, receiveFrom} from "@/manager/merging"
 import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {

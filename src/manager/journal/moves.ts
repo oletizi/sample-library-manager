@@ -1,6 +1,6 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderMove} from "@/manager/holding/follow"
-import {changesSince, historyOf} from "@/manager/journal/altered-files"
+import {changesSince} from "@/manager/journal/altered-files"
 import {parseMeta} from "@/manager/journal/change-meta"
 import {Git} from "@/manager/journal/git"
 import {oldestFirst} from "@/manager/journal/order"

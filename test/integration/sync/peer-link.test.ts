@@ -62,7 +62,7 @@ describe('asking another machine', () => {
         const [head, library] = [await journal.head(), await journal.firstChange()]
         const hello = await link.hello()
         expect(hello).toEqual({
-            protocol: 1, format: '2', library, head, received: null,
+            protocol: 1, format: '3', library, head, received: null,
             machine: {id: studio.id, name: 'studio', archive: false},
             journal: journalOf(studio), inbox: expect.stringMatching(new RegExp(`^refs/inbox/${laptop.id}/\\d+-`)),
             freeBytes: expect.any(Number), sharesBlocks: expect.any(Boolean),
@@ -164,7 +164,7 @@ describe('asking another machine', () => {
         const hello = await link.hello()
         const [there, here] = ['Update sample-library on studio', 'Update sample-library on this machine']
         for (const [changed, advice] of [
-            [{protocol: 2}, here], [{protocol: 0}, there], [{format: '3'}, here], [{format: '1'}, there],
+            [{protocol: 2}, here], [{protocol: 0}, there], [{format: '4'}, here], [{format: '2'}, there],
             // Whatever else a newer program says, this comes first.
             [{protocol: 2, more: true}, here],
         ] as const) {

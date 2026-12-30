@@ -67,7 +67,8 @@ function* alteredSamples(changes: readonly LoggedChange[]): Generator<Altered> {
 
 /**
  * One side of a merge: the library at `head`, the ordinary changes that `other` lacks, and for each sample and field
- * the newest of those that wrote it, and so for the rules of each machine. Merges are left out, as they write nothing, but not what they brought.
+ * the newest of those that wrote it, and so for the rules of each machine. Merges are left out, as they write nothing,
+ * but not what they brought.
  */
 export async function readSide(git: Git, head: ChangeId, other: ChangeId): Promise<Side> {
     const changes = await changesSince(git, [other], head, ['--no-merges'])

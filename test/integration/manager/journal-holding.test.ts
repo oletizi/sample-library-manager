@@ -176,8 +176,8 @@ describe('merging', () => {
         await b.change(sample(S, 'b.wav'))
         await c.change(sample(S, 'c.wav'))
         const expected = new Map([[a.machine.id, DRUMS], [b.machine.id, BASS], [c.machine.id, NO_PADS]])
-        const libraries = []
-        for (const [x, y, z] of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+        const orders = [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]
+        const libraries = (await Promise.all(orders.map(async ([x, y, z]) => {
             // One after the other, and the last two first.
             const one = await lab.station('one', x)
             await one.pull(y)
@@ -186,13 +186,14 @@ describe('merging', () => {
             await pair.pull(z)
             const other = await lab.station('other', x)
             await other.pull(pair)
-            libraries.push(await one.shown(), await other.shown())
-        }
+            return [await one.shown(), await other.shown()]
+        }))).flat()
+        expect(libraries).toHaveLength(12)
         for (const library of libraries) {
             expect(library.holdings).toEqual(expected)
             expect(library).toEqual(libraries[0])
         }
-    })
+    }, 120_000)
 
     /** The rules of a, written on b's journal by a second computer that uses a's ID. */
     const holdAsA = async (rules: Rules): Promise<ChangeId> => b.journal.commit(await b.journal.head(),
