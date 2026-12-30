@@ -28,7 +28,7 @@ const SLOW = new Map([
     ['test/integration/sync/sync-cut-after.test.ts', 160],
     ['test/integration/manager/library-merge.test.ts', 160],
     ['test/integration/manager/interruption.test.ts', 140],
-    ['test/integration/sync/session-sync-random.test.ts', 120],
+    ['test/integration/sync/session-sync-random.test.ts', 100],
     ['test/integration/sync/sync-account.test.ts', 130],
     ['test/integration/sync/sync-damaged-killed.test.ts', 100],
     ['test/integration/sync/sync-damaged.test.ts', 150],
