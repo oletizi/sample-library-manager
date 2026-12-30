@@ -6,6 +6,7 @@ import {dateOf, parseMeta} from "@/manager/journal/change-meta"
 import {CONFLICTS, Entry, HOLDINGS, isIn, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
 import {checkMergedRules} from "@/manager/journal/merged-rules-check"
+import {ancestryOf} from "@/manager/journal/order"
 import {KnownObjects, lookedUp, readSamples, SampleAt, SampleReader} from "@/manager/journal/sample-reader"
 import {findMisshown} from "@/manager/merge/show"
 import {ConflictEntry, Field, SampleWrites, ShownSamples, Write} from "@/manager/merge/types"
@@ -24,15 +25,16 @@ function bad(reason: string, ...details: readonly string[]): ManagerError {
 /** Refuses a hold or release that does anything but write the rules of its own machine. They can be the same as before. */
 function checkHolding({id, files, folders}: LoggedChange, {kind, machine}: ChangeMeta): void {
     const own = HOLDINGS.fileOf(machine)
-    const other = [...files.keys(), ...folders.filter(name => name !== HOLDINGS.folder)].find(name => name !== own)
+    // Git lists no file for an empty folder, and one in the place of the rules is in the way of every later merge.
+    const other = folders.find(name => name !== HOLDINGS.folder) ?? [...files.keys()].find(name => name !== own)
     if (other !== undefined) {
         throw bad(`The change ${id} is of kind ${kind}, so it may alter only the folders of its own machine, but it alters `
             + JSON.stringify(other), id, other)
     }
 }
 
-/** Refuses a change that is malformed in itself, whatever its files say. `history` has it with all before it. */
-function checkChange(change: LoggedChange, history: Parents): void {
+/** Refuses a change that is malformed in itself, whatever its files say. `isAfter` tells which changes its history has. */
+function checkChange(change: LoggedChange, isAfter: (id: ChangeId, earlier: ChangeId) => boolean): void {
     const {id, parents, seconds, message, files, folders} = change
     const meta = parseMeta(id, message)
     const {kind} = meta
@@ -40,8 +42,8 @@ function checkChange(change: LoggedChange, history: Parents): void {
     if (parents.length !== (kind === 'merge' ? 2 : 1)) {
         throw bad(`The change ${id} is of kind ${kind}, but was made from ${parents.length} others`, id)
     }
-    // Whoever follows moves has to read it.
-    if (meta.target !== undefined && !history.has(meta.target)) {
+    // Whoever follows moves has to read it. A merge can bring one that was made apart, which does not help.
+    if (meta.target !== undefined && !isAfter(id, meta.target)) {
         throw bad(`The change ${id} acts on ${meta.target}, which its history does not have`, id, meta.target)
     }
     if (kind === 'hold' || kind === 'release') {
@@ -326,7 +328,8 @@ function checkShown(head: ChangeId, shown: ShownSamples): void {
 export async function checkReceived(git: Git, known: readonly string[], head: ChangeId, history: Parents,
                                     scope: 'changes' | 'whole-library'): Promise<void> {
     const changes = await changesSince(git, known, head, ['-t'])
-    changes.forEach(change => checkChange(change, history))
+    const isAfter = ancestryOf(history)
+    changes.forEach(change => checkChange(change, isAfter))
     // From here on, the name of every file that a change altered is known to be that of a sample's or a machine's.
     const entries = await readTexts(git, changes)
     await checkNamedWrites(git, entries, history)

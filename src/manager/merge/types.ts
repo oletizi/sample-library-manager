@@ -23,6 +23,9 @@ export interface ConflictEntry {
   readonly state?: readonly Write<SampleState>[]
 }
 
+/** A change that wrote the rules of a machine, and what it left; null if the machine holds everything since. */
+export interface RulesWrite { readonly change: ChangeId; readonly rules: Rules | null }
+
 /** The samples as a machine shows them. */
 export interface ShownSamples {
   readonly records: ReadonlyMap<SampleId, SampleRecord>

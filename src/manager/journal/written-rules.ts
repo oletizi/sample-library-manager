@@ -1,9 +1,11 @@
 import {ManagerError} from "@/manager/errors"
 import {Rules} from "@/manager/holding/rules"
-import {LoggedChange} from "@/manager/journal/altered-files"
+import {historyOf, Parents} from "@/manager/journal/altered-files"
 import {isMachineId, parseMeta} from "@/manager/journal/change-meta"
-import {Entry, HOLDINGS, listFolders, machineOf, readEntry, readObjects} from "@/manager/journal/entries"
+import {HOLDINGS, listFolders, machineOf, readEntry, readObjects} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
+import {ancestryOf, oldestFirst} from "@/manager/journal/order"
+import {RulesWrite} from "@/manager/merge/types"
 import {ChangeId} from "@/manager/types"
 
 /** What a machine wrote last, and the change that did; `rules` is empty if it holds everything. */
@@ -12,60 +14,97 @@ export interface WrittenRules {
     readonly writtenBy: ChangeId | null
 }
 
-/** The machine whose rules a change wrote, be they the same as before; null if it wrote none. */
-function writerOf(id: ChangeId, message: string): string | null {
-    const {kind, machine} = parseMeta(id, message)
-    return kind === 'hold' || kind === 'release' ? machine : null
-}
+/**
+ * For each machine, the changes that wrote its rules and that no other of them came after. The one with the highest ID
+ * is first, and its rules count. There are several only if a machine wrote rules without knowing of others that it had
+ * written, as one can that was put back from a backup.
+ */
+export type LastWrites = ReadonlyMap<string, readonly ChangeId[]>
+
+const NO_WRITES: LastWrites = new Map()
 
 /**
  * Every change up to `head` that wrote rules, with the machine whose rules they are, in no order. The files do not tell:
  * rules can be written again as they were, so as not to follow the moves made since.
  */
-export async function ruleWriters(git: Git, head: ChangeId): Promise<ReadonlyMap<ChangeId, string>> {
+async function ruleWriters(git: Git, head: ChangeId): Promise<ReadonlyMap<ChangeId, string>> {
     // This only saves reading most of the other changes. A summary can have these words too, so the metadata decides.
     const out = await git.text(['log', '-z', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%B', '--fixed-strings',
         '--grep="kind":"hold"', '--grep="kind":"release"', head])
     const parts = out.split('\0')
     const writers = new Map<ChangeId, string>()
     for (let at = 0; at + 1 < parts.length; at += 2) {
-        const machine = writerOf(parts[at], parts[at + 1])
-        if (machine !== null) {
+        const {kind, machine} = parseMeta(parts[at], parts[at + 1])
+        if (kind === 'hold' || kind === 'release') {
             writers.set(parts[at], machine)
         }
     }
     return writers
 }
 
-/** What a machine wrote last in the history of a change. */
+/** The last writes at every change of a history. */
+function lastWritesIn(history: Parents, writers: ReadonlyMap<ChangeId, string>): ReadonlyMap<ChangeId, LastWrites> {
+    const isAfter = ancestryOf(history)
+
+    function joined(ours: LastWrites, theirs: LastWrites): LastWrites {
+        if (ours === theirs) {
+            return ours
+        }
+        const both = new Map(ours)
+        for (const [machine, others] of theirs) {
+            const all = [...new Set([...ours.get(machine) ?? [], ...others])]
+            both.set(machine, all.filter(write => !all.some(other => isAfter(other, write))).sort().reverse())
+        }
+        return both
+    }
+
+    const found = new Map<ChangeId, LastWrites>()
+    for (const id of oldestFirst(history)) {
+        const before = (history.get(id) ?? []).map(parent => found.get(parent) ?? NO_WRITES)
+        const last = before.length === 0 ? NO_WRITES : before.reduce(joined)
+        const machine = writers.get(id)
+        found.set(id, machine === undefined ? last : new Map([...last, [machine, [id]]]))
+    }
+    return found
+}
+
+/** The last writes at every change that `head` leads to. One without any may be left out. `history` has them all. */
+export async function lastWritesUpTo(git: Git, head: ChangeId, history: Parents): Promise<ReadonlyMap<ChangeId, LastWrites>> {
+    const writers = await ruleWriters(git, head)
+    return writers.size === 0 ? new Map() : lastWritesIn(history, writers)
+}
+
+async function lastWritesAt(git: Git, head: ChangeId): Promise<LastWrites> {
+    return (await lastWritesUpTo(git, head, await historyOf(git, head))).get(head) ?? NO_WRITES
+}
+
+/** The rules of a machine that count in the history of a change, and the change that wrote them. */
 export async function readWrittenRules(git: Git, machine: string, at: ChangeId): Promise<WrittenRules> {
     if (!isMachineId(machine)) {
         throw new ManagerError('BAD_RECORD', `Not the ID of a machine: ${JSON.stringify(machine)}`, [machine])
     }
-    const writers = await ruleWriters(git, at)
-    if (![...writers.values()].includes(machine)) {
-        return {rules: [], writtenBy: null}
+    const [writtenBy = null] = (await lastWritesAt(git, at)).get(machine) ?? []
+    if (writtenBy === null) {
+        return {rules: [], writtenBy}
     }
-    // The clocks may be wrong, so only the history tells which of them is the last. No two were made apart.
-    const history = (await git.text(['rev-list', '--topo-order', at])).split('\n')
-    const writtenBy = history.find(change => writers.get(change) === machine) ?? null
     const files = await listFolders(git, at, HOLDINGS.fileOf(machine))
     const [rules = []] = Array.from(await readObjects(git, files), ([entry, bytes]) => readEntry(HOLDINGS, entry, bytes))
     return {rules, writtenBy}
 }
 
-/** The rules that these changes wrote, which are given newest first: the newest of each machine, null if it removed them. */
-export async function newestRules(git: Git, changes: readonly LoggedChange[]): Promise<ReadonlyMap<string, Rules | null>> {
-    const newest = new Map<string, Entry>()
-    for (const {id, message} of changes) {
-        const machine = writerOf(id, message)
-        if (machine !== null && !newest.has(machine)) {
-            const file = HOLDINGS.fileOf(machine)
-            // Looked up by its name, as a change that wrote the same again did not alter the file.
-            newest.set(machine, {file, mode: '100644', oid: `${id}:${file}`})
-        }
+/** The last writes at a change, with the rules that each left. */
+export async function readLastWrites(git: Git, at: ChangeId): Promise<ReadonlyMap<string, readonly RulesWrite[]>> {
+    const wanted = [...await lastWritesAt(git, at)].flatMap(([machine, writes]) => {
+        const file = HOLDINGS.fileOf(machine)
+        // Looked up by its name, as a change that wrote the same again did not alter the file.
+        return writes.map(change => ({change, file, mode: '100644', oid: `${change}:${file}`}))
+    })
+    const found = new Map<string, RulesWrite[]>()
+    for (const [entry, bytes] of await readObjects(git, wanted)) {
+        const machine = machineOf(entry.file)
+        const writes = found.get(machine) ?? []
+        found.set(machine, writes)
+        writes.push({change: entry.change, rules: bytes === null ? null : readEntry(HOLDINGS, entry, bytes)})
     }
-    const texts = await readObjects(git, [...newest.values()])
-    return new Map(Array.from(texts, ([entry, bytes]) =>
-        [machineOf(entry.file), bytes === null ? null : readEntry(HOLDINGS, entry, bytes)]))
+    return found
 }

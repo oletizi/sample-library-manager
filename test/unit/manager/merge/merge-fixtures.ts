@@ -2,7 +2,7 @@ import {createHash} from "node:crypto"
 import {Rules} from "@/manager/holding/rules"
 import {mergeSides, Side} from "@/manager/merge/merge"
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
-import {ConflictEntry, Field, SampleState, Shown, ShownDelta, ShownSamples, Write} from "@/manager/merge/types"
+import {ConflictEntry, Field, RulesWrite, SampleState, Shown, ShownDelta, ShownSamples, Write} from "@/manager/merge/types"
 import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {allWritten, applied, expectSame} from "./settle-fixtures"
 
@@ -41,13 +41,29 @@ export function startHistory(name = '') {
         return {shown: {...shown, holdings: holdingsOf({seen})}, seen}
     }
 
-    /** The rules that each machine wrote last, among these changes, with the change that did. Its writes follow one another. */
-    function lastRules(changes: readonly Logged[]): ReadonlyMap<string, {readonly rules: Rules | null; readonly change: ChangeId}> {
-        return new Map(changes.flatMap(({id: change, rules: written}) =>
-            [...written].map(([machine, rules]) => [machine, {rules, change}] as const)))
+    /** For each machine, its writes in a state that no other of them came after, the one with the highest ID first. */
+    function lastRules({seen}: Pick<State, 'seen'>): ReadonlyMap<string, readonly RulesWrite[]> {
+        const mine = log.filter(({id}) => seen.has(id))
+        return new Map(mine.flatMap(({rules}) => [...rules.keys()]).map(machine => {
+            const writes = mine.filter(({rules}) => rules.has(machine))
+            return [machine, writes.filter(({id}) => !writes.some(later => later.seen.has(id)))
+                .map(({id: change, rules}) => ({change, rules: rules.get(machine) ?? null}))
+                .sort((a, b) => compare(b.change, a.change))]
+        }))
     }
 
-    const rulesOf = ({seen}: Pick<State, 'seen'>) => lastRules(log.filter(({id}) => seen.has(id)))
+    /** The rules of each machine that ever wrote some, and the change that counts. */
+    const rulesOf = (state: Pick<State, 'seen'>) => new Map([...lastRules(state)].map(([machine, [first]]) => [machine, first] as const))
+
+    /** The machines whose rules the first has written without the other seeing it. */
+    const writersOf = (state: State, other: State): ReadonlySet<string> => new Set(
+        log.filter(({id}) => state.seen.has(id) && !other.seen.has(id)).flatMap(({rules}) => [...rules.keys()]))
+
+    /** Whether the change that counts for some machine once two states are merged counted in neither. */
+    function isNew(merged: State, ...sides: readonly State[]): boolean {
+        const counting = sides.map(side => rulesOf(side))
+        return [...rulesOf(merged)].some(([machine, {change}]) => counting.every(rules => rules.get(machine)?.change !== change))
+    }
 
     /** The rules of each machine that has any, by the whole history. */
     function holdingsOf(state: Pick<State, 'seen'>): ReadonlyMap<string, Rules> {
@@ -69,8 +85,7 @@ export function startHistory(name = '') {
                 fields.forEach(field => changes.set(field, change))
             }
         }
-        const holdings = new Map([...lastRules(own)].map(([machine, {rules}]) => [machine, rules] as const))
-        return {shown: state.shown, own: new Set(own.map(({id}) => id)), newest, holdings}
+        return {shown: state.shown, own: new Set(own.map(({id}) => id)), newest, holdings: lastRules(state)}
     }
 
     /**
@@ -140,7 +155,7 @@ export function startHistory(name = '') {
     }
 
     return {
-        record, sideOf, latestOf, mostWrites, writesOf, rulesOf, plainly, merge,
+        record, sideOf, latestOf, mostWrites, writesOf, writersOf, isNew, rulesOf, plainly, merge,
         hold: (state: State, machine: string, rules: Rules | null) =>
             record(state, {records: [], conflicts: new Map(), holdings: new Map([[machine, rules]])}),
         change: (state: State, ...wanted: readonly SampleRecord[]) => record(state, settleChange(state.shown, wanted)),

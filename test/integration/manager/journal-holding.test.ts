@@ -120,7 +120,7 @@ describe('merging', () => {
         const change = await b.change(sample(U, 'u.wav'))
         const first = await a.hold(DRUMS)
         const none = new Map()
-        expect((await a.journal.side(first, start)).holdings).toEqual(new Map([[a.machine.id, DRUMS]]))
+        expect((await a.journal.side(first, start)).holdings).toEqual(new Map([[a.machine.id, [{change: first, rules: DRUMS}]]]))
         expect((await b.journal.side(change, start)).holdings).toEqual(none)
         const [mine, theirs] = await mergedBothWays(a, b)
         expect((await mine.shown()).holdings).toEqual(new Map([[a.machine.id, DRUMS]]))
@@ -137,7 +137,7 @@ describe('merging', () => {
         // So too where they are removed.
         const last = await a.hold(null)
         await again.change(sample(T, 'lower.wav'))
-        expect((await a.journal.side(last, start)).holdings).toEqual(new Map([[a.machine.id, null]]))
+        expect((await a.journal.side(last, start)).holdings).toEqual(new Map([[a.machine.id, [{change: last, rules: null}]]]))
         for (const station of await mergedBothWays(a, again)) {
             expect((await station.shown()).holdings).toEqual(none)
             expect(await station.journal.writtenRules(a.machine.id)).toEqual({rules: [], writtenBy: last})
@@ -150,7 +150,7 @@ describe('merging', () => {
         await b.change(sample(U, 'u.wav'))
         await a.hold(BASS)
         const last = await a.hold(DRUMS)
-        expect((await a.journal.side(last, first)).holdings).toEqual(new Map([[a.machine.id, DRUMS]]))
+        expect((await a.journal.side(last, first)).holdings).toEqual(new Map([[a.machine.id, [{change: last, rules: DRUMS}]]]))
         for (const station of await mergedBothWays(a, b)) {
             expect(await station.journal.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: last})
         }
@@ -163,7 +163,7 @@ describe('merging', () => {
         const again = await a.hold(DRUMS)
         expect(await a.git(['diff-tree', '-r', first, again])).toBe('')
         expect(await a.journal.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: again})
-        expect((await a.journal.side(again, first)).holdings).toEqual(new Map([[a.machine.id, DRUMS]]))
+        expect((await a.journal.side(again, first)).holdings).toEqual(new Map([[a.machine.id, [{change: again, rules: DRUMS}]]]))
         for (const station of await mergedBothWays(a, b)) {
             expect(await station.journal.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: again})
         }
@@ -194,26 +194,6 @@ describe('merging', () => {
             expect(library).toEqual(libraries[0])
         }
     }, 120_000)
-
-    /** The rules of a, written on b's journal by a second computer that uses a's ID. */
-    const holdAsA = async (rules: Rules): Promise<ChangeId> => b.journal.commit(await b.journal.head(),
-        {...b.meta('hold'), machine: a.machine.id}, {records: [], conflicts: NONE, holdings: new Map([[a.machine.id, rules]])})
-
-    it.each([['others', BASS], ['the same', DRUMS]])(
-        'two histories that both wrote the rules of one machine are refused, and the machine is named: %s', async (_, rules) => {
-            await a.hold(DRUMS)
-            await holdAsA(rules)
-            for (const [mine, theirs] of [[a, b], [b, a]]) {
-                const head = await mine.journal.head()
-                const error = await refusal(mine.pull(theirs))
-                expect(error).toMatchObject({code: 'BAD_RECORD', details: [a.machine.id]})
-                expect(error.message).toContain(a.machine.id)
-                expect(await mine.journal.head()).toBe(head)
-            }
-            // Nor is a merge let in that another machine has made of them.
-            await a.commitRaw({}, {mergedWith: await a.receive(b)})
-            expect(await refusal(c.receive(a))).toMatchObject({code: 'JOURNAL_REFUSED', details: [a.machine.id]})
-        })
 })
 
 describe('moves', () => {
@@ -244,7 +224,7 @@ describe('moves', () => {
 
     it('moves since a change: with merges, an undo, an undo of the undo and a redo; not one with a path', async () => {
         const mine = await move(a, KIT.from, KIT.to)
-        await b.hold(DRUMS)
+        const hold = await b.hold(DRUMS)
         const theirs = await move(b, LOW.from, LOW.to)
         const {head: merge} = await a.pull(b)
         const undo = await reverse(a, 'undo', mine, back(KIT))
@@ -257,7 +237,8 @@ describe('moves', () => {
         const end = await reverse(a, 'undo', theirs, back(LOW))
 
         const {journal} = a
-        const apart = mine < theirs ? [KIT, LOW] : [LOW, KIT]
+        // The second can come first only once the hold before it has.
+        const apart = mine < hold || mine < theirs ? [KIT, LOW] : [LOW, KIT]
         expect(await journal.movesSince(start, end)).toEqual([...apart, back(KIT), KIT, back(KIT), KIT, back(LOW)])
         // What the change acts on can be older than what is known.
         expect(await journal.movesSince(merge, end)).toEqual([back(KIT), KIT, back(KIT), KIT, back(LOW)])
@@ -280,6 +261,23 @@ describe('moves', () => {
         const stray = await a.commitRaw({}, {message: JSON.stringify(meta)})
         expect(await refusal(b.receive(a))).toMatchObject({code: 'JOURNAL_REFUSED', details: [stray, target]})
         expect(await refusal(a.journal.movesSince(start, stray))).toMatchObject({code: 'BAD_RECORD', details: [stray, target]})
+    })
+
+    it('lets in no undo of a change made apart, be it alone or with a merge that brings both', async () => {
+        const target = await move(a, KIT.from, KIT.to)
+        const received = await b.receive(a)
+        const meta = {...b.meta('undo'), target}
+        const stray = await b.commitRaw({}, {message: JSON.stringify(meta)})
+        const refused = {code: 'JOURNAL_REFUSED', details: [stray, target], message: expect.stringContaining('which its history does not have')}
+        expect(await refusal(c.receive(b))).toMatchObject(refused)
+        await b.commitRaw({[journalFile(S)]: serializeRecord(sample(S, 'Kit/kick.wav'))}, {mergedWith: received})
+        expect(await refusal(c.receive(b))).toMatchObject(refused)
+        // One made after the merge is as it should be.
+        await a.pull(c)
+        await c.change(sample(U, 'u.wav'))
+        await a.pull(c)
+        await reverse(a, 'undo', target, back(KIT))
+        expect(await b.receive(a)).toBe(await a.journal.head())
     })
 
     it('moves are complete and in order where a clock was wrong', async () => {

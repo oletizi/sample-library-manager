@@ -1,9 +1,8 @@
 import {isDeepStrictEqual} from "node:util"
 import {ManagerError} from "@/manager/errors"
-import {Rules} from "@/manager/holding/rules"
 import {mergeHoldings} from "@/manager/merge/merge-holdings"
 import {show} from "@/manager/merge/show"
-import {Field, SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {Field, RulesWrite, SampleWrites, Shown, Write} from "@/manager/merge/types"
 import {FIELDS, readWrites} from "@/manager/merge/writes"
 import {ChangeId, SampleId} from "@/manager/types"
 
@@ -14,8 +13,8 @@ export interface Side {
     readonly own: ReadonlySet<ChangeId>
     /** For each sample and field written by those, the newest such change. */
     readonly newest: ReadonlyMap<SampleId, ReadonlyMap<Field, ChangeId>>
-    /** For each machine whose rules were written by those, the newest rules; null if they were removed. */
-    readonly holdings: ReadonlyMap<string, Rules | null>
+    /** For each machine, those writes of its rules that no other came after, in all of this side's history. */
+    readonly holdings: ReadonlyMap<string, readonly RulesWrite[]>
 }
 
 function contradiction(id: SampleId, field: Field, problem: string): ManagerError {

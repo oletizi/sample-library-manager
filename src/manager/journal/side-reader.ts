@@ -4,7 +4,7 @@ import {changesSince, LoggedChange} from "@/manager/journal/altered-files"
 import {CONFLICTS, Entry, HOLDINGS, isIn, Kind, readEntry, readObjects, readShown, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
 import {lookedUp} from "@/manager/journal/sample-reader"
-import {newestRules} from "@/manager/journal/written-rules"
+import {readLastWrites} from "@/manager/journal/written-rules"
 import {Side} from "@/manager/merge/merge"
 import {ConflictEntry, Field, ShownSamples} from "@/manager/merge/types"
 import {writtenFields} from "@/manager/merge/writes"
@@ -67,8 +67,8 @@ function* alteredSamples(changes: readonly LoggedChange[]): Generator<Altered> {
 
 /**
  * One side of a merge: the library at `head`, the ordinary changes that `other` lacks, and for each sample and field
- * the newest of those that wrote it, and so for the rules of each machine. Merges are left out, as they write nothing,
- * but not what they brought.
+ * the newest of those that wrote it. Merges are left out, as they write nothing, but not what they brought. For the
+ * rules of each machine it has the last writes of all its history.
  */
 export async function readSide(git: Git, head: ChangeId, other: ChangeId): Promise<Side> {
     const changes = await changesSince(git, [other], head, ['--no-merges'])
@@ -116,6 +116,6 @@ export async function readSide(git: Git, head: ChangeId, other: ChangeId): Promi
     }
     return {
         shown: await readShown(git, head), own: new Set(changes.map(({id}) => id)), newest,
-        holdings: await newestRules(git, changes),
+        holdings: await readLastWrites(git, head),
     }
 }
