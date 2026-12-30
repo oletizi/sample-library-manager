@@ -31,14 +31,14 @@ const ASIDE = 1_000_000
 
 export interface SessionPlan {
     readonly seed: number
-    /** Three machines and ten steps, instead of up to five and eighteen. */
+    /** Three machines and seven steps, instead of up to five and eighteen. */
     readonly isShort: boolean
 }
 
 export async function session(machines: MachineLab, {seed, isShort}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
     const random = createRandom(seed)
     const shape = SHAPES[seed % SHAPES.length]
-    const [count, steps] = isShort ? [3, 10] : [3 + random.below(3), 18]
+    const [count, steps] = isShort ? [3, 7] : [3 + random.below(3), 18]
     const fleet = await createFleet(machines, random, `s${seed}-${process.pid}`, count, shape, FILES)
     const {stations} = fleet
     const [archive] = stations

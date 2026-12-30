@@ -72,7 +72,14 @@ export function createHolders(fleet: Fleet, random: Random, owners: Owners): Hol
             return 'ARCHIVE_HOLDS_ALL'
         }
         const head = headOf(lab)
-        if (meanTheSame(fleet.rules.rulesOf(lab, lab.id, head), fleet.rules.after(lab, lab.id, head, typed))) {
+        const rules = fleet.rules.rulesOf(lab, lab.id, head)
+        const isKnown = (folder: LibraryPath): boolean => folder === '' || samples(lab).some(({path: name}) => isBelow(name, folder))
+            || rules.some(rule => rule.folder !== '' && isBelow(rule.folder, folder))
+        if (!typed.folders.every(isKnown)) {
+            // Such as one that a sync has brought the move of.
+            return 'NOT_FOUND'
+        }
+        if (meanTheSame(rules, fleet.rules.after(lab, lab.id, head, typed))) {
             return 'NOTHING_TO_DO'
         }
         const leaving = new Set(leavingBy(station, typed).map(({id}) => id))
