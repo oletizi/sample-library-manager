@@ -92,6 +92,21 @@ it('a sync that is to fetch new audio counts each sample that has it', async () 
     await expectSame({...FILES, 'Hats/open.wav': 'open', 'More/open.wav': 'open'}, laptop)
 })
 
+it('a sync counts nothing for the folder that does not belong there, and does not put it there', async () => {
+    const studio = await lab.machine('studio')
+    const laptop = lab.newcomer('laptop')
+    await join(machines, laptop, studio, {}, {runner: noSharing, limits})
+    await doOn(laptop, {kind: 'release', folders: ['Drums']})
+    await add(studio, 'Drums/ride.wav', 'ride')
+    await doOn(studio, {kind: 'move', from: 'Drums', to: 'Kit'})
+    await add(studio, 'Hats/open.wav', 'open')
+    // 8 bytes to fetch, and 4 to place.
+    expect(outcomeOf(await lab.sync(laptop, {}, having(11)), studio).problem).toContain('needs 12 bytes')
+    expectDone(await lab.sync(laptop, {}, having(12)))
+    expect(laptop.snapshot()).toEqual({'Bass/sub.wav': 'sub', 'Hats/open.wav': 'open'})
+    expect(await (await laptop.open()).holding()).toEqual([{folder: 'Kit', held: false}])
+})
+
 it('a machine that audio is delivered to has room for its folder too, also for what was delivered and not placed before', async () => {
     const {studio, laptop} = await lab.pair()
     const connectWith = (more: number) => connectTo(studio, laptop, more)
