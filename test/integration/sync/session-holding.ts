@@ -162,7 +162,7 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             }
             const before = idleOn(from)
             // A file in the store shows the archive whose it is. It comes and goes before the first of the others goes.
-            const how = {killAt: random.chance(0.2) ? 1 : 2 + random.below(before.length + 1), afterwards: random.chance(0.5), within: `${from.lab.data}/store/`}
+            const how = {killAt: random.chance(0.2) ? 1 : 3 + random.below(before.length + 1), afterwards: random.chance(0.5), within: `${from.lab.data}/store/`}
             const {isKilled, code, said} = await fleet.run(from, ['sync', '--json', archive.name], how)
             if (!isKilled && code !== 0 && code !== 4) {
                 throw new Error(`The sync ended with ${code}: ${said}`)
