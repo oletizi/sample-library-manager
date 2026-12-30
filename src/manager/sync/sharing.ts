@@ -5,7 +5,7 @@ import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
 import {loadArchived} from "@/manager/sync/archived"
-import {liveOf, storedOf} from "@/manager/sync/contents"
+import {storedOf} from "@/manager/sync/contents"
 import {loadPeers} from "@/manager/sync/peers"
 import {Peer, Sharing} from "@/manager/sync/types"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
@@ -20,6 +20,8 @@ export interface SharingDeps {
 export interface Shown {
     readonly head: ChangeId
     readonly records: ReadonlyMap<SampleId, SampleRecord>
+    /** Those that belong on this machine. */
+    readonly here: ReadonlyMap<SampleId, SampleRecord>
     /** The samples that the folder does not have as they are: only of those can the audio be missing. */
     readonly waiting: readonly LibraryPath[]
 }
@@ -70,9 +72,9 @@ async function notArchivedOf(deps: SharingDeps, {head, records}: Shown, others: 
     return [...new Set(unheld.map(([id, {lastPath}]) => records.get(id)?.path ?? lastPath))].sort()
 }
 
-async function missingOf(store: BlobStore, {records, waiting}: Shown): Promise<readonly LibraryPath[]> {
+async function missingOf(store: BlobStore, {here, waiting}: Shown): Promise<readonly LibraryPath[]> {
     const isWaiting = new Set(waiting)
-    const behind = liveOf(records).filter(({path}) => isWaiting.has(path))
+    const behind = [...here.values()].filter(({path}) => isWaiting.has(path))
     const {lacking} = await storedOf(store, behind.map(({content: {hash, size}}) => ({hash, size})))
     const isLacking = new Set(lacking.map(({hash}) => hash))
     return behind.filter(({content}) => isLacking.has(content.hash)).map(({path}) => path).sort()

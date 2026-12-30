@@ -5,6 +5,7 @@
 import {BlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {mapLimited} from "@/manager/files"
+import {partOf, partOfMerged} from "@/manager/holding/part"
 import {Journal} from "@/manager/journal/git-journal"
 import {foreseeMerge} from "@/manager/merge/history-merger"
 import {PendingChanges} from "@/manager/pending-changes"
@@ -39,8 +40,16 @@ async function mergedOf(journal: Journal, one: ChangeId, other: ChangeId): Promi
     }
 }
 
-/** For the folder of this machine, also of what is received and not merged yet. */
-export function placingHere(journal: Journal, store: Pick<BlobStore, 'holds'>, pending: Pick<PendingChanges, 'peekState'>): StillToPlace {
+export interface PlacingDeps {
+    readonly journal: Journal
+    /** The ID of this machine. */
+    readonly machine: string
+    readonly store: Pick<BlobStore, 'holds'>
+    readonly pending: Pick<PendingChanges, 'peekState'>
+}
+
+/** For the folder of this machine, also of what is received and not merged yet. Only what belongs here is put there. */
+export function placingHere({journal, machine, store, pending}: PlacingDeps): StillToPlace {
     /** Those that this history lacks, and of these only such as no other contains. */
     async function newHeads(own: ChangeId): Promise<readonly ChangeId[]> {
         const heads: ChangeId[] = []
@@ -66,9 +75,12 @@ export function placingHere(journal: Journal, store: Pick<BlobStore, 'holds'>, p
         const {entries} = await pending.peekState(own, records)
         const shown = new Set([...entries.values()].map(({id, hash}) => keyOf(id, hash)))
         // Its own history first, as the folder follows that before anything is merged.
-        const wanted = new Map(liveOf(records).map(record => [versionOf(record), record.content]))
+        const part = await partOf(journal, machine, own, records)
+        const wanted = new Map(part.of(records).map(record => [versionOf(record), record.content]))
         for (const head of await newHeads(own)) {
-            liveOf(await mergedOf(journal, own, head) ?? new Map()).forEach(record => wanted.set(versionOf(record), record.content))
+            const merged = await mergedOf(journal, own, head)
+            const later = merged === null ? [] : (await partOfMerged(journal, machine, own, head, merged)).of(merged)
+            later.forEach(record => wanted.set(versionOf(record), record.content))
         }
         const left = [...wanted].filter(([version]) => !shown.has(version)).map(([, content]) => content)
         const isHeld = await mapLimited(left, FILES_AT_ONCE, async content => coming.has(content.hash) || await store.holds(content))

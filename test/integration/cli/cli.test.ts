@@ -261,7 +261,7 @@ test('status and check tell of a waiting sample and of the last copy of a delete
     fs.rmSync(path.join(`${lab.folder}.library-data`, 'store'), {recursive: true})
     await lab.cli('rm', 'Drums/kick.wav')
     for (const command of ['status', 'check']) {
-        expect((await lab.cli(command)).out).toContain('Deleted from the library, but its stored audio is lost')
+        expect((await lab.cli(command)).out).toContain('Deleted from the library, or not held on this machine, but the stored audio is lost')
     }
 })
 

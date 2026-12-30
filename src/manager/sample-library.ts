@@ -7,6 +7,11 @@ import {ManagerError} from "@/manager/errors"
 import {FreeBytes, freeBytesOf, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf, mapLimited} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
+import {withEffect} from "@/manager/holding/effect"
+import {EVERYTHING, Part, partOf, recordsHere} from "@/manager/holding/part"
+import {HeldLibrary, holdingDelta, isHolding, planHolding, requireNoRules} from "@/manager/holding/planner"
+import {noUndoOf} from "@/manager/holding/reversal"
+import {Rules} from "@/manager/holding/rules"
 import {Closing, createImporting} from "@/manager/importing"
 import {requireLibrary} from "@/manager/layout"
 import {InitOptions, makeLibrary} from "@/manager/library-init"
@@ -21,7 +26,7 @@ import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {
     ApplyResult, ApplyStep, createPendingChanges, Followed, NOTHING_LEFT, recording, Settled, union,
 } from "@/manager/pending-changes"
-import {findNewFiles, FolderView, requireAllSeen, requireUnchanged, viewFolder, withSeen} from "@/manager/plan-input"
+import {findNewFiles, FolderView, requireAllSeen, requireUnchanged, SeenPlan, viewFolder, withSeen} from "@/manager/plan-input"
 import {planAdd, planDelete, PlanInput, planMove, planResolve, requireNoClashes, samples} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {checkOnce, createProjector, Projector} from "@/manager/projector"
@@ -89,10 +94,12 @@ export interface SampleLibrary {
     finishPending(): Promise<Followed | null>
     /** LOCKED if another process keeps changing the library meanwhile. */
     status(): Promise<LibraryStatus>
+    /** Which folders this machine holds, by the names that they have now. Empty if it holds everything. */
+    holding(): Promise<Rules>
     /** The live samples, sorted by path; with a path, those at or below it. */
-    list(path?: LibraryPath): Promise<readonly SampleRecord[]>
+    list(path?: LibraryPath): Promise<readonly ListedSample[]>
     /** The live samples whose path contains the text, whatever the letter case. */
-    find(text: string): Promise<readonly SampleRecord[]>
+    find(text: string): Promise<readonly ListedSample[]>
     /**
      * Newest first. With a path, without merges: the changes that they brought are listed themselves. The path of a
      * conflict copy, which has no changes of its own, gives those of the sample that it is a copy of.
@@ -109,7 +116,7 @@ export interface SampleLibrary {
     check(): Promise<CheckReport>
     /** Who this machine is, as it is now. */
     machine(): Promise<MachineIdentity>
-    /** Marks this machine as an archive, or takes the mark away. LOCKED, with nothing changed, while a sync runs. */
+    /** Marks this machine as an archive, or takes the mark away. ARCHIVE_HOLDS_ALL if it holds only a part. LOCKED, with nothing changed, while a sync runs. */
     setArchive(archive: boolean): Promise<void>
     /**
      * Exchanges history and audio with other machines, merges, and brings the folder up to date. Trouble with one machine is
@@ -125,6 +132,11 @@ export interface SampleLibrary {
     connect(peer: PeerAddress): Promise<Connected>
     /** Forgets a machine, by its name, address or ID. What came from it stays. LOCKED while a sync runs. */
     disconnect(name: string): Promise<void>
+}
+
+/** A live sample, and whether it belongs on this machine. */
+export interface ListedSample extends SampleRecord {
+    readonly held: boolean
 }
 
 export interface LibraryDeps {
@@ -150,6 +162,12 @@ const NO_SOURCES: ReadonlyMap<string, Seen> = new Map()
 
 interface Parts extends LibraryParts {
     readonly project: Projector['project']
+}
+
+/** The library and its folder as a plan is made for them. */
+interface Looked {
+    readonly view: FolderView
+    readonly input: PlanInput
 }
 
 function byPath(a: SampleRecord, b: SampleRecord): number {
@@ -179,7 +197,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
     const {mergeLocked, mergeReceivedLocked} = createMerging({layout, machine: machine.id, journal, pending, runner, onStep})
     const {limits = {}, freeBytes = freeBytesOf, now, ssh} = deps
     const syncing = createSyncing({
-        layout, journal, pending, merging: {mergeReceivedLocked}, now, gitMs: limits.gitMs ?? GIT_MS, lockMs: limits.lockMs ?? LOCK_MS,
+        layout, machine: machine.id, journal, pending, merging: {mergeReceivedLocked}, now, gitMs: limits.gitMs ?? GIT_MS, lockMs: limits.lockMs ?? LOCK_MS,
         transfer: {runner, store, layout, sharesBlocks: machine.sharesBlocks, freeBytes, limits: limits.transfer},
         linkTo: peer => createPeerLink(peer, machine.id, {runner, ssh, limits: limits.answers}),
     })
@@ -197,15 +215,24 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         return change
     }
 
-    async function lookAt({head, state}: Pick<Settled, 'head' | 'state'>): Promise<{view: FolderView; input: PlanInput}> {
+    async function lookAt({head, state}: Pick<Settled, 'head' | 'state'>): Promise<Looked> {
         const records = await journal.records(head)
-        const view = await viewFolder(folder, await noteCurrent(state, records), records, deps.now(), deps.settleMs)
-        return {view, input: {head, records, machine: machine.id, scan: view.scan, skipped: view.skipped, newId: randomUUID}}
+        const part = await partOf(journal, machine.id, head, records)
+        const view = await viewFolder(folder, await noteCurrent(state, records), recordsHere(part, records), deps.now(), deps.settleMs)
+        return {view, input: {head, records, machine: machine.id, part, scan: view.scan, skipped: view.skipped, newId: randomUUID}}
     }
 
+    const heldLibrary = async (records: HeldLibrary['records'], part: Part): Promise<HeldLibrary> =>
+        ({records, part, isArchive: (await loadMachine(layout.machine)).archive, folder})
+
     async function planFor(operation: Operation, settled: Settled, onProgress?: OnImportProgress): Promise<Plan> {
-        const {view, input} = await lookAt(settled)
-        const {head} = settled
+        const looked = await lookAt(settled)
+        const {records, part} = looked.input
+        return withEffect(await draftFor(operation, looked, onProgress), looked.input, settled.state, await heldLibrary(records, part), journal)
+    }
+
+    async function draftFor(operation: Operation, {view, input}: Looked, onProgress?: OnImportProgress): Promise<SeenPlan> {
+        const {head, records} = input
         switch (operation.kind) {
             case 'import':
                 return importing.plan(operation, input, onProgress)
@@ -225,7 +252,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
                 return withSeen(planRecord(operation, input, sourceOf, settling), new Map(seen))
             }
             case 'undo': {
-                const {id, kind} = await findChange(operation.change)
+                const undone = await findChange(operation.change)
+                const {id, kind} = undone
                 if (kind === 'init') {
                     throw new ManagerError('NOTHING_TO_DO',
                         'The start of the library cannot be undone', [id])
@@ -238,6 +266,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
                     throw new ManagerError('NOTHING_TO_DO', 'Settling conflicts altered no sample, so there is nothing to '
                         + 'undo, and the conflict cannot be reopened. To choose another version, name or place, use rm and mv', [id])
                 }
+                if (kind === 'hold' || kind === 'release') {
+                    throw await noUndoOf(undone, journal, {head, records, machine: machine.id, folder})
+                }
                 return withSeen(planUndo(operation, input, await journal.deltas(id)), NO_SOURCES)
             }
             case 'redo': {
@@ -248,6 +279,9 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             }
             case 'resolve':
                 return withSeen(planResolve(operation, input, await journal.conflicts(head)), NO_SOURCES)
+            case 'hold':
+            case 'release':
+                return withSeen(planHolding(operation, input, await heldLibrary(records, input.part)), NO_SOURCES)
         }
     }
 
@@ -301,15 +335,16 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const {operation, deltas, ingests, skipped, metadataFiles, unreadableMetadataFolders, meta} = plan
         const metadata = {metadataFiles, unreadableMetadataFolders}
         const earlier = finished ?? NOTHING_LEFT
-        const isEmpty = operation.kind !== 'resolve' && deltas.length + ingests.length === 0
+        const isEmpty = operation.kind !== 'resolve' && !isHolding(operation) && deltas.length + ingests.length === 0
         const nothing = {change: head, affected: 0, skipped, ...metadata, kept: earlier.kept, missing: earlier.missing}
         if (isEmpty && operation.kind !== 'import') {
             return {...nothing, comparison: null, notCompared: null}
         }
         const records = await journal.records(head)
+        const part = await partOf(journal, machine.id, head, records)
         requireNoClashes(records, plan)
         const read = await requireContent(records, deltas)
-        const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan, onProgress) : null
+        const imported = operation.kind === 'import' ? await importing.takeIn(operation, plan, part, onProgress) : null
         /** For an import only, and once all is done. */
         const compareAgain = async (at: Pick<Settled, 'head' | 'state'>): Promise<Closing> => operation.kind === 'import' && imported
             ? importing.compareAgain(operation, async () => (await lookAt(at)).input, imported.reading, onProgress)
@@ -318,6 +353,8 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             onStep('stored')
             return {...nothing, ...await compareAgain({head, state})}
         }
+        // Before anything is stored, and anew, as this machine can have become an archive since.
+        const held = isHolding(operation) ? holdingDelta(operation, machine.id, await heldLibrary(records, part)) : null
         const current = await noteCurrent(state, records)
         await sweepStaging(runner, layout.staging)
         const {added, recorded} = imported ? {added: imported.added, recorded: NOTHING_RECORDED} : await takeIn(plan)
@@ -328,7 +365,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         onStep('noted')
 
         // Read at the head that the commit expects, so that no conflict is passed over.
-        const settled = settledFor(plan, {records, conflicts: await journal.conflicts(head)}, changed)
+        const settled = held?.delta ?? settledFor(plan, {records, conflicts: await journal.conflicts(head)}, changed)
         const change = await journal.commit(head, meta, settled)
         onRecorded(change)
         onStep('committed')
@@ -338,7 +375,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const {kept, missing, state: next} = await followHead(change, result, current, recorded,
             new Set([...read, ...added.map(({content}) => content.hash)]))
         return {
-            change, affected: changed.length, skipped, ...metadata,
+            change, affected: held?.affected ?? changed.length, skipped, ...metadata,
             kept: union(earlier.kept, kept), missing: union(earlier.missing, missing),
             ...await compareAgain({head: change, state: next}),
         }
@@ -349,14 +386,22 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         return withLock(layout.lock, purpose, work)
     }
 
-    async function liveSamples(isWanted: (record: SampleRecord) => boolean): Promise<readonly SampleRecord[]> {
+    /** What belongs on this machine as of now. */
+    async function partNow(): Promise<{part: Part; records: HeldLibrary['records']}> {
         await requireLibrary(layout)
-        return [...(await journal.records()).values()].filter(record => !record.deleted && isWanted(record)).sort(byPath)
+        const head = await journal.head()
+        const records = await journal.records(head)
+        return {records, part: await partOf(journal, machine.id, head, records)}
+    }
+
+    async function liveSamples(isWanted: (record: SampleRecord) => boolean): Promise<readonly ListedSample[]> {
+        const {records, part} = await partNow()
+        return EVERYTHING.of(records).filter(isWanted).sort(byPath).map(record => ({...record, held: part.holds(record.path)}))
     }
 
     async function status(): Promise<LibraryStatus> {
         await requireLibrary(layout)
-        return readStatus(layout, journal, store, peekState)
+        return readStatus({layout, machine: machine.id, journal, store}, peekState)
     }
 
     const library: SampleLibrary = {
@@ -371,6 +416,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         mergeReceived: () => locked('merging', mergeReceivedLocked),
         plan: (operation, onProgress) => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle(), onProgress)),
         finishPending: () => locked('finishing a change', finish),
+        holding: async () => (await partNow()).part.rules,
         list: async name => {
             const wanted = name === undefined || name === '' ? '' : toLibraryPath(name)
             return liveSamples(record => isUnder(record.path, wanted))
@@ -410,12 +456,16 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         setArchive: async archive => {
             await requireLibrary(layout)
             // So that no sync goes on with the role that it began with while this changes it.
-            await withLock(layout.syncLock, "changing this machine's role", async () =>
-                saveMachine(layout.machine, {...await loadMachine(layout.machine), archive}))
+            await withLock(layout.syncLock, "changing this machine's role", async () => {
+                if (archive) {
+                    requireNoRules((await partNow()).part.rules, folder)
+                }
+                await saveMachine(layout.machine, {...await loadMachine(layout.machine), archive})
+            })
         },
         check: async () => {
             await requireLibrary(layout)
-            return checkLibrary({layout, journal, store, runner, sharesBlocks: machine.sharesBlocks,
+            return checkLibrary({layout, machine: machine.id, journal, store, runner, sharesBlocks: machine.sharesBlocks,
                 freeBytes: deps.freeBytes, readState: peekState})
         },
     }

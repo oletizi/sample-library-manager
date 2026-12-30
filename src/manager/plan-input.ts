@@ -149,7 +149,7 @@ export async function findNewFiles(sources: readonly string[], layout: Layout): 
     return {files, metadata: metadataOf({files: skipped, closedFolders})}
 }
 
-/** The sample folder as a `record` needs to know it. */
+/** The sample folder as a `record` needs to know it. `records` are those that belong on this machine. */
 export interface FolderView {
     readonly scan: FolderScan
     /** The file on disk for a path of the scan's edited and unknown files. */
@@ -192,8 +192,11 @@ export function requireAllSeen(paths: readonly LibraryPath[] | undefined, {gone}
     requireNoneGone(paths === undefined ? gone : gone.filter(name => paths.some(wanted => isUnder(name, wanted) || isUnder(wanted, name))))
 }
 
-/** Finishes a plan: notes how each source looked, for apply to compare. */
-export function withSeen(plan: DraftPlan, seenAt: ReadonlyMap<string, Seen>): Plan {
+/** A plan that has yet to tell what it does to the folder of this machine. */
+export type SeenPlan = Omit<Plan, 'here'>
+
+/** Notes how each source looked, for apply to compare. */
+export function withSeen(plan: DraftPlan, seenAt: ReadonlyMap<string, Seen>): SeenPlan {
     return {
         ...plan, ingests: plan.ingests.map((ingest): Ingest => {
             const seen = seenAt.get(ingest.source)

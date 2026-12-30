@@ -23,8 +23,18 @@ function heldAt(byKey: ReadonlyMap<string, boolean>, key: string): boolean {
     }
 }
 
-export function isHeld(rules: Rules, path: LibraryPath): boolean {
-    return rules.length === 0 || heldAt(new Map(rules.map(rule => [pathKey(rule.folder), rule.held])), pathKey(path))
+/** Tells of each of many paths whether it is held. */
+export function holderOf(rules: Rules): (path: LibraryPath) => boolean {
+    const byKey = new Map(rules.map(rule => [pathKey(rule.folder), rule.held]))
+    return path => byKey.size === 0 || heldAt(byKey, pathKey(path))
+}
+
+export const isHeld = (rules: Rules, path: LibraryPath): boolean => holderOf(rules)(path)
+
+/** Whether both hold the same, however their folders are spelled. */
+export const sameRules = (a: Rules, b: Rules): boolean => {
+    const keysOf = (rules: Rules): string => JSON.stringify(rules.map(({folder, held}) => [pathKey(folder), held]).sort())
+    return keysOf(a) === keysOf(b)
 }
 
 function byFolder(a: HoldRule, b: HoldRule): number {

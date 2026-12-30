@@ -31,6 +31,8 @@ const ERROR_CODES = [
     'NO_SPACE',
     /** What was chosen for a folder of an older copy contradicts itself, or there is no such folder. */
     'BAD_CHOICE',
+    /** An archive was to hold only a part of the library, or a machine that does so was to become an archive. */
+    'ARCHIVE_HOLDS_ALL',
 ] as const
 
 export type ErrorCode = typeof ERROR_CODES[number]

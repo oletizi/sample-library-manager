@@ -30,6 +30,13 @@ const OWN: Kind = {
     },
 }
 
+/** Nothing is to be put where these are, but they cannot be recorded as they are. */
+const OWN_NOT_HELD: Kind = {
+    ...OWN,
+    title: `Files of yours where the library has a sample of its own, which this machine does not hold ${ALIKE}. Give the file another `
+        + 'name and record it; it then leaves the folder, unless its sample is in a folder that is held',
+}
+
 /** Recording these is refused, whatever other name on the list they get. */
 const SKIPPED: Kind = {
     title: `Files that other programs left where the library has a sample ${ALIKE}. The library does not take in files with such names. `
@@ -79,8 +86,13 @@ export function inTheWayGroup(folder: string, files: readonly FileInTheWay[], sc
     // A folder that is moved out of the library takes all with it, and what is the owner's own would be out of sight.
     const holdsOthers = new Set(others.flatMap(name => ancestors(pathKey(name))))
     const isShared = (file: FileInTheWay): boolean => toMove(file) !== file.path && holdsOthers.has(pathKey(toMove(file)))
+    const [own, skipped] = [files.filter(file => !isSkipped(file)), files.filter(isSkipped)]
+    const idle = skipped.filter(({notHeld}) => notHeld)
     return [
-        ...groupOf(folder, files.filter(file => !isSkipped(file)), OWN, () => false),
-        ...groupOf(folder, files.filter(isSkipped), SKIPPED, isShared),
+        ...groupOf(folder, own.filter(({notHeld}) => !notHeld), OWN, () => false),
+        ...groupOf(folder, own.filter(({notHeld}) => notHeld), OWN_NOT_HELD, () => false),
+        ...groupOf(folder, skipped.filter(({notHeld}) => !notHeld), SKIPPED, isShared),
+        ...idle.length === 0 ? [] : [`Files that other programs left where the library has a sample which this machine does not hold; they can stay (${
+            idle.length}):`, ...idle.map(line)],
     ]
 }

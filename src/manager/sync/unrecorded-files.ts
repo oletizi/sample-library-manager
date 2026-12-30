@@ -24,14 +24,14 @@ async function hashIfThere(file: string): Promise<ContentHash | null> {
  * Needs the library's lock, so that no file is on its way. A file that was removed from the folder is not named: its audio is stored.
  * Never rejects, as this is only told, and is no reason to end a sync that can send all that is recorded.
  */
-export async function unrecordedFiles(folder: string, journal: Journal, {peekState}: Pick<PendingChanges, 'peekState'>): Promise<Unrecorded> {
+export async function unrecordedFiles(folder: string, journal: Journal, {peekState, here}: Pick<PendingChanges, 'peekState' | 'here'>): Promise<Unrecorded> {
     try {
         // Another command can have recorded a change since the merge.
         const head = await journal.head()
         const records = await journal.records(head)
         const state = await peekState(head, records)
         const {edited, unknown, unreadable, unsupported} = await scanFolder(folder, state, {
-            followed: followedIn(state.entries, records), hash: hashIfThere,
+            followed: followedIn(state.entries, await here(head, records)), hash: hashIfThere,
         })
         return {
             files: [...edited.map(({path}) => path), ...unknown].sort(), unreadable: unreadable.map(({path}) => path).sort(),

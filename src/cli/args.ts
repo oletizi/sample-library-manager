@@ -30,6 +30,7 @@ const OPTIONS = {
     'audio-from': {type: 'string', requiresArg: true, describe: 'older copy of the samples to take audio from; it is only read'},
     'archive': {type: 'boolean', describe: 'mark this machine to keep every version of all audio'},
     'no-archive': {type: 'boolean', describe: 'take that mark away'},
+    'only': {type: 'boolean', describe: 'hold these folders and no others'},
     'all-versions': {type: 'boolean', describe: 'also fetch the audio of replaced versions and deleted samples'},
     'moved': {type: 'string', requiresArg: true, describe: 'move the samples to where their files are in this folder of the older copy; can be given several times'},
     'copies': {type: 'string', requiresArg: true, describe: 'add the files in this folder as further samples; with --moved, those that no sample can move to'},
@@ -72,6 +73,8 @@ export const COMMANDS: readonly Command[] = [
     command('undo <change> [path]', 'Reverse a change, or its part under a path', 1, 2),
     command('redo <change> [path]', 'Reapply an undone change', 1, 2),
     command('resolve <path>', 'Accept what is shown where machines changed the same thing; this cannot be undone', 1, 1),
+    command('hold [folders..]', 'Have these folders of the library on this machine; without folders, show which it has', 0, Infinity, 'only'),
+    command('release <folders..>', 'Take these folders out of the library folder of this machine; they stay in the library', 1, Infinity),
     command('machine', "Show this machine's name, ID and role, or set the role", 0, 0, 'archive', 'no-archive'),
     command('connect <address>', 'Get to know another machine of this library, by its name in your SSH config', 1, 1, 'program'),
     command('disconnect <machine>', 'Forget another machine; what came from it stays', 1, 1),
@@ -102,6 +105,7 @@ export interface Arguments {
     /** The role to set; absent when none was asked for. */
     readonly archive?: boolean
     readonly allVersions: boolean
+    readonly only: boolean
     readonly program?: string
     /** Folders of an older copy, as they were typed. */
     readonly moved: readonly string[]
@@ -218,7 +222,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         command: found ?? asked ?? null, positionals, help, version,
         yes: flag('yes'), dryRun: flag('dry-run'), acceptDoubleSpace: flag('accept-double-space'),
         name: text('name'), into: text('into'), since: text('since'), until: text('until'), limit: text('limit'),
-        machine: text('machine'), program: text('program'), allVersions: flag('all-versions'), at: text('at'), to: text('to'),
+        machine: text('machine'), program: text('program'), allVersions: flag('all-versions'), only: flag('only'), at: text('at'), to: text('to'),
         audioFrom: text('audio-from'), moved: texts('moved'), copies: texts('copies'), leave: texts('leave'),
         archive: flag('archive') ? true : flag('no-archive') ? false : undefined,
     }

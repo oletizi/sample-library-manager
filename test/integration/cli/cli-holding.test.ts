@@ -1,0 +1,169 @@
+/** `hold` and `release` as they are typed, and what the other commands print of folders that are not held. */
+import fs from "node:fs"
+import path from "node:path"
+import {CliLab, createCliLab, Ran, run} from "./cli-lab"
+import {commandsAfter, wordsOf} from "./printed-commands"
+
+const FILES = {'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Bass/sub.wav': 'sub'}
+const BASS = {'Bass/sub.wav': 'sub'}
+
+let lab: CliLab
+beforeEach(async () => {
+    lab = createCliLab()
+    await lab.init(FILES)
+})
+afterEach(() => lab.cleanUp())
+
+/** Runs a command as a message prints it, from a folder that has nothing to do with the library. */
+const type = (command: string): Promise<Ran> => run(wordsOf(command.replace(/^sample-library /, ''), 0), lab.env, {cwd: '/', answer: true})
+
+/** The commands at the end of a message. */
+const commandsIn = ({err}: Ran): string[] => (/: (sample-library .*)$/m.exec(err)?.[1] ?? '').split(', and then: ').filter(text => text !== '')
+
+const lastChange = async (): Promise<string> => JSON.parse(await lab.ok('log', '--json'))[0].id
+
+it('release and hold show what they do to the folder, and hold alone lists the rules', async () => {
+    expect(await lab.ok('hold')).toBe('This machine holds the whole library.')
+    const dry = await lab.ok('release', 'Drums', '--dry-run')
+    expect(dry).toBe('  Release Drums (2 samples)\n  On this machine: 2 files leave the folder, and 0 samples begin to belong here\n'
+        + 'Dry run: nothing was changed.')
+    expect(lab.snapshot()).toEqual(FILES)
+
+    const released = await lab.ok('release', 'Drums')
+    expect(released).toMatch(/^ {2}Release Drums \(2 samples\)\n {2}On this machine: .*\nDone: change [0-9a-f]{10}, 2 samples\.$/)
+    expect(lab.snapshot()).toEqual(BASS)
+    await lab.ok('mv', 'Drums/kick.wav', 'Drums/Best/kick.wav')
+    await lab.ok('hold', path.join(lab.folder, 'Drums/Best'))
+    expect(await lab.ok('hold')).toBe(['What this machine holds:', '  everything else: held', '  Drums: not held', '  Drums/Best: held'].join('\n'))
+    expect(JSON.parse(await lab.ok('hold', '--json'))).toEqual([{folder: 'Drums', held: false}, {folder: 'Drums/Best', held: true}])
+    expect(lab.snapshot()).toEqual({...BASS, 'Drums/Best/kick.wav': 'kick'})
+
+    await lab.ok('hold', '--only', 'Bass')
+    expect(await lab.ok('hold')).toBe(['What this machine holds:', '  everything else: not held', '  Bass: held'].join('\n'))
+    await lab.ok('hold', lab.folder)
+    expect(await lab.ok('hold')).toBe('This machine holds the whole library.')
+    expect(await lab.ok('log')).toMatch(/Hold the whole library \(2 samples\)/)
+})
+
+it('folders are named from the folder that one is in', async () => {
+    const inDrums = {cwd: path.join(lab.folder, 'Drums')}
+    expect((await run(['release', '.'], lab.env, inDrums)).code).toBe(0)
+    expect(JSON.parse(await lab.ok('hold', '--json'))).toEqual([{folder: 'Drums', held: false}])
+})
+
+it('ls, find and status tell what is not on this machine', async () => {
+    expect(await lab.ok('status')).not.toContain('Not held')
+    await lab.ok('release', 'Drums')
+    expect(await lab.ok('ls')).toBe('Bass/sub.wav\nDrums/kick.wav (not on this machine)\nDrums/snare.wav (not on this machine)')
+    expect(await lab.ok('find', 'kick')).toBe('Drums/kick.wav (not on this machine)')
+    expect(JSON.parse(await lab.ok('find', 'kick', '--json'))).toMatchObject([{path: 'Drums/kick.wav', held: false}])
+    const status = await lab.ok('status')
+    expect(status).toContain('3 samples, 12 bytes\nNot held on this machine: 2 samples, 9 bytes; to see which folders, type: sample-library hold\n')
+    expect(status).toContain('Nothing unrecorded.')
+    expect(JSON.parse(await lab.ok('status', '--json'))).toMatchObject({notHeld: {samples: 2, bytes: 9}})
+    expect(await lab.ok('check')).toContain('Everything is in order.')
+})
+
+it('every other command says what it does to a folder that holds only a part', async () => {
+    expect(await lab.ok('mv', 'Bass/sub.wav', 'Bass/low.wav')).not.toContain('On this machine')
+    await lab.ok('release', 'Drums')
+    expect(await lab.ok('mv', 'Bass/low.wav', 'Drums/low.wav')).toContain('  On this machine: 1 file leaves the folder, and 0 samples begin to belong here')
+    expect(await lab.ok('mv', 'Drums/low.wav', 'Bass/low.wav', '--dry-run')).toContain('  On this machine: 0 files leave the folder, and 1 sample begins to belong here')
+    lab.write('Samples/Drums/ride.wav', 'ride')
+    expect(await lab.ok('record')).toContain('On this machine: 1 file leaves the folder')
+    expect(lab.snapshot()).toEqual({})
+})
+
+it('asks above 100 samples', async () => {
+    Array.from({length: 101}, (_, n) => lab.write(`Samples/Many/${n}.wav`, `n${n}`))
+    await lab.ok('record', '--yes')
+    const before = lab.snapshot()
+    const refused = await lab.cli('release', 'Many')
+    expect(refused).toMatchObject({code: 3, err: expect.stringContaining('Run it again with --yes')})
+    const asked = await run(['release', 'Many'], lab.env, {answer: false})
+    expect(asked).toMatchObject({code: 3, questions: ['Release Many (101 samples). On this machine: 101 files leave the folder, and 0 samples begin to belong here. Continue?']})
+    expect(lab.snapshot()).toEqual(before)
+    expect((await run(['release', 'Many'], lab.env, {answer: true})).code).toBe(0)
+    expect(lab.snapshot()).toEqual(FILES)
+})
+
+it('hold says that a sync brings the audio that is not here', async () => {
+    await lab.ok('release', 'Drums')
+    fs.rmSync(path.join(`${lab.folder}.library-data`, 'store'), {recursive: true})
+    const held = await lab.cli('hold', 'Drums')
+    expect(held.code).toBe(4)
+    expect(held.out).toContain('Drums/kick.wav')
+    expect(held.out).toMatch(/A connected machine that has the audio sends it with: sample-library sync$/)
+    expect(lab.snapshot()).toEqual(BASS)
+})
+
+it('a file of the owner where a sample is not held is told of without promising that sample, and what is printed can be typed', async () => {
+    await lab.ok('release', 'Drums')
+    lab.write('Samples/Drums/kick.wav', 'mine')
+    const status = await lab.ok('status')
+    expect(status).toContain('which this machine does not hold')
+    expect(status).not.toContain('put in its place')
+    expect(await lab.ok('record', '--dry-run', '.').catch(String)).not.toContain('put in its place')
+    const [rename, record, ...others] = commandsAfter(status, 'For Drums/kick.wav, type', {'<new name>': 'my kick'})
+    expect(others).toEqual([])
+    const [from, to] = wordsOf(rename.replace('mv -i ', ''), 0)
+    fs.renameSync(from, to)
+    expect(await type(record)).toMatchObject({code: 0, err: ''})
+    // It is recorded in a folder that is not held.
+    expect(lab.snapshot()).toEqual(BASS)
+    expect(await lab.ok('ls', 'Drums')).toContain('Drums/my kick (not on this machine)')
+})
+
+it('what the refusals name can be typed as it stands', async () => {
+    // A single sample.
+    const single = await lab.cli('release', 'Drums/kick.wav')
+    expect(single.code).toBe(1)
+    expect(commandsIn(single)).toHaveLength(1)
+    expect((await type(commandsIn(single)[0])).code).toBe(0)
+    expect(lab.snapshot()).toEqual(BASS)
+
+    // The role of an archive.
+    const archive = await lab.cli('machine', '--archive')
+    expect(archive.code).toBe(1)
+    expect((await type(commandsIn(archive)[0])).code).toBe(0)
+    expect(lab.snapshot()).toEqual(FILES)
+    await lab.ok('machine', '--archive')
+    const onArchive = await lab.cli('release', 'Drums')
+    expect(onArchive.code).toBe(1)
+    expect((await type(commandsIn(onArchive)[0])).code).toBe(0)
+
+    // An undo, of a folder whose name a shell would take apart.
+    await lab.ok('mv', 'Drums', "It's $HOME/Kit")
+    await lab.ok('release', "It's $HOME")
+    const change = await lastChange()
+    const undo = await lab.cli('undo', change)
+    expect(undo.code).toBe(1)
+    expect(await type(commandsIn(undo)[0])).toMatchObject({code: 0, err: ''})
+    expect(await lab.ok('hold')).toBe('This machine holds the whole library.')
+    expect((await lab.cli('undo', change)).err).toContain('nothing left to reverse')
+})
+
+it('an undo that takes two commands leaves what was held before', async () => {
+    await lab.ok('release', 'Drums')
+    await lab.ok('mv', 'Drums/kick.wav', 'Drums/Best/kick.wav')
+    await lab.ok('hold', 'Drums/Best')
+    const before = await lab.ok('hold')
+    await lab.ok('hold', '--only', 'Bass')
+    const commands = commandsIn(await lab.cli('undo', await lastChange()))
+    expect(commands.length).toBeGreaterThan(1)
+    for (const command of commands) {
+        expect(await type(command)).toMatchObject({code: 0, err: ''})
+    }
+    expect(await lab.ok('hold')).toBe(before)
+    expect(lab.snapshot()).toEqual({...BASS, 'Drums/Best/kick.wav': 'kick'})
+})
+
+it('bad usage exits 2 and changes nothing', async () => {
+    for (const argv of [['release'], ['hold', '--only'], ['release', 'Drums', '--only'], ['release', ''], ['release', '/'], ['ls', '--only']]) {
+        expect([argv, (await lab.cli(...argv)).code]).toEqual([argv, 2])
+    }
+    for (const argv of [['release', 'Hats'], ['hold', 'Drums']]) {
+        expect([argv, (await lab.cli(...argv)).code]).toEqual([argv, 1])
+    }
+    expect(lab.snapshot()).toEqual(FILES)
+})

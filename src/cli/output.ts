@@ -3,6 +3,7 @@ import path from "node:path"
 import {quoted} from "@/cli/args"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
+import {notHeldLines} from "@/cli/holding-lines"
 import {inTheWayGroup} from "@/cli/in-the-way-lines"
 import {plain} from "@/cli/plain"
 import {sharingLines} from "@/cli/sync-lines"
@@ -114,6 +115,8 @@ const REASONS: Record<Skip['reason'], string> = {
     unreadable: 'it cannot be read, or is in a folder that cannot; make that readable',
     'sample-there': 'the library has a sample of its own there; give your file another name and record it under that, and the '
         + 'sample is put in its place',
+    'sample-not-held': 'the library has a sample of its own there, which this machine does not hold; give your file another name and '
+        + 'record it under that',
     'still-changing': 'it was written moments ago and may still be being written; try again shortly',
 }
 
@@ -130,11 +133,11 @@ export function previewLines(lines: readonly string[], skipped: readonly Skip[])
     return [...shortened(lines).map(line => `  ${line}`), ...group('Would be left out', skipLines(skipped), true)]
 }
 
-/** `settled` is how many conflicts the change settled. */
-export function resultLines({change, affected, skipped, kept, missing}: ApplyResult, settled = 0): string[] {
+/** `settled` is how many conflicts the change settled. What a hold or release records need not affect a sample. */
+export function resultLines({change, affected, skipped, kept, missing}: ApplyResult, settled = 0, isRecorded = affected > 0): string[] {
     return [
         settled > 0 ? `Done: change ${short(change)}, ${conflictCount(settled)} settled.`
-            : affected === 0 ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
+            : !isRecorded ? 'Nothing was changed.' : `Done: change ${short(change)}, ${count(affected)}.`,
         ...group('Left out', skipLines(skipped)),
         ...group('Left as they were in the folder: another file or an edit is there, the file is locked, in a '
             + 'read-only folder or cannot be read, or the path is too long for this disk (see status)', kept),
@@ -154,7 +157,7 @@ const WAITING = 'Not up to date in the folder. Another file is in the way (recor
     + 'tries again'
 const BEHIND = 'Not up to date in the folder, as there is a file or folder that cannot be read at their path or above it. The '
     + 'first change once that can be read, or is gone, puts them in place, unless a file of yours is there then (see status)'
-const LAST_COPIES = 'Deleted from the library, but its stored audio is lost, so each of these files may be the only '
+const LAST_COPIES = 'Deleted from the library, or not held on this machine, but the stored audio is lost, so each of these files may be the only '
     + 'copy and stays; move it out of the folder to keep it, or delete it yourself'
 
 const TOO_LONG = 'Their path is too long for this disk, so these samples are in the library, but not in the folder under that '
@@ -192,7 +195,7 @@ function tooLongGroup(names: readonly LibraryPath[], typed: (file: LibraryPath) 
 const PENDING = 'A change is not finished in the folder yet. Files that are on their way are in none of the lists below, and '
     + 'their samples may be told as not up to date. To finish the change without recording anything, type: '
     + 'sample-library record --dry-run (it may say that there is nothing to record). Then look at the status again. The next '
-    + 'add, mv, rm, record, import, undo, redo, resolve or sync finishes it too'
+    + 'add, mv, rm, record, import, undo, redo, resolve, hold, release or sync finishes it too'
 
 const UPDATING = 'Another command is changing the folder right now, so the lists below can name its files as new, edited, missing '
     + 'or not up to date though they are only on their way. Look at the status again when that command is done'
@@ -231,6 +234,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
     return [
         `Library: ${folder}`,
         `${count(samples)}, ${sizeText(bytes)}`,
+        ...notHeldLines(status),
         ...updating ? [UPDATING] : pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,
         ...conflictGroups(conflicts, {...around, scan}, typed),
@@ -318,8 +322,4 @@ export function showLines(change: Change, deltas: readonly RecordDelta[]): strin
         ...change.target === undefined ? [] : [`reverses ${short(change.target)}`],
         '', ...conflictLines(change.settled ?? []), ...sorted(deltas, wasAt).map(deltaLine),
     ]
-}
-
-export function paths(records: readonly {readonly path: LibraryPath}[]): string[] {
-    return records.map(record => record.path)
 }

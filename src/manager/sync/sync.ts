@@ -19,8 +19,10 @@ import {ChangeId, Content, ContentHash, LibraryPath, SampleId, SampleRecord} fro
 
 export interface SyncDeps extends KnownMachinesDeps {
     readonly layout: Layout
+    /** The ID of this machine. */
+    readonly machine: string
     readonly journal: Journal
-    readonly pending: Pick<PendingChanges, 'finish' | 'findDamaged' | 'peekState'>
+    readonly pending: Pick<PendingChanges, 'finish' | 'findDamaged' | 'peekState' | 'here'>
     readonly merging: Pick<Merging, 'mergeReceivedLocked'>
     readonly transfer: Omit<TransferDeps, 'onProgress' | 'stillToPlace'>
     readonly now: () => Date
@@ -67,9 +69,9 @@ interface Damage {
 }
 
 export function createSyncing(deps: SyncDeps): Syncing {
-    const {layout, journal, pending, merging, transfer, linkTo} = deps
+    const {layout, machine, journal, pending, merging, transfer, linkTo} = deps
     const {store} = transfer
-    const stillToPlace = placingHere(journal, store, pending)
+    const stillToPlace = placingHere({journal, machine, store, pending})
 
     const withLibrary = <T>(work: () => Promise<T>): Promise<T> =>
         withLockInTime(layout.lock, 'merging what other machines have changed', deps.lockMs, work)
@@ -150,7 +152,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const damage = await loadDamage()
         // What is damaged here counts as lacking: it is not sent, and is fetched.
         const sound = withoutDamaged(store, damage.hashes)
-        const moving = {...transfer, store: sound, onProgress, stillToPlace: placingHere(journal, sound, pending)}
+        const moving = {...transfer, store: sound, onProgress, stillToPlace: placingHere({journal, machine, store: sound, pending})}
         const sessionOf = new Map(chosen.map(peer =>
             [peer, createSession(peer, linkTo(peer), {layout, journal, transfer: moving, now: deps.now, gitMs: deps.gitMs})]))
         const save = async (): Promise<void> => {
