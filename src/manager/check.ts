@@ -186,7 +186,8 @@ async function readBelonging({journal, machine}: CheckDeps, head: ChangeId): Pro
 
 /**
  * Verifies the journal, every content in the history and every file the tool wrote. Takes no lock, since it
- * can run for hours: it verifies what the history holds when it starts. Notes which stored audio is damaged.
+ * can run for hours: it verifies what the history holds when it starts. What seems to be missing is judged by what belongs here at the
+ * end. Notes which stored audio is damaged.
  */
 export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const {layout, journal, store, runner} = deps
@@ -211,7 +212,7 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
 
     const head = await journal.head()
     const contents = await unlessReported(async () => [...(await journal.contents()).keys()], [])
-    const {live, notHere} = await unlessReported(() => readBelonging(deps, head), {live: [], notHere: new Set<ContentHash>()})
+    const begun = await unlessReported(() => readBelonging(deps, head), {live: [], notHere: new Set<ContentHash>()})
 
     const {mismatched, journal: contradictions} = await unlessReported(
         () => compareWithWrites(journal, head), {mismatched: [], journal: []})
@@ -227,14 +228,19 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
 
     const found = (condition: ContentCondition): ContentHash[] =>
         suspects.filter((_, index) => second[index] === condition).sort()
-    const lacking = found('missing')
     const damaged = found('damaged')
+    // A sync can have let go of audio since the start, or have fetched some. It only lets go of what does not belong here by the head at
+    // that moment, so what is gone is judged by a head that is read after it was found gone.
+    const [missed, last] = [found('missing'), await journal.head()]
+    const {live, notHere} = last === head ? begun : await unlessReported(() => readBelonging(deps, last), begun)
+    const isBack = await mapLimited(missed, FILES_AT_ONCE, hash => store.has(hash))
+    const lacking = missed.filter((hash, index) => !isBack[index] && !notHere.has(hash))
     // For the next sync, which goes by names and sizes otherwise.
     const damagedList = await noteDamage(layout, store, damaged, {isCheck: true})
     const bad = new Set([...lacking, ...damaged])
     const isLive = new Set(live.map(record => record.content.hash))
     const missing = lacking.filter(hash => isLive.has(hash))
-    const oldVersions = lacking.filter(hash => !isLive.has(hash) && !notHere.has(hash))
+    const oldVersions = lacking.filter(hash => !isLive.has(hash) )
     const {needsEveryVersion, machines} = await readRole(layout)
     const wrong = [missing, machines, needsEveryVersion ? oldVersions : [], damaged, unreadable, problems, contradictions, mismatched]
     return {
