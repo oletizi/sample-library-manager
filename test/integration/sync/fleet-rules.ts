@@ -127,7 +127,8 @@ function allNames(folder: LibraryPath, moves: readonly Move[]): readonly Library
 function followed(rules: readonly ModelRule[], moves: readonly Move[], live: readonly LibraryPath[]): readonly ModelRule[] {
     const held = rules.filter(rule => rule.held).flatMap(({folder}) => {
         const names = allNames(folder, moves)
-        const inUse = names.filter(name => live.some(path => isBelow(path, name)))
+        // Rules are for folders: a sample that has just the name which the folder had is none of that folder.
+        const inUse = names.filter(name => live.some(path => keyOf(path) !== keyOf(name) && isBelow(path, name)))
         return inUse.length > 0 ? inUse : names.slice(-1)
     }).map(folder => ({folder, held: true}))
     const released = rules.filter(rule => !rule.held)
