@@ -239,12 +239,19 @@ export function earlierOf(from: Station, fleet: Fleet, isDisturbed: boolean, isS
     }
 }
 
-/** Everything that a sync says is compared with what the machines have at this moment. */
-export function checkReport(from: Station, report: SyncReport, fleet: Fleet, earlier: Earlier, stores: Stores): void {
+/**
+ * Everything that a sync says is compared with what the machines have at this moment. `spoiled` is the audio that the test has damaged on
+ * its way to this machine in this very sync.
+ */
+export function checkReport(from: Station, report: SyncReport, fleet: Fleet, earlier: Earlier, stores: Stores,
+                            spoiled: ReadonlySet<ContentHash> = new Set()): void {
     const {stores: before, heads, own, doubtful, noted: notedBefore, isSteady} = earlier
     const {stations} = fleet
     const ours = storeIn(stores, from)
     const reached: Station[] = []
+    // What came in the place of a damaged copy can have been let go of at once, and if things change meanwhile, anything that came.
+    const replaced = [...storeIn(before, from)].filter(([hash, {isSound}]) => !isSound && !ours.has(hash)).length
+    const cameAndWent = isSteady ? replaced : report.released.files
     for (const outcome of report.machines.filter(({address}) => address !== '')) {
         const {address, problem, audioFetched, audioSent, audioUnconfirmed} = outcome
         const to = stations.find(({name}) => name === address)
@@ -261,9 +268,8 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
         const said = {
             address, problem, delivered: outcome.delivered && deliveredTo(to, from) === report.head,
             applied: outcome.applied && contains(to.lab, headOf(to.lab), report.head),
-            sent: Math.min(audioSent, countNew(storeIn(before, to), theirs)), 
-            // What came in the place of a damaged copy can have been let go of at once.
-            fetched: Math.min(audioFetched, countNew(storeIn(before, from), ours) + report.released.files),
+            sent: Math.min(audioSent, countNew(storeIn(before, to), theirs)),
+            fetched: Math.min(audioFetched, countNew(storeIn(before, from), ours) + cameAndWent),
             isTold: problem !== null || (outcome.reached && outcome.delivered && outcome.received && audioUnconfirmed === 0),
         }
         expect(said).toEqual({
@@ -293,8 +299,9 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
     }
     // What a third machine has brought there at the same time can have come too late.
     const throughout = isSteady ? [stores] : [before, stores]
-    checkMissing(from, report, fleet, stores, hash =>
-        reached.some(station => throughout.every(at => storeIn(at, station).get(hash)?.isSound)))
+    // Nobody could give whole what was damaged on its way, whatever they have. It is told as trouble too.
+    checkMissing(from, report, fleet, stores, isSteady, hash => !spoiled.has(hash)
+        && reached.some(station => throughout.every(at => storeIn(at, station).get(hash)?.isSound)))
     checkLetGo(from, report, fleet, earlier, stores, reached)
     if (report.kept.length > 0) {
         const unsound = new Set([...versions(from.lab)].filter(hash => !ours.get(hash)?.isSound))
@@ -303,14 +310,19 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
     }
 }
 
-/** What is told as missing no machine had that was reached, and what lacks here is told as missing or as trouble with a machine. */
-function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: Stores, wasThere: (hash: ContentHash) => boolean): void {
+/** What is told as missing is not sound here, and no machine that was reached had it so. What lacks here is told as missing or as trouble with a machine. */
+function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: Stores, isSteady: boolean,
+                      wasThere: (hash: ContentHash) => boolean): void {
     const ours = storeIn(stores, from)
     const shown = samples(from.lab, report.head)
     const told = new Set([...report.missingOldVersions, ...shown.filter(({path: at}) => report.missing.includes(at)).map(({hash}) => hash)])
     const wrongly = [...told].filter(wasThere)
     expect({name: from.name, wrongly}).toEqual({name: from.name, wrongly: []})
-    if (report.machines.every(({problem}) => problem === null)) {
+    const isQuiet = report.machines.every(({problem}) => problem === null)
+    if (isQuiet || isSteady) {
+        expect({name: from.name, wrong: [...told].filter(hash => ours.get(hash)?.isSound)}).toEqual({name: from.name, wrong: []})
+    }
+    if (isQuiet) {
         const {own, removed, damaged} = from.known
         const lacking = [...neededBy(fleet, from, from, report.head)].filter(hash => !holds(from, ours, hash, fleet))
         // A copy that is damaged with its size kept is found when a sample needs it, or by `check`.
@@ -320,7 +332,6 @@ function checkMissing(from: Station, report: SyncReport, fleet: Fleet, stores: S
         const waiting = samples(from.lab, headOf(from.lab)).filter(({id, path: at, hash}) =>
             belongs(at) && damaged.has(hash) && !removed.has(id) && !isEdited.has(id) && hashOf(files[at] ?? '') !== hash).map(({hash}) => hash)
         expect({name: from.name, untold: [...lacking, ...waiting].filter(hash => !told.has(hash))}).toEqual({name: from.name, untold: []})
-        expect({name: from.name, wrong: [...told].filter(hash => ours.get(hash)?.isSound)}).toEqual({name: from.name, wrong: []})
     }
 }
 

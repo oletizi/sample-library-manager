@@ -33,6 +33,8 @@ export interface Damaging {
     readonly brought: readonly string[]
     /** The same of those that lay there from an earlier sync, of which this one may tell nothing. */
     readonly leftOver: readonly string[]
+    /** All audio that was damaged so on its way to this machine. */
+    spoiledOn(machine: Pick<Station, 'name'>): ReadonlySet<ContentHash>
 }
 
 /** Damages audio that rsync has just brought, here or there, before the machine that received it looks at it. */
@@ -53,6 +55,7 @@ export function damagingOnTheWay({stations}: Fleet, random: Random): Damaging {
     }
     return {
         brought, leftOver,
+        spoiledOn: ({name}) => new Set([...brought, ...leftOver].filter(file => file.startsWith(`${name}: `)).map(file => path.basename(file))),
         runner: {
             async run(command, args, options) {
                 try {

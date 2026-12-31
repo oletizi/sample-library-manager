@@ -26,21 +26,22 @@ const FILES: Contents = {
     'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Drums/Kicks/low.wav': 'low', 'Drums/Kicks/high.wav': 'high', 'Bass/sub.wav': 'sub',
     'Bass/deep.wav': 'deep', 'again.wav': 'kick',
 }
-/** What a short session has, in any order: a bit of everything that can go wrong. */
-const SHORT = ['editBoth', 'leaveEditOfDeleted', 'killedThere', 'damagedOnTheWay', 'outAndIn']
 /** Makes other numbers than those of any seed of a session. */
 const ASIDE = 1_000_000
 
 export interface SessionPlan {
     readonly seed: number
-    /** Three machines and a step of each kind in `SHORT`, instead of up to five and eighteen of any kind. It ends when all is the same everywhere. */
-    readonly isShort: boolean
+    /**
+     * The kinds of the steps of a short session, in any order. It has three machines, instead of up to five and eighteen steps of any kind,
+     * and ends when all is the same everywhere. Null for a long one.
+     */
+    readonly only: readonly string[] | null
 }
 
-export async function session(machines: MachineLab, {seed, isShort}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
+export async function session(machines: MachineLab, {seed, only}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
     const random = createRandom(seed)
     const shape = SHAPES[seed % SHAPES.length]
-    const [count, steps] = isShort ? [3, SHORT.length] : [3 + random.below(3), 18]
+    const [count, steps] = only ? [3, only.length] : [3 + random.below(3), 18]
     const fleet = await createFleet(machines, random, `s${seed}-${process.pid}`, count, shape, FILES)
     const {stations} = fleet
     const [archive] = stations
@@ -62,7 +63,7 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
 
     /** Syncs through the API, and compares all that is said with what is so. Gives how many machines there was trouble with. */
     async function sync(from: Station, to: readonly Station[], deps: Partial<LibraryDeps> = {},
-                        {meanwhile, isDisturbed = Object.keys(deps).length > 0, isChanged = meanwhile !== undefined}: Around = {}): Promise<number> {
+                        {meanwhile, isDisturbed = Object.keys(deps).length > 0, isChanged = meanwhile !== undefined, spoiled}: Around = {}): Promise<number> {
         const earlier = earlierOf(from, fleet, isDisturbed || isRestless, !isChanged && !isRestless)
         const delivered = deliveries(from, fleet)
         const watching = watchingOrder(from, fleet, deps.runner ?? runner)
@@ -70,7 +71,7 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             ...random.chance(0.3) ? {limits: {transfer: {files: 2, bytes: 2 ** 20, idleS: 120}}} : {}, ...deps, runner: watching.runner,
         }), meanwhile?.()])
         const stores = checkAlways(fleet)
-        checkReport(from, report, fleet, earlier, stores)
+        checkReport(from, report, fleet, earlier, stores, spoiled?.())
         watching.check(report)
         if (report.machines.every(({audioUnconfirmed}) => audioUnconfirmed === 0)) {
             checkAudioCameFirst(from, fleet, stores, delivered)
@@ -209,12 +210,31 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             const from = random.pick(connecting())
             await stir(from)
             const damaging = damagingOnTheWay(fleet, random)
-            const trouble = await sync(from, some(from), {runner: damaging.runner})
+            const trouble = await sync(from, some(from), {runner: damaging.runner}, {spoiled: () => damaging.spoiledOn(from)})
             const {brought, leftOver} = damaging
             expect({brought, isTold: brought.length === 0 || trouble > 0}).toEqual({brought, isTold: true})
             tell('damaged on the way', brought.length)
-            tell('damaged where an earlier sync left it', leftOver.length)
             return `${names([from])} syncs, and ${brought.length + leftOver.length} files are damaged on the way`
+        },
+        /** The other machine is stopped as it takes in what has arrived, and that is damaged where it lies by the time of the next sync. */
+        async damagedWhereLeft() {
+            const from = random.pick(connecting())
+            const to = known(from)
+            await owners.change(from)
+            const how: Hooks = {killAt: 1 + random.below(3), within: '/incoming/'}
+            const isKilled = await fleet.killingThere(to, how, async () => {
+                await sync(from, [to], {}, {isDisturbed: true})
+            })
+            if (isKilled) {
+                to.wasStopped = true
+                await quiet()
+            }
+            const damaging = damagingOnTheWay(fleet, random)
+            await stir(from)
+            await sync(from, [to], {runner: damaging.runner}, {spoiled: () => damaging.spoiledOn(from)})
+            tell('damaged where an earlier sync left it', damaging.leftOver.length)
+            return `${names([from])} syncs, and ${names([to])} is ${isKilled ? 'killed' : 'not killed'} as it takes in what came; then ${
+                damaging.leftOver.length} of the files left there are damaged, and ${damaging.brought.length} on the way`
         },
         async damagedInStore() {
             const station = random.pick(stations)
@@ -318,8 +338,8 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     }
 
     const OFTEN = {
-        syncAll: 5, syncOne: 2, syncAlone: 2, killedHere: 2, killedThere: 2, damagedOnTheWay: 2, damagedBeforeUse: 2, resolve: 3, editBoth: 3,
-        hold: 3, holdOnly: 2, release: 4, undoAway: 3, touchWaiting: 2, changeAway: 2, holdingAndMove: 2, whileReading: 3, killedHolding: 3,
+        syncAll: 5, syncOne: 2, killedHere: 2, killedThere: 2, damagedOnTheWay: 2, damagedBeforeUse: 2, resolve: 3, editBoth: 3,
+        hold: 3, holdOnly: 2, release: 3, undoAway: 3, touchWaiting: 2, changeAway: 2, holdingAndMove: 2, whileReading: 3, killedHolding: 3,
         killedLettingGo: 3, damagedReleased: 2, outAndIn: 2, editAndBack: 3,
     }
     const timesOf: ReadonlyMap<string, number> = new Map(Object.entries(OFTEN))
@@ -328,7 +348,7 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     const left = all.flatMap(kind => Array.from({length: timesOf.get(kind) ?? 1}, () => kind))
     const bag: string[] = []
     // The last ones come first.
-    for (const kindsLeft of [left, ...isShort ? [[...SHORT]] : []]) {
+    for (const kindsLeft of [left, ...only ? [[...only]] : []]) {
         while (kindsLeft.length > 0) {
             bag.push(...kindsLeft.splice(random.below(kindsLeft.length), 1))
         }
@@ -385,6 +405,6 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
     }
 
     await quiet()
-    await finish(tools, isShort)
+    await finish(tools, only !== null)
     fleet.counts.forEach((times, what) => tell(what, times))
 }

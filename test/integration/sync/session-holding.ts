@@ -6,7 +6,8 @@ import {runner} from "../manager/library-lab"
 import {Station} from "./fleet"
 import {checkAlways} from "./fleet-checks"
 import {checkFolder} from "./fleet-end"
-import {damageAnyhow, without} from "./fleet-faults"
+import {isConfirm} from "./fleet-asking"
+import {damageAnyhow, damageSecretly, without} from "./fleet-faults"
 import {told} from "./fleet-holding"
 import {belongingOf, idleIn, storeIn, storesOf} from "./fleet-part"
 import {samples, ShownSample} from "./fleet-reading"
@@ -118,7 +119,7 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             const deps: Partial<LibraryDeps> = {
                 runner: {
                     async run(command, args, options) {
-                        if (!wasAsked && args.some(arg => / 'peer' 'confirm' /.test(arg))) {
+                        if (!wasAsked && isConfirm(args)) {
                             wasAsked = true
                             said = await doing()
                         }
@@ -127,7 +128,7 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
                 },
             }
             const trouble = await sync(from, [archive], deps, {isDisturbed: false, isChanged: true})
-            // What the sync has brought can need all of it.
+            // What the sync has brought can need all of it. That nothing went without being asked for is what `checkGone` tells.
             if (!wasAsked && trouble === 0 && before.some(hash => idleOn(from).includes(hash))) {
                 throw new Error(`${from.name} had something to let go of, and has not asked the archive`)
             }
@@ -191,10 +192,12 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             }
             const hash = random.pick(sound)
             const where = random.pick([[from], [archive], [archive], [from, archive]])
-            where.forEach(station => damageAnyhow(station, hash, random))
+            // An archive finds out by itself what has another size, and gets it anew before it is asked to read.
+            const isSecret = where.includes(archive) && random.chance(0.8)
+            where.forEach(station => isSecret && station === archive ? damageSecretly(station, hash) : damageAnyhow(station, hash, random))
             tell(`released audio damaged ${where.length > 1 ? 'on both' : where[0] === archive ? 'on the archive' : 'here'}`)
             note(`${JSON.stringify(fleet.texts.get(hash))}, which ${names([from])} does not hold, is damaged on ${names(where)}`)
-            if (random.chance(0.3)) {
+            if (!isSecret && random.chance(0.3)) {
                 await findDamage(random.pick(where))
             }
             await sync(from, random.chance(0.5) ? [] : [archive])
@@ -220,6 +223,27 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             const touched = random.chance(0.5) ? await holders.alone.touchWaiting(from) : null
             return `${names([from])} syncs with the archive; then ${undone ?? 'there is nothing to undo without its audio'}; then ${again ?? 'nothing to hold'}${
                 touched === null ? '' : `; then ${touched}`}`
+        },
+        /** Two samples that had the same audio at the same place one after the other have a record text in common. One is held, the other goes. */
+        async sharedRecord() {
+            const able = others.filter(({knows}) => knows.has(archive))
+            const from = able.length === 0 ? null : random.pick(able)
+            const kept = `${owners.freshName('Kept')}.wav`
+            if (from === null || !belongingOf(fleet, from).holds(kept)) {
+                return null
+            }
+            const shown = samples(from.lab)
+            const files = owners.clean(from).filter(({path: name, hash}) => name.includes('/') && shown.filter(each => each.hash === hash).length === 1)
+            if (files.length === 0) {
+                return null
+            }
+            const {path: name} = random.pick(files)
+            const content = from.lab.read(name)
+            const said = [await owners.record(from, name, owners.text('edit of what moves')), await owners.doing(from, {kind: 'move', from: name, to: kept}),
+                await owners.add(from, name, content)]
+            said.push(await holders.type(from, {kind: 'release', folders: [foldersOver(name)[0]]}))
+            await sync(from, [archive])
+            return `${names([from])}: ${said.join('; ')}`
         },
         /** The file of an edit that is undone stays, with the later version, until the audio of the earlier one has come. */
         async editAndBack() {

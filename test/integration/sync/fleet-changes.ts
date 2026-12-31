@@ -12,6 +12,7 @@ import {checkOwners} from "./fleet-checks"
 import {checkFolder} from "./fleet-end"
 import {checkToFetch} from "./fleet-part"
 import {samples, ShownSample, stored, versions} from "./fleet-reading"
+import {isNoted} from "./fleet-rules"
 
 /** In every older copy. It is never taken in. */
 const METADATA = 'metadata of the older copy'
@@ -54,7 +55,8 @@ export interface Owners {
     /** Somewhere in the usual folders, or a place that never was. */
     newPath(): LibraryPath
     freshName(what: string): LibraryPath
-    add(station: Station, name: LibraryPath): Promise<string>
+    /** Without a content, with one that nobody has had yet. */
+    add(station: Station, name: LibraryPath, content?: string): Promise<string>
     /** Adds the audio of a sample once more, if there is one with such audio. Gives which it was. */
     addAgain(station: Station, isWanted: (hash: ContentHash) => boolean): Promise<ContentHash | null>
 }
@@ -73,7 +75,9 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
         try {
             const plan = await library.plan(operation)
             const result = await library.apply(plan)
-            if ((operation.kind === 'hold' || operation.kind === 'release') && !fleet.noteTyped(station, operation)) {
+            // An undo of which nothing could be done makes no change.
+            const isDone = operation.kind === 'hold' || operation.kind === 'release' || result.change !== plan.expectedHead
+            if (isNoted(operation) && fleet.noteTyped(station, operation) !== isDone) {
                 throw new Error(`${station.name} has not recorded what was typed: ${JSON.stringify(operation)}`)
             }
             if (!isCrowded) {
@@ -140,8 +144,8 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
         return told(`edit ${name}`, await apply(station, {kind: 'record', paths: [name]}))
     }
 
-    const add = async (station: Station, name: LibraryPath): Promise<string> =>
-        told(`add ${name}`, await apply(station, addText(station, name, text('added'))))
+    const add = async (station: Station, name: LibraryPath, content = text('added')): Promise<string> =>
+        told(`add ${name}`, await apply(station, addText(station, name, content)))
 
     async function changeOf(station: Station, wanted: readonly string[]): Promise<Operation | null> {
         const changes = (await (await fleet.open(station)).log()).filter(({kind}) => wanted.includes(kind))

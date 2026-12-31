@@ -10,13 +10,14 @@ import {setTimeout as sleep} from "node:timers/promises"
 import {LibraryDeps, SampleLibrary} from "@/manager/sample-library"
 import {SyncReport} from "@/manager/sync/types"
 import {ChangeId, ContentHash, LibraryPath, SampleId} from "@/manager/types"
-import {Contents} from "../manager/library-lab"
+import {Contents, runner} from "../manager/library-lab"
 import {Random} from "../manager/random"
 import {hashOf} from "../manager/sample-folder"
 import {compiledCli} from "./compiled-cli"
+import {askedIn, notingAsked} from "./fleet-asking"
 import {noteLoss} from "./fleet-excuses"
 import {headOf} from "./fleet-reading"
-import {createRulesModel, RulesModel, Typed} from "./fleet-rules"
+import {createRulesModel, Noted, RulesModel} from "./fleet-rules"
 import {LabMachine, MachineLab} from "./machine-lab"
 
 /** A file that its owner wrote and has not recorded. */
@@ -60,6 +61,8 @@ export interface Station {
     known: Known
     /** Whether anything was stopped halfway on this machine, which may leave refs there for a day. */
     wasStopped: boolean
+    /** The audio that its last sync, or its last command, has asked an archive to read, as only that may go. */
+    asked: ReadonlySet<ContentHash>
     backup: {readonly dir: string; readonly known: Known} | null
 }
 
@@ -91,7 +94,7 @@ export interface Fleet {
     readonly counts: Map<string, number>
     count(what: string, by?: number): void
     /** Notes what was typed on a machine for the change that it has made by that. False if it has made none. */
-    noteTyped(station: Station, typed: Typed): boolean
+    noteTyped(station: Station, typed: Noted): boolean
     open(station: Station, deps?: Partial<LibraryDeps>): Promise<SampleLibrary>
     /** Through the API. Without `to`, with all that it knows. */
     sync(from: Station, to?: readonly Station[], deps?: Partial<LibraryDeps>): Promise<SyncReport>
@@ -162,7 +165,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
     const thereHooks = ({name}: Pick<Station, 'name'>): string => path.join(home, `hooks-${name}.json`)
     const hereHooks = ({name}: Pick<Station, 'name'>): string => path.join(home, `hooks-${name}-here.json`)
 
-    function writeHooks(file: string, hooks: Hooks): string {
+    function writeHooks(file: string, hooks: Hooks & {readonly asked?: string}): string {
         const count = path.join(home, `steps-${prefix}-${++runs}`)
         fs.writeFileSync(count, '')
         fs.writeFileSync(file, JSON.stringify({...hooks, count, aheadMs}))
@@ -182,7 +185,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
         const name = `${prefix}-${NAMES[index]}`
         const lab = index === 0 ? first : machines.twin(first, name)
         hookIn({name, lab})
-        return {name, lab, isArchive: index === 0, knows: new Set(), known: nothingKnown(), wasStopped: false, backup: null}
+        return {name, lab, isArchive: index === 0, knows: new Set(), known: nothingKnown(), wasStopped: false, asked: new Set(), backup: null}
     })
     introduce(stations, shape, random)
 
@@ -202,12 +205,15 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
     const run: Fleet['run'] = (station, words, hooks = {}) => new Promise(resolve => {
         const {lab} = station
         const file = hereHooks(station)
-        const steps = writeHooks(file, hooks)
+        const asked = path.join(home, `asked-${prefix}-${++runs}`)
+        fs.writeFileSync(asked, '')
+        const steps = writeHooks(file, {...hooks, asked})
         execFile(process.execPath, ['--require', hooksFile, main, ...words], {
             cwd: lab.root,
             env: {...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, HOME: lab.root, LAB_HOOKS: file,
                 SAMPLE_LIBRARY_CONFIG: lab.config},
         }, (error, stdout, stderr) => {
+            station.asked = new Set(askedIn(fs.readFileSync(asked, 'utf8')))
             const code = error === null ? 0 : typeof error.code === 'number' ? error.code : null
             resolve({code, isKilled: code === null && hasReached(steps, hooks), said: `${stdout}${stderr}`})
         })
@@ -224,10 +230,10 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
         }
     }
 
-    function noteTyped({name, lab}: Station, typed: Typed): boolean {
+    function noteTyped({name, lab}: Station, typed: Noted): boolean {
         const made = rules.unnoted(lab, lab.id, headOf(lab))
         if (made.length > 1) {
-            throw new Error(`${name} has made more than one hold or release for one that was typed: ${made.join(', ')}`)
+            throw new Error(`${name} has made more than one change for what was typed: ${made.join(', ')}`)
         }
         made.forEach(change => rules.note(change, typed))
         return made.length === 1
@@ -239,7 +245,12 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
         machines, stations, open, run, quiet, gone, lostWith, rules, counts, noteTyped,
         count: (what, by = 1) => void counts.set(what, (counts.get(what) ?? 0) + by),
         texts: new Map(Object.values(files).map(text => [hashOf(text), text])),
-        sync: async (from, to = [], deps = {}) => (await open(from, deps)).sync({machines: to.map(({name}) => name)}),
+        async sync(from, to = [], deps = {}) {
+            const asked = new Set<ContentHash>()
+            from.asked = asked
+            const noting = notingAsked(deps.runner ?? runner, contents => contents.forEach(hash => asked.add(hash)))
+            return (await open(from, {...deps, runner: noting})).sync({machines: to.map(({name}) => name)})
+        },
         async killingThere(station, hooks, work) {
             const steps = writeHooks(thereHooks(station), hooks)
             try {
@@ -273,7 +284,7 @@ export async function createFleet(machines: MachineLab, random: Random, prefix: 
             gone.add(station.lab.id)
             fs.rmSync(station.lab.root, {recursive: true})
             const lab = machines.newcomer(station.name)
-            Object.assign(station, {lab, known: nothingKnown(), backup: null, wasStopped: false})
+            Object.assign(station, {lab, known: nothingKnown(), backup: null, wasStopped: false, asked: new Set()})
             hookIn(station)
             const words = ['join', through.name, `--program=${through.lab.peer.program}`, `--to=${lab.folder}`, `--name=${station.name}`,
                 '--accept-double-space', ...folders.map(folder => `--hold=${folder}`)]

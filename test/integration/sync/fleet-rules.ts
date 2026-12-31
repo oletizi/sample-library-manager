@@ -7,6 +7,10 @@ import {LibraryLab} from "../manager/library-lab"
 import {git, SampleHistory, sampleHistories, samples} from "./fleet-reading"
 
 export type Typed = Extract<Operation, {kind: 'hold'}> | Extract<Operation, {kind: 'release'}>
+/** Everything typed that a machine's rules depend on: they follow folders that are moved, and moved back. */
+export type Noted = Typed | Extract<Operation, {kind: 'move'}> | Extract<Operation, {kind: 'undo'}> | Extract<Operation, {kind: 'redo'}>
+
+export const isNoted = (operation: Operation): operation is Noted => ['hold', 'release', 'move', 'undo', 'redo'].includes(operation.kind)
 
 export interface ModelRule {
     readonly folder: LibraryPath
@@ -25,10 +29,8 @@ interface Made {
     readonly history: ReadonlySet<ChangeId>
     readonly kind: string
     readonly machine: string
-    readonly target: ChangeId | null
-    /** Whether an undo or redo is of only a part of its target. */
-    readonly isPart: boolean
-    readonly moved: Move | null
+    /** What it says of a move, an undo or a redo, to be compared with what was typed. Nothing is worked out from it. */
+    readonly said: string
 }
 
 /** What belongs on a machine as of one change. */
@@ -45,9 +47,9 @@ export interface Belonging {
 }
 
 export interface RulesModel {
-    /** Notes what an owner typed, for the change that came of it. */
-    note(change: ChangeId, typed: Typed): void
-    /** The holds and releases of a machine for which nothing was noted. */
+    /** Notes what an owner typed, for the change that came of it, which has to tell the same. */
+    note(change: ChangeId, typed: Noted): void
+    /** The changes of a machine for which something should have been noted, and was not. */
     unnoted(lab: LibraryLab, machine: string, at: ChangeId): readonly ChangeId[]
     rulesOf(lab: LibraryLab, machine: string, at: ChangeId): readonly ModelRule[]
     belonging(lab: LibraryLab, machine: string, at: ChangeId): Belonging
@@ -146,8 +148,21 @@ function stringOf(value: unknown, name: string): string {
     return found
 }
 
+/** What the message of the change that comes of this is to say, as `Made` has it. */
+function sayingOf(typed: Noted): string {
+    switch (typed.kind) {
+        case 'move':
+            return JSON.stringify({from: typed.from, to: typed.to})
+        case 'undo':
+        case 'redo':
+            return JSON.stringify({target: typed.change, path: typed.path})
+        default:
+            return '{}'
+    }
+}
+
 export function createRulesModel(): RulesModel {
-    const typed = new Map<ChangeId, Typed>()
+    const typed = new Map<ChangeId, Noted>()
     const known = new Map<ChangeId, Made>()
     /** History never alters, so what belongs on a machine as of a change does not either. */
     const found = new Map<string, Belonging>()
@@ -166,11 +181,12 @@ export function createRulesModel(): RulesModel {
             const meta: unknown = JSON.parse(message.trim().split('\n').pop() ?? '')
             const parents = before.split(' ').filter(parent => parent !== '')
             const [target, moved] = [fieldOf(meta, 'target'), fieldOf(meta, 'moved')]
+            const isMove = moved !== undefined
             known.set(id, {
                 parents, history: new Set([id, ...parents.flatMap(parent => [...known.get(parent)?.history ?? []])]),
                 kind: stringOf(meta, 'kind'), machine: stringOf(meta, 'machine'),
-                target: typeof target === 'string' ? target : null, isPart: fieldOf(meta, 'path') !== undefined,
-                moved: moved === undefined ? null : {from: stringOf(moved, 'from'), to: stringOf(moved, 'to')},
+                said: JSON.stringify(isMove ? {from: stringOf(moved, 'from'), to: stringOf(moved, 'to')}
+                    : target === undefined ? {} : {target, path: fieldOf(meta, 'path')}),
             })
         }
         return madeOf(at)
@@ -184,18 +200,27 @@ export function createRulesModel(): RulesModel {
         return made
     }
 
-    const writesOf = (machine: string, history: ReadonlySet<ChangeId>): readonly ChangeId[] => [...history].filter(id => {
-        const made = madeOf(id)
-        return made.machine === machine && (made.kind === 'hold' || made.kind === 'release')
-    })
+    const madeBy = (machine: string, history: ReadonlySet<ChangeId>, kinds: readonly string[]): readonly ChangeId[] =>
+        [...history].filter(id => madeOf(id).machine === machine && kinds.includes(madeOf(id).kind))
 
-    /** An undo or redo moves the other way round from its target, which can be one itself. */
-    function moveOf(id: ChangeId): Move | null {
-        const {target, isPart, moved} = madeOf(id)
-        if (target === null) {
-            return moved
+    function typedFor(id: ChangeId): Noted {
+        const what = typed.get(id)
+        if (what === undefined) {
+            throw new Error(`The session has not noted what was typed for the change ${id}, a ${madeOf(id).kind}`)
         }
-        const back = isPart ? null : moveOf(target)
+        return what
+    }
+
+    /** What was typed, not what the program says of it. An undo or redo moves the other way round from its target, which can be one itself. */
+    function moveOf(id: ChangeId): Move | null {
+        if (!['move', 'undo', 'redo'].includes(madeOf(id).kind)) {
+            return null
+        }
+        const what = typedFor(id)
+        if (what.kind === 'move') {
+            return {from: what.from, to: what.to}
+        }
+        const back = (what.kind === 'undo' || what.kind === 'redo') && what.path === undefined ? moveOf(what.change) : null
         return back && {from: back.to, to: back.from}
     }
 
@@ -213,14 +238,14 @@ export function createRulesModel(): RulesModel {
 
     function rulesOf(lab: LibraryLab, machine: string, at: ChangeId): readonly ModelRule[] {
         const {history} = read(lab, at)
-        const writes = writesOf(machine, history)
+        const writes = madeBy(machine, history, ['hold', 'release'])
         const last = writes.filter(id => !writes.some(other => other !== id && madeOf(other).history.has(id))).sort().pop()
         if (last === undefined) {
             return []
         }
-        const what = typed.get(last)
-        if (what === undefined) {
-            throw new Error(`The session has not noted what was typed for the change ${last}`)
+        const what = typedFor(last)
+        if (what.kind !== 'hold' && what.kind !== 'release') {
+            throw new Error(`The change ${last} is a ${madeOf(last).kind}, and a ${what.kind} was typed`)
         }
         const written = after(lab, machine, madeOf(last).parents[0], what)
         const {history: seen} = madeOf(last)
@@ -238,8 +263,13 @@ export function createRulesModel(): RulesModel {
     }
 
     return {
-        note: (change, what) => void typed.set(change, what),
-        unnoted: (lab, machine, at) => writesOf(machine, read(lab, at).history).filter(id => !typed.has(id)),
+        note(change, what) {
+            const {kind, said} = madeOf(change)
+            expect({change, kind, said}).toEqual({change, kind: what.kind, said: sayingOf(what)})
+            typed.set(change, what)
+        },
+        unnoted: (lab, machine, at) =>
+            madeBy(machine, read(lab, at).history, ['hold', 'release', 'move', 'undo', 'redo']).filter(id => !typed.has(id)),
         rulesOf, after,
         belonging(lab, machine, at) {
             const key = `${machine} ${at}`

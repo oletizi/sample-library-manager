@@ -9,7 +9,7 @@ import {SyncReport} from "@/manager/sync/types"
 import {ChangeId, ContentHash, LibraryPath, Plan} from "@/manager/types"
 import {hashes} from "../manager/library-lab"
 import {Fleet, Station} from "./fleet"
-import {claimedByAny, contains, headOf, samples, Stored, stored, versions} from "./fleet-reading"
+import {claimedByAny, contains, headOf, sampleHistories, samples, Stored, stored, versions} from "./fleet-reading"
 import {Belonging, ruleText} from "./fleet-rules"
 
 export type Store = ReadonlyMap<ContentHash, Stored>
@@ -58,22 +58,23 @@ export function mayBeGone(station: Station, fleet: Pick<Fleet, 'rules' | 'statio
 
 /**
  * Whatever is gone from a store since it was last looked at was let go of rightly: the machine is no archive, no sample that belongs there
- * has or had it, no unrecorded edit was made from it, and an archive has it whole at this moment. `at` is the head by which that is judged.
+ * has or had it, no unrecorded edit was made from it, and an archive was asked for it in the last sync and has it whole at this moment.
  */
-export function checkGone(station: Station, fleet: Fleet, stores: Stores, at?: ChangeId): void {
-    const {name, isArchive, known: {sound, damaged}} = station
+export function checkGone(station: Station, fleet: Fleet, stores: Stores): void {
+    const {name, isArchive, asked, known: {sound, damaged}} = station
     const store = storeIn(stores, station)
     const gone = [...new Set([...sound, ...damaged])].filter(hash => !store.has(hash))
     if (gone.length === 0) {
         return
     }
-    const [{needed, idle}, bases] = [belongingOf(fleet, station, at), basesOf(station)]
+    const [{needed, idle}, bases] = [belongingOf(fleet, station), basesOf(station)]
     const proofs = archivesOf(fleet).map(archive => storeIn(stores, archive))
     const wrongly = gone.flatMap(hash => {
         const reasons = [
             ...isArchive ? ['this is an archive'] : [], ...needed.has(hash) ? ['a sample that belongs here has or had it'] : [],
             ...needed.has(hash) || idle.has(hash) || versions(station.lab).has(hash) ? [] : ['the history does not know it'],
             ...bases.has(hash) ? ['an unrecorded edit was made from it'] : [],
+            ...asked.has(hash) ? [] : ['no archive was asked for it'],
             ...proofs.some(proof => proof.get(hash)?.isSound) ? [] : ['no archive has it whole'],
         ]
         return reasons.length === 0 ? [] : [`${fleet.texts.get(hash)}: ${reasons.join(', ')}`]
@@ -158,6 +159,13 @@ export function checkLetGo(from: Station, {released, stillLeaving, notConfirmed,
     const isProved = (hash: ContentHash): boolean =>
         done.some(archive => [before, stores].every(at => storeIn(at, archive).get(hash)?.isSound))
     expect({name, couldHaveGone: idle.least.filter(hash => earlier.has(hash) && isProved(hash))}).toEqual({name, couldHaveGone: []})
+    // A sample is named whose audio has to stay for want of a sound copy on any archive that was asked.
+    const without = idle.least.filter(hash => earlier.has(hash) && done.length > 0
+        && archives.every(archive => [before, stores].every(at => !storeIn(at, archive).get(hash)?.isSound)))
+    const named = new Set([...sampleHistories(from.lab, headOf(from.lab)).values()]
+        .filter(({now, paths}) => (now === null ? [...paths] : [now]).some(at => notConfirmed.includes(at))).flatMap(({contents}) => [...contents]))
+    fleet.count('named as not confirmed', without.length)
+    expect({name, notNamed: without.filter(hash => !named.has(hash))}).toEqual({name, notNamed: []})
     // An archive can also lack what is damaged here.
     if (idle.most.every(isProved)) {
         expect({name, notConfirmed}).toEqual({name, notConfirmed: []})

@@ -17,6 +17,8 @@ export interface Around {
     readonly isDisturbed?: boolean
     /** Whether a machine is changed while it runs. */
     readonly isChanged?: boolean
+    /** Gives, once it is done, the audio that the test has damaged on its way to the machine that syncs. */
+    readonly spoiled?: () => ReadonlySet<ContentHash>
 }
 
 /** What the parts of a session share. */
