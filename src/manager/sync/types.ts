@@ -61,8 +61,10 @@ export interface SyncReport {
     readonly affected: number                // samples that belong here and are shown differently since, or that begin or cease to belong here
     readonly machines: readonly MachineOutcome[]
     /**
-     * No machine that was reached has the audio. If one could not be asked about it, that is told as its problem instead. Also samples
-     * whose stored copy here is damaged, if no machine that was reached has a sound one. Only samples that belong here.
+     * After the sync there is no sound copy of the audio here, and no machine that was reached could give one whole. If one could not be
+     * asked about it, that is told as its problem instead. Audio that came damaged can be sound on the machine that it came from, as it can
+     * have been damaged on the way: that is told as that machine's problem too, and the next sync fetches it anew. Only samples that
+     * belong here.
      */
     readonly missing: readonly LibraryPath[]
     /**

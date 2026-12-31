@@ -57,10 +57,11 @@ function machineLines(outcome: MachineOutcome): string[] {
     ]
 }
 
-const NOWHERE = 'No machine that was reached has the audio of these, or it is damaged here and no other has a sound copy, so the folder may '
-    + 'not have them as they should be. Sync again when the machine that they were made on is on and has them, or import an older copy of '
-    + 'the samples: sample-library import <old folder>'
-const OLD_NOWHERE = 'No machine that was reached has the audio of these older versions or deleted samples'
+const NOWHERE = 'There is no sound copy of the audio of these here, and no machine that was reached could give one whole, so the folder may '
+    + 'not have them as they should be. Sync again, with the machine on that they were made on, or import an older copy of the samples: '
+    + 'sample-library import <old folder>'
+const OLD_NOWHERE = 'There is no sound copy of the audio of these older versions or deleted samples here, and no machine that was '
+    + 'reached could give one whole'
 const KEPT = 'Left as they were in the folder: another file or an edit is there, or the file cannot be replaced (see status)'
 
 const UNREAD = 'Cannot be read in the older copy, so nobody can tell what they hold; what the library needs was fetched if it could be'
