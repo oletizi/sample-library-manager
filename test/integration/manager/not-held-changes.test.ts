@@ -1,6 +1,7 @@
 /** Changes to samples whose audio is not on this machine, but on an archive. */
 import fs from "node:fs"
 import path from "node:path"
+import {isEdited, loadState} from "@/manager/folder-state"
 import {savePeers} from "@/manager/sync/peers"
 import {ApplyResult, SampleLibrary} from "@/manager/sample-library"
 import {ChangeId, LibraryPath, Operation, Plan} from "@/manager/types"
@@ -274,7 +275,10 @@ describe('an edit by the owner before the audio has come', () => {
         laptop.editSecretly(KICK, 'kick, wrong')
         expect(await lab.sync(laptop)).toMatchObject({missing: [], kept: [KICK]})
         expect([laptop.read(KICK), storedOf(laptop, LOUDER)]).toEqual(['kick, wrong', [LOUDER]])
-        expect((await agreed(await laptop.open(), {kind: 'record'})).result).toMatchObject({affected: 1, ...NOTHING_TOLD})
+        // From here on it is read by every scan, whatever its size and time.
+        const entry = (await loadState(stateOf(laptop)))?.entries.get(KICK)
+        expect({entry, isMarked: entry !== undefined && isEdited(entry)}).toMatchObject({isMarked: true})
+        expect((await agreed(await laptop.open(), {kind: 'record'})).result).toMatchObject({affected: 1, skipped: [], ...NOTHING_TOLD})
         await expectShown(laptop, {...FILES, [KICK]: LOUDER, 'Drums/kick (edited copy).wav': 'kick, wrong'})
     })
 
