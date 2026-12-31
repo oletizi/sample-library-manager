@@ -337,11 +337,9 @@ export class JournalReader {
         }
         const found = new Map<string, Entry>()
         for (const {files} of [...own, ...others]) {
-            for (const {before, after} of files.values()) {
-                // What is removed was there until then.
-                const entry = after ?? before
-                if (entry !== null && isIn(kind, entry.file) && !found.has(`${entry.oid} ${entry.file}`)) {
-                    found.set(`${entry.oid} ${entry.file}`, entry)
+            for (const {after} of files.values()) {
+                if (after !== null && isIn(kind, after.file) && !found.has(`${after.oid} ${after.file}`)) {
+                    found.set(`${after.oid} ${after.file}`, after)
                 }
             }
         }
