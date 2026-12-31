@@ -7,15 +7,17 @@ import path from "node:path"
 import {BlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, mapLimited} from "@/manager/files"
-import {partOf, RulesSource} from "@/manager/holding/part"
+import {Part, partOf, RulesSource} from "@/manager/holding/part"
 import {Journal} from "@/manager/journal/git-journal"
+import {SampleVersions} from "@/manager/journal/journal-reader"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
+import {ShownSamples} from "@/manager/merge/types"
 import type {PendingChanges} from "@/manager/pending-changes"
 import {allVersionsOf, neededBy, versionsBy} from "@/manager/sync/needed"
 import type {Session} from "@/manager/sync/session"
 import {AudioAmount, SyncReport} from "@/manager/sync/types"
-import {ChangeId, Content, ContentHash, LibraryPath} from "@/manager/types"
+import {ChangeId, Content, ContentHash, LibraryPath, SampleId} from "@/manager/types"
 
 const FILES_AT_ONCE = 8
 const IN_FOLDER_AT_ONCE = 64
@@ -29,9 +31,22 @@ export interface LeavingDeps {
     readonly peekState: PendingChanges['peekState']
 }
 
+/** The library at one change, for whoever has read it already. It never alters, and to read it takes seconds if it is large. */
+export interface LibraryAt extends ShownSamples {
+    readonly head: ChangeId
+    readonly samples: ReadonlyMap<SampleId, SampleVersions>
+    /** What of it belongs on this machine. */
+    readonly part: Part
+}
+
 /** Whether there can be anything of the library that this machine does not need. An archive needs all of it, whatever its rules say. */
-async function holdsAll({layout, machine, journal}: LeavingDeps, at: ChangeId): Promise<boolean> {
+export async function holdsAll({layout, machine, journal}: Pick<LeavingDeps, 'layout' | 'machine' | 'journal'>, at: ChangeId): Promise<boolean> {
     return (await loadMachine(layout.machine)).archive || (await journal.writtenRules(machine, at)).rules.length === 0
+}
+
+async function readLibrary({machine, journal}: LeavingDeps, head: ChangeId): Promise<LibraryAt> {
+    const [records, conflicts, samples] = [await journal.records(head), await journal.conflicts(head), await journal.samples(head)]
+    return {head, records, conflicts, samples, part: await partOf(journal, machine, head, records)}
 }
 
 /** Whether a file of the store itself has this name. What a link there leads to is not the store's, and may be all that there is of it. */
@@ -44,15 +59,14 @@ async function isOwnFile({pathOf}: LeavingDeps['store'], hash: ContentHash): Pro
 /**
  * Stored contents that the history knows and nothing here needs. Empty on an archive and on a machine without rules. What the history
  * at this change does not know is not told of: it can be of a history that is not merged yet, or of a change that is just being made.
- * The stored copies are not read, so some of them can be damaged.
+ * The stored copies are not read, so some of them can be damaged. `known` saves reading the library if it is of this change.
  */
-export async function findLeaving(deps: LeavingDeps, at: ChangeId): Promise<readonly Content[]> {
-    const {machine, journal, store, peekState} = deps
+export async function findLeaving(deps: LeavingDeps, at: ChangeId, known?: LibraryAt): Promise<readonly Content[]> {
+    const {store, peekState} = deps
     if (await holdsAll(deps, at)) {
         return []
     }
-    const [records, conflicts, samples] = [await journal.records(at), await journal.conflicts(at), await journal.samples(at)]
-    const part = await partOf(journal, machine, at, records)
+    const {records, conflicts, samples, part} = known?.head === at ? known : await readLibrary(deps, at)
     const {entries} = await peekState(at, records)
     const needed = new Set([
         ...[...versionsBy(part, records, samples), ...neededBy(part, {records, conflicts})].map(({hash}) => hash),
@@ -169,11 +183,12 @@ async function askAll(sessions: readonly Asking[], contents: readonly Content[])
  * The last step of a sync, by whoever holds `sync.lock`. Has the archives among these machines read what may go, and lets go of what at
  * least one of them confirms, unless one of them turns out to have the store folder of this machine. That can take hours, in which the owner can work here, so what may go is found anew afterwards, and
  * nothing goes that was not to go before as well. Only that second look and the removal need the library's lock.
+ * `known` is what the sync has read of the library. It only serves to say what to ask for.
  */
-export async function letGo(deps: LettingGoDeps, sessions: readonly Asking[]): Promise<LetGo> {
+export async function letGo(deps: LettingGoDeps, sessions: readonly Asking[], known?: LibraryAt): Promise<LetGo> {
     const {journal, store, finish, withLibrary} = deps
     // Without the lock, as `status` does it: this only says what to ask for.
-    const asked = await findLeaving(deps, await journal.head())
+    const asked = await findLeaving(deps, await journal.head(), known)
     if (asked.length === 0) {
         return NOTHING
     }

@@ -1,21 +1,14 @@
 import {ManagerError} from "@/manager/errors"
 import {FolderMove} from "@/manager/holding/follow"
-import {changesSince} from "@/manager/journal/altered-files"
+import {messagesSince} from "@/manager/journal/altered-files"
 import {parseMeta} from "@/manager/journal/change-meta"
 import {Git} from "@/manager/journal/git"
 import {oldestFirst} from "@/manager/journal/order"
 import {ChangeId, ChangeMeta} from "@/manager/types"
 
 /** The messages of all changes that `head` leads to. */
-async function messagesUpTo(git: Git, head: ChangeId): Promise<ReadonlyMap<ChangeId, string>> {
-    const out = await git.text(['log', '-z', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%B', head])
-    const parts = out.split('\0')
-    const found = new Map<ChangeId, string>()
-    for (let at = 0; at + 1 < parts.length; at += 2) {
-        found.set(parts[at], parts[at + 1])
-    }
-    return found
-}
+const messagesUpTo = async (git: Git, head: ChangeId): Promise<ReadonlyMap<ChangeId, string>> =>
+    new Map((await messagesSince(git, [], head)).map(({id, message}) => [id, message]))
 
 /**
  * Which folders were moved by the changes that `head` leads to and `known` does not, each after those that it was made
@@ -23,7 +16,7 @@ async function messagesUpTo(git: Git, head: ChangeId): Promise<ReadonlyMap<Chang
  * arrives. An undo or redo moves back what the change that it acts on moved; one of a part moves no folder.
  */
 export async function movesSince(git: Git, known: ChangeId, head: ChangeId): Promise<readonly FolderMove[]> {
-    const changes = await changesSince(git, [known], head)
+    const changes = await messagesSince(git, [known], head)
     const messages = new Map(changes.map(({id, message}) => [id, message]))
     let all: ReadonlyMap<ChangeId, string> | undefined
 

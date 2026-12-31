@@ -275,7 +275,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
         const {finish, peekState} = pending
         const {released, stillLeaving, notConfirmed, notRemoved, kept: keptAtLast} = await letGo({
             layout, machine, journal, store, finish, peekState, withLibrary: work => withLibrary(work, 'letting go of audio that is not held here'),
-        }, sessions)
+        }, sessions, {head, records, conflicts, samples, part})
         // What is gone is not damaged any more.
         const goneTrouble = released.files === 0 ? null : await noteDamage(layout, store, [])
         // An archive can have been lost while it read.

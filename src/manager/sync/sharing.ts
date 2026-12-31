@@ -3,7 +3,7 @@ import {BlobStore} from "@/manager/blob-store"
 import {damagedOf, loadDamage} from "@/manager/damaged-audio"
 import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
-import {amountOf, findLeaving, LeavingDeps} from "@/manager/holding/leaving"
+import {amountOf, findLeaving, holdsAll, LeavingDeps, LibraryAt} from "@/manager/holding/leaving"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
@@ -23,9 +23,7 @@ export interface SharingDeps {
 }
 
 /** The library at the head that the status is about. */
-export interface Shown {
-    readonly head: ChangeId
-    readonly records: ReadonlyMap<SampleId, SampleRecord>
+export interface Shown extends Omit<LibraryAt, 'samples'> {
     /** Those that belong on this machine. */
     readonly here: ReadonlyMap<SampleId, SampleRecord>
     /** The samples that the folder does not have as they are: only of those can the audio be missing. */
@@ -93,13 +91,13 @@ async function unmergedOf(journal: Journal, head: ChangeId, peers: readonly Peer
 }
 
 /** Samples with a version that no archive has, by where they are or were last; null if no archive is known. */
-async function notArchivedOf(deps: SharingDeps, {head, records}: Shown, others: ReadonlySet<ContentHash> | null, noted: ReadonlySet<ContentHash>):
-    Promise<readonly LibraryPath[] | null> {
+async function notArchivedOf(deps: SharingDeps, {records}: Shown, samplesOf: () => Promise<LibraryAt['samples']>,
+    others: ReadonlySet<ContentHash> | null, noted: ReadonlySet<ContentHash>): Promise<readonly LibraryPath[] | null> {
     const held = await heldByArchives(deps, others, noted)
     if (held === null) {
         return null
     }
-    const unheld = [...await deps.journal.samples(head)].filter(([, {contents}]) => [...contents.keys()].some(hash => !held.has(hash)))
+    const unheld = [...await samplesOf()].filter(([, {contents}]) => [...contents.keys()].some(hash => !held.has(hash)))
     return [...new Set(unheld.map(([id, {lastPath}]) => records.get(id)?.path ?? lastPath))].sort()
 }
 
@@ -116,10 +114,13 @@ export async function readSharing(deps: SharingDeps, shown: Shown): Promise<Shar
     const peers = await loadPeers(layout.peers)
     const {hashes: noted, trouble: damagedList} = await loadDamage(layout)
     const {held: others, troubles: archivedLists} = await heldByOtherArchives(layout, peers)
+    // Only read if something asks for it, and then once: it is all that the history has of every sample.
+    let read: Promise<LibraryAt['samples']> | null = null
+    const samplesOf = (): Promise<LibraryAt['samples']> => read ??= journal.samples(shown.head)
     const [unsent, notArchived, missing, unmerged] = await Promise.all([
-        journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, others, noted),
+        journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, samplesOf, others, noted),
         missingOf(store, shown), unmergedOf(journal, shown.head, peers),
     ])
-    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList, archivedLists,
-        stillLeaving: amountOf(await findLeaving(deps, shown.head))}
+    const leaving = await holdsAll(deps, shown.head) ? [] : await findLeaving(deps, shown.head, {...shown, samples: await samplesOf()})
+    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList, archivedLists, stillLeaving: amountOf(leaving)}
 }

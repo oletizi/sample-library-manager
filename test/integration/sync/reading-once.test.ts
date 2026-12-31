@@ -1,9 +1,10 @@
 /** How often a large library is read. It takes seconds each time, so a machine that holds only a part is not to read it more often than another. */
 import {CommandRunner} from "@/manager/process"
+import {release} from "../manager/holding-lab"
 import {runner} from "../manager/library-lab"
 import {withArchive} from "./leaving-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
-import {createSyncLab, SyncLab} from "./sync-lab"
+import {createSyncLab, doOn, expectDone, SyncLab} from "./sync-lab"
 
 jest.setTimeout(120_000)
 
@@ -37,6 +38,23 @@ async function readsOf(machine: LabMachine, work: (library: Awaited<ReturnType<L
     await work(await machine.open({runner: counting, ssh: machines.ssh}))
     return reads
 }
+
+it('status and a sync with nothing to do read the library no more often on a machine that holds only a part of it', async () => {
+    const {studio, laptop} = await withArchive(lab)
+    expectDone(await lab.sync(laptop))
+    const status = () => readsOf(laptop, library => library.status())
+    const sync = () => readsOf(laptop, async library => expectDone(await library.sync()))
+    const whole = {status: await status(), sync: await sync()}
+    expect(whole.status).toEqual({records: 1, history: 1})
+
+    await doOn(laptop, release('Drums'))
+    // While audio waits to go too.
+    expect(await status()).toEqual(whole.status)
+    expectDone(await lab.sync(laptop))
+    await doOn(studio, {kind: 'move', from: 'Drums', to: 'Percussion'})
+    expectDone(await lab.sync(laptop))
+    expect({status: await status(), sync: await sync()}).toEqual(whole)
+})
 
 it('to tell that a machine holds everything reads no sample', async () => {
     const {laptop} = await withArchive(lab)

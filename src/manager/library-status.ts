@@ -148,7 +148,8 @@ export async function readStatus({layout, machine, journal, store}: StatusDeps,
         const hasChanged = async (): Promise<boolean> => await journal.head() !== head || await markOf(file) !== mark
         try {
             const records = await journal.records(head)
-            const conflicts = describeConflicts({records, conflicts: await journal.conflicts(head)})
+            const entries = await journal.conflicts(head)
+            const conflicts = describeConflicts({records, conflicts: entries})
             const part = await partOf(journal, machine, head, records)
             const here = recordsHere(part, records)
             const state = await readState(head, records)
@@ -162,7 +163,7 @@ export async function readStatus({layout, machine, journal, store}: StatusDeps,
             const scan = {...found, missing}
             const changed = new Set([...found.missing, ...[...found.edited, ...found.unjudged].map(file => file.path)])
             const waiting = await findWaiting(folder, here, state, changed, store.holds)
-            const sharing = await readSharing({layout, machine, journal, store, peekState: readState}, {head, records, here, waiting: waiting.waiting})
+            const sharing = await readSharing({layout, machine, journal, store, peekState: readState}, {head, records, conflicts: entries, part, here, waiting: waiting.waiting})
             const live = [...records.values()].filter(record => !record.deleted)
             const inTheWay = await withSameAudio(folder, findInTheWay(live, part, scan.unknown), listing.files, live, store)
             const updating = await progressOf(aside) !== progress
