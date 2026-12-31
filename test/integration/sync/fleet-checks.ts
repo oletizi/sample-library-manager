@@ -9,7 +9,7 @@ import {Fleet, OwnFile, Station} from "./fleet"
 import {audioOf, judgeFolder, mayHaveTrouble, noteShared, touches, unsentOf} from "./fleet-excuses"
 import {checkMetadata} from "./fleet-metadata"
 import {belongingOf, checkGone, checkHolding, checkLetGo, mayBeGone, neededBy, stillNeededBy, Store, storeIn, Stores, storesOf} from "./fleet-part"
-import {claimed, contains, filesBelow, headOf, MAIN, noted, refs, samples, stored, versions} from "./fleet-reading"
+import {claimed, contains, filesBelow, headOf, MAIN, noted, refs, sampleHistories, samples, stored, versions} from "./fleet-reading"
 
 /** After a change that a machine made alone: what its owner has not recorded, and may have gone along with a sample, is there. */
 export function checkOwners(station: Station, fleet: Fleet): void {
@@ -60,6 +60,7 @@ const isAside = ({lab}: Station, content: string): boolean =>
 
 /**
  * What the owner has not recorded is still in its file, byte for byte. That is where it was, or an edit has gone where its sample went.
+ * If the sample was moved and is deleted by now, one sync can have merged the move first, and the file stays where that took it.
  * Only where a program was killed it can be put aside until the next one goes on: in the end nothing is left there. Once it is in the
  * history and sound in the store, or was let go of rightly after that, it is not looked after any more.
  */
@@ -75,7 +76,8 @@ function checkOwn(station: Station, fleet: Fleet, stores: Stores): void {
             continue
         }
         const now = file.sample === null ? undefined : pathOf.get(file.sample)
-        const found = [at, ...now === undefined ? [] : [now]].find(place => contentAt(station, place) === file.content)
+        const places = file.sample === null || now !== undefined ? [] : sampleHistories(lab, headOf(lab)).get(file.sample)?.paths ?? []
+        const found = [at, ...now === undefined ? places : [now]].find(place => contentAt(station, place) === file.content)
         if (found === undefined && wasStopped && isAside(station, file.content)) {
             fleet.count('unrecorded, and aside after a kill')
             continue
