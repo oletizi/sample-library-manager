@@ -78,10 +78,14 @@ test('a small run of syncing times every step, compares the machines and removes
         'sync after the other machine moved 70%', 'compare the folder after that sync', 'sync that sends such a move',
         'the other machine takes that in with its own sync', 'join without audio', 'compare the samples after joining',
         'join, all audio fetched', 'join with --audio-from', 'compare the older copy',
+        'release of 70%', 'status while that waits to go, 3 of 3', 'sync that lets go of 70%',
+        'history of single changes: sync with nothing to do, holds 30%, 3 of 3', 'sync after the other machine moved 70%, holds 30%',
+        'history with 70% moved there and back: status, holds all, 1 of 3', 'sync of histories that have parted, holds 30%, 3 of 3',
+        'the next one, which sends that tenth and lets go of it', 'compare the folder of partial at the end',
     ]))
     expect(stdout).toContain('All comparisons passed')
     expect(fs.readdirSync(dir)).toEqual([])
-}, 180000)
+}, 300000)
 
 test('a part that the merge measurement does not have is a usage error', async () => {
     const {code, stderr} = await scale(['--part', 'nothing'], undefined, 'SIGINT', {}, 'scale:merge')
