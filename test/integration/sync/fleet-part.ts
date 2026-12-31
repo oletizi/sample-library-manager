@@ -143,8 +143,9 @@ export function checkLetGo(from: Station, {released, stillLeaving, notConfirmed,
     const gone = [...earlier.keys()].filter(hash => !ours.has(hash))
     const archives = reached.filter(({isArchive}) => isArchive)
     const fetched = machines.reduce((sum, {audioFetched}) => sum + audioFetched, 0)
-    // What came during the sync can have gone in it as well.
-    const most = isSteady ? gone.length + fetched : Infinity
+    // What came during the sync can have gone in it as well, and so can what a stopped one had left on its way, which this one took in first.
+    const takenIn = [...audio.get(from) ?? []].filter(hash => !earlier.has(hash) && !ours.has(hash))
+    const most = isSteady ? gone.length + fetched + takenIn.length : Infinity
     expect({name, released: released.files, isRight: released.files >= gone.length && released.files <= most, notRemoved})
         .toEqual({name, released: released.files, isRight: true, notRemoved: []})
     if (archives.length === 0) {
