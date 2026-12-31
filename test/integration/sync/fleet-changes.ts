@@ -2,9 +2,11 @@
 import fs from "node:fs"
 import path from "node:path"
 import {ManagerError} from "@/manager/errors"
+import {pathKey} from "@/manager/paths"
 import {ApplyResult, LibraryDeps, SampleLibrary} from "@/manager/sample-library"
 import {ContentHash, FolderChoice, LibraryPath, Operation} from "@/manager/types"
 import {bringIn, choose, comparisonOf, importOf, oldFolder} from "../manager/import-lab"
+import {Contents} from "../manager/library-lab"
 import {Random} from "../manager/random"
 import {hashOf} from "../manager/sample-folder"
 import {Fleet, Station} from "./fleet"
@@ -155,14 +157,17 @@ export function createOwners(fleet: Fleet, random: Random): Owners {
     /** An older copy with something of everything: the same, older versions, other places, other content, and new. */
     function drifted(station: Station): {folder: string; choices: readonly FolderChoice[]} {
         const known = [...versions(station.lab)].sort().flatMap(hash => fleet.texts.get(hash) ?? [])
-        const files = Object.fromEntries([
+        const files: Contents = Object.fromEntries([
             ...clean(station).filter(() => random.chance(0.4))
                 .map(({path: name}) => [name, random.chance(0.6) ? station.lab.read(name) : random.pick(known)]),
             [`Old/${random.pick(NAMES)}`, random.pick(known)], ['Old/new', text('of old')], ['Old/new.asd', METADATA],
             [`${newPath()}.old`, random.pick(known)],
             ...clean(station).slice(0, 1).map(({path: name}) => [name, text('other')]),
         ])
-        const folder = oldFolder(station.lab, files, `old-${++made}`)
+        // A sample can have the name that a folder had, and no disk has both.
+        const names = Object.keys(files)
+        const possible = Object.fromEntries(Object.entries(files).filter(([name]) => !names.some(other => pathKey(name).startsWith(`${pathKey(other)}/`))))
+        const folder = oldFolder(station.lab, possible, `old-${++made}`)
         const both = random.pick([choose('moved', ''), []])
         const added = choose(random.pick(['copies', 'leave'] as const), '')
         return {folder, choices: [...both, ...added, ...random.chance(0.5) ? choose('copies', 'Old') : []]}
