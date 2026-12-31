@@ -278,7 +278,11 @@ describe('an edit by the owner before the audio has come', () => {
         // From here on it is read by every scan, whatever its size and time.
         const entry = (await loadState(stateOf(laptop)))?.entries.get(KICK)
         expect({entry, isMarked: entry !== undefined && isEdited(entry)}).toMatchObject({isMarked: true})
-        expect((await agreed(await laptop.open(), {kind: 'record'})).result).toMatchObject({affected: 1, skipped: [], ...NOTHING_TOLD})
+        // Where a copy does not keep the time of its source, the file is as new as the sync, so no test may count on its age.
+        const {mtime} = fs.statSync(path.join(laptop.folder, KICK))
+        expect((await agreed(await laptop.open({now: () => mtime}), {kind: 'record'})).result)
+            .toMatchObject({affected: 0, skipped: [{path: KICK, reason: 'still-changing'}]})
+        expect((await agreed(await laptop.open({settleMs: 0}), {kind: 'record'})).result).toMatchObject({affected: 1, skipped: [], ...NOTHING_TOLD})
         await expectShown(laptop, {...FILES, [KICK]: LOUDER, 'Drums/kick (edited copy).wav': 'kick, wrong'})
     })
 
