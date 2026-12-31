@@ -206,11 +206,13 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
                 await findDamage(random.pick(where))
             }
             await sync(from, random.chance(0.5) ? [] : [archive])
+            // If a merge has brought a sample that belongs here and has this audio, there is nothing to ask the archive.
+            const mayGo = belongingOf(fleet, from).idle.has(hash)
             const isTwice = random.chance(0.5)
             if (isTwice) {
                 // The archive knows now which copy is damaged, and gets a sound one if there is any here.
                 await sync(from, [archive])
-                expect({mended: where.includes(from) || storeIn(storesOf(fleet), archive).get(hash)?.isSound}).toEqual({mended: true})
+                expect({mended: !mayGo || where.includes(from) || storeIn(storesOf(fleet), archive).get(hash)?.isSound}).toEqual({mended: true})
             }
             return `${names([from])} syncs after that${isTwice ? ' twice' : ''}`
         },
