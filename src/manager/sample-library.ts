@@ -400,7 +400,12 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         mergeReceived: () => locked('merging', mergeReceivedLocked),
         plan: (operation, onProgress) => locked(`planning ${operation.kind}`, async () => planFor(operation, await settle(), onProgress)),
         finishPending: () => locked('finishing a change', finish),
-        holding: async () => (await partNow()).part.rules,
+        holding: async () => {
+            await requireLibrary(layout)
+            // Most machines have no rules, and then the samples need not be read to follow them.
+            const {rules} = await journal.writtenRules(machine.id, await journal.head())
+            return rules.length === 0 ? [] : (await partNow()).part.rules
+        },
         list: async name => {
             const wanted = name === undefined || name === '' ? '' : toLibraryPath(name)
             return liveSamples(record => isUnder(record.path, wanted))
