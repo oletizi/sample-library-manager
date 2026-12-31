@@ -84,7 +84,12 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
         const words = [typed.kind, ...typed.kind === 'hold' && typed.only ? ['--only'] : [], '--yes', '--json',
             ...typed.folders.map(folder => path.join(lab.folder, folder))]
         const {isKilled, code, said} = await fleet.run(station, words, {killAt, afterwards: random.chance(0.5)})
-        const isMade = fleet.noteTyped(station, typed)
+        let isMade = fleet.noteTyped(station, typed)
+        if (isKilled && !isMade) {
+            // The git that it had started can still move the head.
+            await fleet.quiet()
+            isMade = fleet.noteTyped(station, typed)
+        }
         const isAsExpected = isKilled ? !isMade || expected === null : isMade === (expected === null) && (code === 0 || code === 4) === isMade
         if (!isAsExpected) {
             throw new Error(`${station.name}: ${told(typed)} ended with ${code}, and ${isMade ? 'made a change' : 'made none'}, `
