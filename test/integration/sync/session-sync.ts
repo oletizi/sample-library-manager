@@ -11,7 +11,7 @@ import {createFleet, Hooks, SHAPES, Station} from "./fleet"
 import {createOwners} from "./fleet-changes"
 import {checkAlways, checkAudioCameFirst, checkReport, checkStatus, checkUnsent, deliveries, earlierOf, watchingOrder} from "./fleet-checks"
 import {checkFolder} from "./fleet-end"
-import {damageSecretly, damageStored, damagingOnTheWay, without} from "./fleet-faults"
+import {damageLeft, damageSecretly, damageStored, damagingOnTheWay, without} from "./fleet-faults"
 import {createHolders} from "./fleet-holding"
 import {createLittering} from "./fleet-metadata"
 import {belongingOf, storeIn, storesOf} from "./fleet-part"
@@ -221,7 +221,8 @@ export async function session(machines: MachineLab, {seed, only}: SessionPlan, t
             const from = random.pick(connecting())
             const to = known(from)
             await owners.change(from)
-            const how: Hooks = {killAt: 1 + random.below(3), within: '/incoming/'}
+            // Two steps make the folder, and with the third it begins to take in what is there then.
+            const how: Hooks = {killAt: 3 + random.below(2), within: '/incoming/'}
             const isKilled = await fleet.killingThere(to, how, async () => {
                 await sync(from, [to], {}, {isDisturbed: true})
             })
@@ -229,12 +230,12 @@ export async function session(machines: MachineLab, {seed, only}: SessionPlan, t
                 to.wasStopped = true
                 await quiet()
             }
-            const damaging = damagingOnTheWay(fleet, random)
+            const left = damageLeft(to, random)
             await stir(from)
-            await sync(from, [to], {runner: damaging.runner}, {spoiled: () => damaging.spoiledOn(from)})
-            tell('damaged where an earlier sync left it', damaging.leftOver.length)
-            return `${names([from])} syncs, and ${names([to])} is ${isKilled ? 'killed' : 'not killed'} as it takes in what came; then ${
-                damaging.leftOver.length} of the files left there are damaged, and ${damaging.brought.length} on the way`
+            await sync(from, [to], {}, {isDisturbed: true})
+            tell('damaged where an earlier sync left it', left)
+            return `${names([from])} syncs, and ${names([to])} is ${isKilled ? 'killed' : 'not killed'} as it takes in what came; ${
+                left} of the files left there are damaged, and ${names([from])} syncs again`
         },
         async damagedInStore() {
             const station = random.pick(stations)

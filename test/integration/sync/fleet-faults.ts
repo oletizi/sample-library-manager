@@ -37,11 +37,21 @@ export interface Damaging {
     spoiledOn(machine: Pick<Station, 'name'>): ReadonlySet<ContentHash>
 }
 
+/** The audio that has arrived on a machine and was not taken in yet. */
+const arrivedOn = ({name: machine, lab}: Station): readonly {name: string; file: string}[] => filesBelow(lab, 'incoming')
+    .filter(file => /\/[0-9a-f]{64}$/.test(file) && !file.includes('.adopt'))
+    .map(name => ({name: `${machine}: ${name}`, file: path.join(lab.data, 'incoming', name)}))
+
+/** Damages some of what a stopped sync has left on a machine, where it lies. The next sync looks at that before it brings anything. */
+export function damageLeft(station: Station, random: Random): number {
+    const some = arrivedOn(station).filter(() => random.chance(0.7))
+    some.forEach(({file}) => overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8'))))
+    return some.length
+}
+
 /** Damages audio that rsync has just brought, here or there, before the machine that received it looks at it. */
 export function damagingOnTheWay({stations}: Fleet, random: Random): Damaging {
-    const arrived = (): readonly {name: string; file: string}[] => stations.flatMap(({name: machine, lab}) => filesBelow(lab, 'incoming')
-        .filter(file => /\/[0-9a-f]{64}$/.test(file) && !file.includes('.adopt'))
-        .map(name => ({name: `${machine}: ${name}`, file: path.join(lab.data, 'incoming', name)})))
+    const arrived = (): readonly {name: string; file: string}[] => stations.flatMap(arrivedOn)
     const earlier = new Set(arrived().map(({name}) => name))
     const [brought, leftOver]: [string[], string[]] = [[], []]
     function damageArrived(): void {
