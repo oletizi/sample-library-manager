@@ -4,8 +4,8 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode} from "@/manager/files"
 import {FolderMove} from "@/manager/holding/follow"
 import {CHANGE_ID, dateOf, parseMeta} from "@/manager/journal/change-meta"
-import {historyOf} from "@/manager/journal/altered-files"
-import {CONFLICTS, Entry, HOLDINGS, Kind, listFolders, readEntry, readFolder, readObjects, RECORDS} from "@/manager/journal/entries"
+import {changesSince, historyOf, LoggedChange} from "@/manager/journal/altered-files"
+import {CONFLICTS, Entry, HOLDINGS, isIn, Kind, listFolders, readEntry, readFolder, readObjects, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
 import {movesSince} from "@/manager/journal/moves"
 import {faultsInHistory} from "@/manager/journal/object-check"
@@ -151,7 +151,7 @@ export class JournalReader {
 
     async samples(at?: ChangeId): Promise<ReadonlyMap<SampleId, SampleVersions>> {
         const found = new Map<SampleId, {lastPath: LibraryPath; contents: Map<ContentHash, number>}>()
-        // Git lists what the newest changes lead to first.
+        // The newest come first, so the first path of a sample is its last.
         for (const [entry, bytes] of await readObjects(this.git, await this.versions(RECORDS, at))) {
             const {id, path: name, content} = readEntry(RECORDS, entry, bytes)
             const versions = found.get(id) ?? {lastPath: name, contents: new Map()}
@@ -315,23 +315,36 @@ export class JournalReader {
         return found
     }
 
-    /** Every distinct text of one kind that the history has, each listed once. */
-    private async versions({folder, depth}: Kind<unknown>, at?: ChangeId): Promise<Entry[]> {
+    /**
+     * Every file of one kind with every text that it has had, each pair listed once: two files can have the same text. A file's last
+     * place in the history comes first, as our own side tells it where there are several.
+     */
+    private async versions(kind: Kind<unknown>, at?: ChangeId): Promise<Entry[]> {
         if (at !== undefined) {
             await this.requireChanges(at)
         }
-        // No path limit: it would let git leave out a side of a merge.
-        const out = await this.git.text(['rev-list', '--objects', at ?? await this.head()])
-        const found: Entry[] = []
-        for (const line of out.split('\n')) {
-            const space = line.indexOf(' ')
-            const file = line.slice(space + 1)
-            // Commits have no name, and the trees above the files have shorter ones.
-            if (space !== -1 && file.startsWith(`${folder}/`) && file.split('/').length >= depth) {
-                // rev-list gives no mode; the current tree's modes are checked by tree().
-                found.push({file, mode: '100644', oid: line.slice(0, space)})
+        const head = at ?? await this.head()
+        const [own, others]: [LoggedChange[], LoggedChange[]] = [[], []]
+        let next: ChangeId | undefined = head
+        for (const change of await changesSince(this.git, [], head)) {
+            // A merge is compared with its first parent, so whatever it has is told by itself or on that side.
+            if (change.id === next) {
+                own.push(change)
+                next = change.parents[0]
+            } else {
+                others.push(change)
             }
         }
-        return found
+        const found = new Map<string, Entry>()
+        for (const {files} of [...own, ...others]) {
+            for (const {before, after} of files.values()) {
+                // What is removed was there until then.
+                const entry = after ?? before
+                if (entry !== null && isIn(kind, entry.file) && !found.has(`${entry.oid} ${entry.file}`)) {
+                    found.set(`${entry.oid} ${entry.file}`, entry)
+                }
+            }
+        }
+        return [...found.values()]
     }
 }

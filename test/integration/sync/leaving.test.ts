@@ -85,6 +85,19 @@ it('a sound that a held sample has too stays, as does one that a held sample had
     expect((await (await laptop.open()).status()).notHeld.samples).toBe(3)
 })
 
+it('an older version of a held sample stays, though a released one has a record of the same text, so that an undo works at once', async () => {
+    const {laptop} = await withArchive(lab)
+    await edit(laptop, KICK, 'kick two')
+    const change = await (await laptop.journal()).head()
+    await doOn(laptop, {kind: 'move', from: KICK, to: 'Keep/kick.wav'})
+    await add(laptop, KICK, 'kick')
+    await doOn(laptop, release('Drums'))
+    expect(await syncAgreed(lab, laptop)).toMatchObject({released: amountOf('snare'), stillLeaving: NONE})
+    expect(storedOf(laptop, 'kick', 'kick two')).toEqual(['kick', 'kick two'])
+    await doOn(laptop, {kind: 'undo', change})
+    expect(laptop.read('Keep/kick.wav')).toBe('kick')
+})
+
 it('all versions of released samples go, also of deleted ones', async () => {
     const {laptop} = await withArchive(lab)
     await edit(laptop, KICK, 'kick, louder')

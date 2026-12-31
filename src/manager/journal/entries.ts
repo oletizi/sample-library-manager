@@ -22,16 +22,14 @@ export interface Entry {
 export interface Kind<T> {
     readonly folder: string
     readonly title: string
-    /** How many names the path of a file has. */
-    readonly depth: number
     fileOf(id: string): string
     parse(id: string, text: string): T
 }
 
 export const RECORDS: Kind<SampleRecord> =
-    {folder: 'records', title: 'record', depth: 4, fileOf: journalFile, parse: parseRecord}
+    {folder: 'records', title: 'record', fileOf: journalFile, parse: parseRecord}
 export const CONFLICTS: Kind<ConflictEntry> =
-    {folder: 'conflicts', title: 'conflict entry', depth: 4, fileOf: conflictFile, parse: parseConflict}
+    {folder: 'conflicts', title: 'conflict entry', fileOf: conflictFile, parse: parseConflict}
 
 function parseRulesOf(machine: string, text: string): Rules {
     if (!isMachineId(machine)) {
@@ -47,7 +45,7 @@ export function machineOf(file: string): string {
 
 /** The rules of each machine that does not hold everything, by its ID. */
 export const HOLDINGS: Kind<Rules> =
-    {folder: 'holdings', title: 'file of rules', depth: 2, fileOf: machine => `holdings/${machine}`, parse: parseRulesOf}
+    {folder: 'holdings', title: 'file of rules', fileOf: machine => `holdings/${machine}`, parse: parseRulesOf}
 
 export function isIn({folder}: Kind<unknown>, file: string): boolean {
     return file.startsWith(`${folder}/`)

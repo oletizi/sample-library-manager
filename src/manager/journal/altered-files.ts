@@ -83,7 +83,7 @@ export async function changesSince(git: Git, known: readonly string[], head: Cha
                                    options: readonly ('--no-merges' | '-t')[] = []): Promise<readonly LoggedChange[]> {
     // Where clocks were wrong, git stops too early when it looks for what to leave out, and lists changes that
     // `known` does lead to. Taken for new, those would make a merge lose writes.
-    const old = await historyOf(git, ...known)
+    const old: Parents = known.length === 0 ? new Map() : await historyOf(git, ...known)
     const out = await git.text(['log', '--raw', '--root', '--no-renames', '--no-abbrev', '-z', '--topo-order',
         '--diff-merges=first-parent', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%P%x00%ct%x00%B',
         ...options, head, '--not', ...known])
