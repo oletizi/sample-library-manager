@@ -291,9 +291,11 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
                 ? !holds(to, theirs, hash, fleet) && !isFoundLate(hash) : isSteady && holds(to, theirs, hash, fleet))
             expect({from: from.name, archive: address, wrong}).toEqual({from: from.name, archive: address, wrong: []})
         }
+        // With another sync at the same time, it can also have read its copy, and found it damaged, only after this one had asked what it lacks.
+        const isFoundMeanwhile = (hash: ContentHash): boolean => !isSteady && to.known.damaged.has(hash) && !notedBefore.get(address)?.has(hash)
         if (problem === null) {
             const without = [...stillNeededBy(fleet, to, from, report.head)]
-                .filter(hash => ours.get(hash)?.isSound && !holds(to, theirs, hash, fleet) && !isFoundLate(hash))
+                .filter(hash => ours.get(hash)?.isSound && !holds(to, theirs, hash, fleet) && !isFoundLate(hash) && !isFoundMeanwhile(hash))
             expect({from: from.name, to: address, without}).toEqual({from: from.name, to: address, without: []})
         }
     }
