@@ -48,7 +48,8 @@ function withSamples(folders: ReadonlySet<string>, live: Iterable<LibraryPath>):
  *
  * One folder has one rule. So a released folder that ends at a folder with samples of its own releases those too, just as
  * a sample leaves that is moved into a released folder. If a rule that holds ends there as well, that one wins. It takes
- * two machines at work at the same time, or the API. Nothing leaves the library, and `hold` brings the files back.
+ * two machines at work at the same time, the API, or one machine that deletes a folder, moves the released one to its place and
+ * undoes the deletion. Nothing leaves the library, and `hold` brings the files back.
  */
 export function followMoves(rules: Rules, moves: readonly FolderMove[], live: Iterable<LibraryPath>): Rules {
     const released = rules.filter(rule => !rule.held).map(({folder}) => ({folder: nameAfter(folder, moves), held: false}))
