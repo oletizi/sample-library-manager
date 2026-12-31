@@ -106,12 +106,21 @@ export function versions(lab: LibraryLab, at: ChangeId = headOf(lab)): ReadonlyS
     return found
 }
 
+/**
+ * Every text that was ever written below here, with the file that got it. The IDs of the objects alone would not do: a text that two
+ * samples have is one object, which git lists with one of the files only.
+ */
+function writtenBelow(lab: LibraryLab, at: ChangeId, place: string): readonly {readonly oid: string; readonly file: string}[] {
+    const found = new Map(lines(git(lab, ['log', '--full-history', '--raw', '--root', '-m', '--no-renames', '--no-abbrev', '--format=', at, '--', place]))
+        .map(line => line.split(/[ \t]/)).filter(([, , , , action]) => action !== 'D')
+        .map(([, , , oid, , file]) => [`${oid} ${file}`, {oid, file}]))
+    return [...found.values()]
+}
+
 /** Every content that one sample ever had. */
 export function versionsOf(lab: LibraryLab, id: SampleId): ReadonlySet<ContentHash> {
-    const file = `records/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`
-    const written = lines(git(lab, ['log', '--full-history', '--raw', '--root', '-m', '--no-abbrev', '--format=', MAIN, '--', file]))
-        .map(line => line.split(/[ \t]/)).filter(([, , , , action]) => action !== 'D').map(([, , , oid]) => oid)
-    return new Set(blobs(lab, written).flatMap(text => /\ncontent ([0-9a-f]{64}) /.exec(text)?.[1] ?? []))
+    const written = writtenBelow(lab, headOf(lab), `records/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`)
+    return new Set(blobs(lab, written.map(({oid}) => oid)).flatMap(text => /\ncontent ([0-9a-f]{64}) /.exec(text)?.[1] ?? []))
 }
 
 /** What the history up to a change has of one sample. */
@@ -124,12 +133,11 @@ export interface SampleHistory {
 
 /** Everything that any sample ever was, by its ID. */
 export function sampleHistories(lab: LibraryLab, at: ChangeId): ReadonlyMap<SampleId, SampleHistory> {
-    const named = lines(git(lab, ['rev-list', '--full-history', '--objects', at, '--', 'records']))
-        .map(line => line.split(' ')).filter(([, file = '']) => /^records\/..\/..\/./.test(file))
-    const texts = blobs(lab, named.map(([oid]) => oid))
-    const present = new Set(lines(git(lab, ['ls-tree', '-r', at, 'records'])).map(line => line.split(/[ \t]/)[2]))
+    const named = writtenBelow(lab, at, 'records')
+    const texts = blobs(lab, named.map(({oid}) => oid))
+    const present = new Map(lines(git(lab, ['ls-tree', '-r', at, 'records'])).map(line => line.split(/[ \t]/)).map(([, , oid, file]) => [file, oid]))
     const found = new Map<SampleId, {now: LibraryPath | null; paths: Set<LibraryPath>; contents: Set<ContentHash>}>()
-    named.forEach(([oid, file], index) => {
+    named.forEach(({oid, file}, index) => {
         const [, name, hash] = /\npath ([^\n]+)\n+content ([0-9a-f]{64}) /.exec(texts[index]) ?? []
         if (hash === undefined) {
             throw new Error(`Not a record: ${file}: ${texts[index]}`)
@@ -139,7 +147,7 @@ export function sampleHistories(lab: LibraryLab, at: ChangeId): ReadonlyMap<Samp
         found.set(id, sample)
         sample.paths.add(name)
         sample.contents.add(hash)
-        sample.now = present.has(oid) ? name : sample.now
+        sample.now = present.get(file) === oid ? name : sample.now
     })
     return found
 }
