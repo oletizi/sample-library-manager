@@ -112,8 +112,16 @@ export interface SyncProgress {
 /** What `status` adds. */
 export interface Sharing {
     readonly unsent: number                  // changes that no other machine has accepted
-    /** Samples with any version that no archive has confirmed, by their present or last path. Null if no archive is known. */
+    /**
+     * Samples with any version that no archive said it has, by their present or last path. Null if no archive is known. An archive goes by the
+     * names and sizes of its stored files for that, and reads none.
+     */
     readonly notArchived: readonly LibraryPath[] | null
+    /**
+     * Those of `notArchived` of which a sync here can bring such a version to an archive: its audio is here, or is fetched as it belongs here.
+     * The audio of the others is on other machines alone, if on any. On an archive they are all of them.
+     */
+    readonly canBeSent: readonly LibraryPath[]
     readonly missing: readonly LibraryPath[]
     readonly unmerged: readonly string[]     // names of machines whose changes were delivered here, not merged
     readonly machines: readonly Peer[]

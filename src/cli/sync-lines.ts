@@ -141,17 +141,22 @@ function knownLine({address, machine: {name, archive}, lastSync, delivered, appl
 const NO_ARCHIVE = 'None of these machines is an archive, and neither is this one, so nobody is sure to keep the versions that you replace '
     + 'or delete. On the machine that is to keep them all, run: sample-library machine --archive'
 
+const NOT_ARCHIVED = 'No archive is known to have a sound copy of every version of these; to exchange them, run: sample-library sync'
+const ONLY_ELSEWHERE = 'No archive is known to have a sound copy of every version of these, and this machine has not got that audio, so a sync '
+    + 'here cannot send it. Go to the machine that has it, and sync that one with an archive'
+
 /** Little if no other machine has to do with the library. */
-export function sharingLines({unsent, notArchived, missing, unmerged, machines, damagedList, archivedLists}: Sharing): string[] {
+export function sharingLines({unsent, notArchived, canBeSent, missing, unmerged, machines, damagedList, archivedLists}: Sharing): string[] {
     const isShared = machines.length > 0
+    const isSendable = new Set(canBeSent)
     return [
         ...isShared ? ['Other machines:', ...machines.map(knownLine)] : [],
         ...isShared && notArchived === null ? [NO_ARCHIVE] : [],
         ...isShared && unsent > 0 ? [`${some(unsent, 'change')} that no other machine has yet; run: sample-library sync`] : [],
         ...group('These machines have sent changes that are not in the library yet; run: sample-library sync', unmerged),
         ...isShared ? group('The audio of these is not on this machine yet; run: sample-library sync', missing, true) : [],
-        ...isShared ? group('No archive is known to have a sound copy of every version of these; to exchange them, run: sample-library sync',
-            notArchived ?? [], true) : [],
+        ...isShared ? group(NOT_ARCHIVED, canBeSent, true) : [],
+        ...isShared ? group(ONLY_ELSEWHERE, (notArchived ?? []).filter(name => !isSendable.has(name)), true) : [],
         ...archivedLists,
         ...noteLines(damagedList),
     ]

@@ -69,7 +69,10 @@ export async function wordOfArchives(layout: Layout, machine: string): Promise<A
     return {confirmed: held ?? new Set(), troubles}
 }
 
-/** What archives have confirmed, this machine included if it is one, but not with what it has found damaged; null if no archive is known. */
+/**
+ * What archives have by their own word, this machine included if it is one, but not with what it has found damaged; null if no archive is
+ * known.
+ */
 async function heldByArchives({layout, store}: SharingDeps, others: ReadonlySet<ContentHash> | null, noted: ReadonlySet<ContentHash>):
     Promise<ReadonlySet<ContentHash> | null> {
     if (!(await loadMachine(layout.machine)).archive) {
@@ -90,15 +93,26 @@ async function unmergedOf(journal: Journal, head: ChangeId, peers: readonly Peer
     return names.sort()
 }
 
-/** Samples with a version that no archive has, by where they are or were last; null if no archive is known. */
-async function notArchivedOf(deps: SharingDeps, {records}: Shown, samplesOf: () => Promise<LibraryAt['samples']>,
-    others: ReadonlySet<ContentHash> | null, noted: ReadonlySet<ContentHash>): Promise<readonly LibraryPath[] | null> {
+/** Samples with a version that no archive has, by where they are or were last, and which of them a sync here can do something for. */
+async function notArchivedOf(deps: SharingDeps, {records, here}: Shown, samplesOf: () => Promise<LibraryAt['samples']>,
+    others: ReadonlySet<ContentHash> | null, noted: ReadonlySet<ContentHash>): Promise<Pick<Sharing, 'notArchived' | 'canBeSent'>> {
     const held = await heldByArchives(deps, others, noted)
     if (held === null) {
-        return null
+        return {notArchived: null, canBeSent: []}
     }
-    const unheld = [...await samplesOf()].filter(([, {contents}]) => [...contents.keys()].some(hash => !held.has(hash)))
-    return [...new Set(unheld.map(([id, {lastPath}]) => records.get(id)?.path ?? lastPath))].sort()
+    const unheld = [...await samplesOf()].map(([id, {contents, lastPath}]) => ({
+        id, name: records.get(id)?.path ?? lastPath, lacking: [...contents.keys()].filter(hash => !held.has(hash)),
+    })).filter(({lacking}) => lacking.length > 0)
+    const pathsOf = (some: typeof unheld): readonly LibraryPath[] => [...new Set(some.map(({name}) => name))].sort()
+    const notArchived = pathsOf(unheld)
+    if (unheld.length === 0 || (await loadMachine(deps.layout.machine)).archive) {
+        return {notArchived, canBeSent: notArchived}
+    }
+    // A damaged copy counts too, as a sync has it replaced.
+    const stored = await deps.store.list()
+    const isHere = ({id, lacking}: typeof unheld[number]): boolean =>
+        lacking.some(hash => stored.has(hash) || here.get(id)?.content.hash === hash)
+    return {notArchived, canBeSent: pathsOf(unheld.filter(isHere))}
 }
 
 async function missingOf(store: BlobStore, {here, waiting}: Shown): Promise<readonly LibraryPath[]> {
@@ -117,10 +131,10 @@ export async function readSharing(deps: SharingDeps, shown: Shown): Promise<Shar
     // Only read if something asks for it, and then once: it is all that the history has of every sample.
     let read: Promise<LibraryAt['samples']> | null = null
     const samplesOf = (): Promise<LibraryAt['samples']> => read ??= journal.samples(shown.head)
-    const [unsent, notArchived, missing, unmerged] = await Promise.all([
+    const [unsent, unarchived, missing, unmerged] = await Promise.all([
         journal.countUnsent(peers.flatMap(({delivered}) => delivered ?? [])), notArchivedOf(deps, shown, samplesOf, others, noted),
         missingOf(store, shown), unmergedOf(journal, shown.head, peers),
     ])
     const leaving = await holdsAll(deps, shown.head) ? [] : await findLeaving(deps, shown.head, {...shown, samples: await samplesOf()})
-    return {unsent, notArchived, missing, unmerged, machines: peers, damagedList, archivedLists, stillLeaving: amountOf(leaving)}
+    return {unsent, ...unarchived, missing, unmerged, machines: peers, damagedList, archivedLists, stillLeaving: amountOf(leaving)}
 }
