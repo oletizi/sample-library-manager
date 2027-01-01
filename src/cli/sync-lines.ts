@@ -1,6 +1,6 @@
 /** What is said about other machines. */
 import {group, localTime, noteLines, skippedByImport} from "@/cli/output"
-import {leavingLines, NOT_CONFIRMED, NOT_REMOVED, notHeldLines, releasedLines} from "@/cli/holding-lines"
+import {leavingLines, NOT_CONFIRMED, NOT_REMOVED, notHeldLines, releasedLines, unsettledLines} from "@/cli/holding-lines"
 import {sizeText} from "@/manager/sizes"
 import {Joined, Reading, TakenAudio} from "@/manager/join"
 import {Connected, MachineOutcome, Peer, Sharing, SyncProgress, SyncReport, Unrecorded} from "@/manager/sync/types"
@@ -124,6 +124,7 @@ export function syncLines(report: SyncReport): string[] {
         ...skippedByImport(missing),
         ...group(OLD_NOWHERE, missingOldVersions, true),
         ...group(KEPT, kept),
+        ...unsettledLines(report),
         ...lettingGoLines(report),
         ...unrecordedLines(unrecorded),
         ...noteLines(damagedList),

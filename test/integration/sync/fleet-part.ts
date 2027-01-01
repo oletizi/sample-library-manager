@@ -112,9 +112,18 @@ function checkAmount(name: string, what: string, files: number, {least, most}: R
         .toEqual({name, what, files, least: least.length, most: most.length, isRight: true})
 }
 
+/** Whether it is told that choices of folders stand side by side if, and only if, they do, and what is held by them. */
+export function checkUnsettled(station: Station, fleet: Fleet, told: SyncReport['unsettledRules'], at: ChangeId): void {
+    const {name, isArchive} = station
+    const {rules, isUnsettled} = belongingOf(fleet, station, at)
+    const isSo = isUnsettled && !isArchive
+    expect({name, unsettled: told && ruleText(told)}).toEqual({name, unsettled: isSo ? ruleText(rules) : null})
+    fleet.count('choices told as side by side', isSo ? 1 : 0)
+}
+
 /** What the program says of the part that is held here. */
 export async function checkHolding(station: Station, fleet: Fleet, stores: Stores,
-                                   {notHeld, sharing: {stillLeaving}}: Pick<LibraryStatus, 'notHeld' | 'sharing'>): Promise<void> {
+                                   {notHeld, unsettledRules, sharing: {stillLeaving}}: Pick<LibraryStatus, 'notHeld' | 'unsettledRules' | 'sharing'>): Promise<void> {
     const {name, lab} = station
     const {rules, holds} = belongingOf(fleet, station)
     const library = await fleet.open(station)
@@ -122,6 +131,7 @@ export async function checkHolding(station: Station, fleet: Fleet, stores: Store
     const away = samples(lab).filter(({path}) => !holds(path)).map(({path}) => path).sort()
     expect({name, away: (await library.list()).filter(({held}) => !held).map(({path}) => path)}).toEqual({name, away})
     expect({name, notHeld: notHeld.samples}).toEqual({name, notHeld: away.length})
+    checkUnsettled(station, fleet, unsettledRules, headOf(lab))
     checkAmount(name, 'waiting to go, as status tells', stillLeaving.files, idleIn(station, fleet, stores))
 }
 
@@ -212,8 +222,10 @@ export async function checkSameRules(fleet: Fleet): Promise<void> {
         const [journal, head] = [await lab.journal(), headOf(lab)]
         const records = await journal.records(head)
         for (const machine of [...stations.map(station => station.lab.id), ...gone]) {
-            const said = ruleText((await partOf(journal, machine, head, records)).rules)
-            expect({name, machine, said}).toEqual({name, machine, said: ruleText(rules.rulesOf(stations[0].lab, machine, headOf(stations[0].lab)))})
+            const {rules: said, isUnsettled} = await partOf(journal, machine, head, records)
+            const model = rules.belonging(stations[0].lab, machine, headOf(stations[0].lab))
+            expect({name, machine, said: ruleText(said), isUnsettled})
+                .toEqual({name, machine, said: ruleText(model.rules), isUnsettled: model.isUnsettled})
         }
     }
 }

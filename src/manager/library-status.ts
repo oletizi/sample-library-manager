@@ -6,15 +6,16 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode, mapLimited} from "@/manager/files"
 import {FolderScan, listFolder, scanListing} from "@/manager/folder-scanner"
 import {FolderState} from "@/manager/folder-state"
-import {Part, partOf, recordsHere} from "@/manager/holding/part"
+import {Part, partOf, recordsHere, unsettledRules} from "@/manager/holding/part"
 import {withSameAudio} from "@/manager/holding/same-audio"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
+import {loadMachine} from "@/manager/machine-file"
 import {occupancyOf} from "@/manager/planner"
 import {progressOf} from "@/manager/projection-manifest"
 import {followedIn} from "@/manager/skipped-files"
 import {readSharing} from "@/manager/sync/sharing"
-import {Sharing} from "@/manager/sync/types"
+import {Sharing, SyncReport} from "@/manager/sync/types"
 import {ChangeId, Conflict, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 /** A file that the library does not know, where it has samples of its own, or needs a folder for them or is one. */
@@ -38,6 +39,8 @@ export interface LibraryStatus {
     readonly bytes: number
     /** Those of them that do not belong on this machine. They are told of nowhere else: nothing is wrong with them. */
     readonly notHeld: {readonly samples: number; readonly bytes: number}
+    /** As in the report of a sync. */
+    readonly unsettledRules: SyncReport['unsettledRules']
     /**
      * Whether the folder has yet to follow the journal. Until it has, the samples that are changing are `waiting`, and
      * `scan` compares with what the tool has put there so far. A file that is on its way is not in the folder, nor in `scan`.
@@ -140,6 +143,7 @@ export async function readStatus({layout, machine, journal, store}: StatusDeps,
     readState: (head: ChangeId, records: ReadonlyMap<SampleId, SampleRecord>) => Promise<FolderState>):
     Promise<LibraryStatus> {
     const {folder, state: file, aside} = layout
+    const {archive: isArchive} = await loadMachine(layout.machine)
     let last: LibraryStatus | null = null
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         const mark = await markOf(file)
@@ -172,6 +176,7 @@ export async function readStatus({layout, machine, journal, store}: StatusDeps,
                 const away = live.filter(({path}) => !part.holds(path))
                 const status = {
                     head, samples: live.length, bytes: bytesOf(live), notHeld: {samples: away.length, bytes: bytesOf(away)},
+                    unsettledRules: unsettledRules(part, isArchive),
                     pending: state.applied !== head, updating, conflicts, scan, inTheWay, ...waiting,
                     sharing,
                 }

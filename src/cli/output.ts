@@ -3,7 +3,7 @@ import path from "node:path"
 import {quoted} from "@/cli/args"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
-import {leavingLines, notHeldLines} from "@/cli/holding-lines"
+import {leavingLines, notHeldLines, unsettledLines} from "@/cli/holding-lines"
 import {inTheWayGroup} from "@/cli/in-the-way-lines"
 import {plain} from "@/cli/plain"
 import {sharingLines} from "@/cli/sync-lines"
@@ -242,6 +242,7 @@ export function statusLines(folder: string, status: LibraryStatus, around: Omit<
         `Library: ${folder}`,
         `${count(samples)}, ${sizeText(bytes)}`,
         ...notHeldLines(status),
+        ...unsettledLines(status),
         ...leavingLines(sharing),
         ...updating ? [UPDATING] : pending ? [PENDING] : [],
         ...found.length === 0 ? ['Nothing unrecorded.'] : found,

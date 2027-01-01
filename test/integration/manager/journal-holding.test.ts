@@ -63,25 +63,25 @@ async function mergedBothWays(one: Station, other: Station): Promise<readonly St
 
 it('writes, reads and removes the rules of a machine, and tells which change wrote them last', async () => {
     const {journal, machine: {id}} = a
-    expect(await journal.writtenRules(id)).toEqual({rules: [], writtenBy: null})
+    expect(await journal.writtenRules(id)).toEqual([])
     const first = await a.hold(DRUMS)
-    expect(await journal.writtenRules(id)).toEqual({rules: DRUMS, writtenBy: first})
+    expect(await journal.writtenRules(id)).toEqual([{rules: DRUMS, writtenBy: first}])
     expect(`${await a.git(['cat-file', 'blob', `main:holdings/${id}`])}\n`).toBe(serializeRules(DRUMS))
     const second = await a.hold(BASS)
     const later = await a.change(sample(U, 'u.wav'))
-    expect(await journal.writtenRules(id)).toEqual({rules: BASS, writtenBy: second})
-    expect(await journal.writtenRules(id, first)).toEqual({rules: DRUMS, writtenBy: first})
-    expect(await journal.writtenRules(id, start)).toEqual({rules: [], writtenBy: null})
-    expect(await journal.writtenRules(b.machine.id)).toEqual({rules: [], writtenBy: null})
+    expect(await journal.writtenRules(id)).toEqual([{rules: BASS, writtenBy: second}])
+    expect(await journal.writtenRules(id, first)).toEqual([{rules: DRUMS, writtenBy: first}])
+    expect(await journal.writtenRules(id, start)).toEqual([])
+    expect(await journal.writtenRules(b.machine.id)).toEqual([])
 
     const third = await a.hold(null)
-    expect(await journal.writtenRules(id)).toEqual({rules: [], writtenBy: third})
+    expect(await journal.writtenRules(id)).toEqual([{rules: [], writtenBy: third}])
     expect(await a.git(['ls-tree', '-r', '--name-only', 'main', 'holdings'])).toBe('')
-    expect(await journal.writtenRules(id, later)).toEqual({rules: BASS, writtenBy: second})
+    expect(await journal.writtenRules(id, later)).toEqual([{rules: BASS, writtenBy: second}])
     expect(await journal.problems()).toEqual([])
     // Also in a history that was only received.
-    expect(await b.journal.writtenRules(id, await b.receive(a))).toEqual({rules: [], writtenBy: third})
-    expect(await b.journal.writtenRules(id, second)).toEqual({rules: BASS, writtenBy: second})
+    expect(await b.journal.writtenRules(id, await b.receive(a))).toEqual([{rules: [], writtenBy: third}])
+    expect(await b.journal.writtenRules(id, second)).toEqual([{rules: BASS, writtenBy: second}])
 
     expect((await refusal(journal.writtenRules(id, 'f'.repeat(40)))).code).toBe('NOT_FOUND')
     expect((await refusal(journal.writtenRules('My Mac'))).code).toBe('BAD_RECORD')
@@ -94,10 +94,10 @@ it('does not read the whole history as long as no machine has written rules', as
         return runner.run(command, args, options)
     }}, a.dir, a.machine, () => new Date())
     await a.change(sample(U, 'u.wav'))
-    expect(await watched.writtenRules(a.machine.id)).toEqual({rules: [], writtenBy: null})
+    expect(await watched.writtenRules(a.machine.id)).toEqual([])
     expect(asked.filter(line => line.includes('rev-list --parents'))).toEqual([])
     const first = await a.hold(DRUMS)
-    expect(await watched.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: first})
+    expect(await watched.writtenRules(a.machine.id)).toEqual([{rules: DRUMS, writtenBy: first}])
     expect(asked.filter(line => line.includes('rev-list --parents'))).toHaveLength(1)
 })
 
@@ -108,7 +108,7 @@ it('goes by the history and not by the clocks to tell which change wrote the rul
     const last = await a.hold(BASS)
     await b.change(sample(U, 'u.wav'))
     for (const station of await mergedBothWays(a, b)) {
-        expect(await station.journal.writtenRules(a.machine.id)).toEqual({rules: BASS, writtenBy: last})
+        expect(await station.journal.writtenRules(a.machine.id)).toEqual([{rules: BASS, writtenBy: last}])
     }
 })
 
@@ -154,7 +154,7 @@ describe('merging', () => {
         expect((await a.journal.side(last, start)).holdings).toEqual(new Map([[a.machine.id, [{change: last, rules: null}]]]))
         for (const station of await mergedBothWays(a, again)) {
             expect((await station.shown()).holdings).toEqual(none)
-            expect(await station.journal.writtenRules(a.machine.id)).toEqual({rules: [], writtenBy: last})
+            expect(await station.journal.writtenRules(a.machine.id)).toEqual([{rules: [], writtenBy: last}])
         }
     })
 
@@ -166,7 +166,7 @@ describe('merging', () => {
         const last = await a.hold(DRUMS)
         expect((await a.journal.side(last, first)).holdings).toEqual(new Map([[a.machine.id, [{change: last, rules: DRUMS}]]]))
         for (const station of await mergedBothWays(a, b)) {
-            expect(await station.journal.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: last})
+            expect(await station.journal.writtenRules(a.machine.id)).toEqual([{rules: DRUMS, writtenBy: last}])
         }
     })
 
@@ -176,10 +176,10 @@ describe('merging', () => {
         await b.change(sample(U, 'u.wav'))
         const again = await a.hold(DRUMS)
         expect(await a.git(['diff-tree', '-r', first, again])).toBe('')
-        expect(await a.journal.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: again})
+        expect(await a.journal.writtenRules(a.machine.id)).toEqual([{rules: DRUMS, writtenBy: again}])
         expect((await a.journal.side(again, first)).holdings).toEqual(new Map([[a.machine.id, [{change: again, rules: DRUMS}]]]))
         for (const station of await mergedBothWays(a, b)) {
-            expect(await station.journal.writtenRules(a.machine.id)).toEqual({rules: DRUMS, writtenBy: again})
+            expect(await station.journal.writtenRules(a.machine.id)).toEqual([{rules: DRUMS, writtenBy: again}])
         }
     })
 

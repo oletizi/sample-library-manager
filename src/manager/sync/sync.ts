@@ -2,7 +2,7 @@
 import {BlobStore} from "@/manager/blob-store"
 import {damagedOf, knownDamage, noteDamage, withoutDamaged} from "@/manager/damaged-audio"
 import {letGo} from "@/manager/holding/leaving"
-import {Part, partOf} from "@/manager/holding/part"
+import {Part, partOf, unsettledRules} from "@/manager/holding/part"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {withLock, withLockInTime} from "@/manager/lock"
@@ -298,7 +298,7 @@ export function createSyncing(deps: SyncDeps): Syncing {
             missing: part.of(records).filter(({content}) => isMissing(content.hash)).map(({path}) => path).sort(),
             missingOldVersions: [...lacking].filter(hash => isMissing(hash) && isMissed.has(hash) && !isShown.has(hash)).sort(),
             kept: union(await notLeft(union(stillKept, placed?.kept ?? [])), keptAtLast), damagedList: damage.trouble ?? noteTrouble ?? goneTrouble, unrecorded,
-            released, stillLeaving, notConfirmed, notRemoved,
+            unsettledRules: unsettledRules(part, isArchive), released, stillLeaving, notConfirmed, notRemoved,
         }
     }
 

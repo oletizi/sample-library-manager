@@ -1,5 +1,5 @@
 import {followMoves} from "@/manager/holding/follow"
-import {isHeld, onlyHeld, Rules, withHeld} from "@/manager/holding/rules"
+import {heldByAny, isHeld, onlyHeld, Rules, withHeld} from "@/manager/holding/rules"
 import {parseRules, serializeRules} from "@/manager/holding/rules-file"
 import {isUnder, pathKey, rebase} from "@/manager/paths"
 import {generator, pick, Random} from "../merge/random-library"
@@ -47,6 +47,12 @@ function checkList(random: Random): {followed: boolean; renamed: boolean} {
     const live = some(random, 12, () => `${randomFolder(random)}/${random(100)}.wav`)
     const rules = randomRules(random, live)
 
+    const sets = [rules, ...some(random, 2, () => randomRules(random, live))]
+    const together = heldByAny(sets)
+    expectNormalised(together)
+    expect(live.map(path => isHeld(together, path))).toEqual(live.map(path => sets.some(set => isHeld(set, path))))
+    expect(heldByAny([...sets].reverse())).toEqual(together)
+
     const moves = some(random, 5, () => ({from: randomFolder(random), to: randomFolder(random)}))
         .filter(({from, to}) => !isUnder(to, from) || pathKey(to) === pathKey(from))
     const followed = followMoves(rules, moves, live)
@@ -64,7 +70,7 @@ function checkList(random: Random): {followed: boolean; renamed: boolean} {
     return {followed: serializeRules(followed) !== serializeRules(rules), renamed: serializeRules(renamed) !== serializeRules(rules)}
 }
 
-it(`${LISTS} random lists stay in their one form, and a new name for a folder changes nothing about what is held`, () => {
+it(`${LISTS} random lists stay in their one form, and a new name for a folder changes nothing about what is held, and of several what any holds is held`, () => {
     let followed = 0
     let renamed = 0
     for (let seed = 1; seed <= LISTS; seed++) {

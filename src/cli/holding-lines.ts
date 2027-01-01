@@ -20,6 +20,14 @@ export function rulesLines(rules: Rules): string[] {
     return ['What this machine holds:', `  everything else: ${word(isAnyHeld)}`, ...named.map(({line}) => line)]
 }
 
+const UNSETTLED = 'Choices of folders from before and after this machine was put back from a backup stand side by side, as neither knew of the '
+    + 'other. Everything that either of them keeps is kept. To settle it, name the folders that you want with sample-library hold, or those '
+    + 'that you do not want with sample-library release'
+
+/** Nothing if it is settled what this machine holds. */
+export const unsettledLines = ({unsettledRules}: Pick<SyncReport, 'unsettledRules'>): string[] =>
+    unsettledRules === null ? [] : [`${UNSETTLED}. Until then it is as follows.`, ...rulesLines(unsettledRules).map(line => `  ${line}`)]
+
 export const effectText = ({here: {leaving, arriving}}: Pick<Plan, 'here'>): string =>
     `On this machine: ${leaving === 1 ? '1 file leaves' : `${leaving} files leave`} the folder, and `
     + `${arriving === 1 ? '1 sample begins' : `${arriving} samples begin`} to belong here`

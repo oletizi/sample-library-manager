@@ -8,7 +8,7 @@ import {hashOf} from "../manager/sample-folder"
 import {Fleet, OwnFile, Station} from "./fleet"
 import {audioOf, judgeFolder, mayHaveTrouble, noteShared, touches, unsentOf} from "./fleet-excuses"
 import {checkMetadata} from "./fleet-metadata"
-import {belongingOf, checkGone, checkHolding, checkLetGo, mayBeGone, neededBy, stillNeededBy, Store, storeIn, Stores, storesOf} from "./fleet-part"
+import {belongingOf, checkGone, checkHolding, checkLetGo, checkUnsettled, mayBeGone, neededBy, stillNeededBy, Store, storeIn, Stores, storesOf} from "./fleet-part"
 import {claimed, contains, filesBelow, headOf, MAIN, noted, refs, sampleHistories, samples, stored, versions} from "./fleet-reading"
 
 /** After a change that a machine made alone: what its owner has not recorded, and may have gone along with a sample, is there. */
@@ -307,6 +307,7 @@ export function checkReport(from: Station, report: SyncReport, fleet: Fleet, ear
     checkMissing(from, report, fleet, stores, isSteady, hash => !spoiled.has(hash)
         && reached.some(station => throughout.every(at => storeIn(at, station).get(hash)?.isSound)))
     checkLetGo(from, report, fleet, earlier, stores, reached)
+    checkUnsettled(from, fleet, report.unsettledRules, report.head)
     if (report.kept.length > 0) {
         const unsound = new Set([...versions(from.lab)].filter(hash => !ours.get(hash)?.isSound))
         const {mayKeep} = judgeFolder(from, fleet, unsound, own)

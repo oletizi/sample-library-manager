@@ -1,3 +1,4 @@
+import {Rules} from "@/manager/holding/rules"
 import {ChangeId, ContentHash, LibraryPath} from "@/manager/types"
 
 /** `program` is the shell command that starts sample-library there, such as "/opt/node/bin/node /srv/app/dist/cli/main.js". */
@@ -77,6 +78,12 @@ export interface SyncReport {
     readonly damagedList: string | null
     /** What was not sent as it is not recorded. */
     readonly unrecorded: Unrecorded
+    /**
+     * Which folders this machine holds now, by the names that they have, if that is not settled: choices that it made without knowing of
+     * each other stand side by side, such as from before and after it was put back from a backup, and what any of them keeps is kept.
+     * Empty if that is everything. The next `hold` or `release` here settles it. Null if all is settled, and on an archive.
+     */
+    readonly unsettledRules: Rules | null
     /** Audio that this sync has let go of, as this machine does not hold it and an archive has it. */
     readonly released: AudioAmount
     /** Audio that this machine does not hold, and that stays until an archive confirms in a sync that it has it. That is no trouble. */

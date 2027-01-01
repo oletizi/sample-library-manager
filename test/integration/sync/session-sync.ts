@@ -15,7 +15,7 @@ import {damageLeft, damageSecretly, damageStored, damagingOnTheWay, without} fro
 import {createHolders} from "./fleet-holding"
 import {createLittering} from "./fleet-metadata"
 import {belongingOf, storeIn, storesOf} from "./fleet-part"
-import {samples, versions} from "./fleet-reading"
+import {headOf, samples, versions} from "./fleet-reading"
 import {MachineLab} from "./machine-lab"
 import {finish} from "./session-end"
 import {holdingSyncs} from "./session-holding"
@@ -330,10 +330,29 @@ export async function session(machines: MachineLab, {seed, only}: SessionPlan, t
                 bag.splice(Math.max(0, bag.length - 2 - random.below(5)), 0, 'putBackOther')
                 return `${names([station])} is copied`
             }
+            /** Chooses folders, if there are any to choose. */
+            const chooses = async (): Promise<string | null> => {
+                const typed = holders.choose(copied, random.pick(['release', 'release', 'hold']), random.chance(0.4))
+                return typed && holders.type(copied, typed)
+            }
+            // Often its owner has chosen folders since, and does so again before the machine hears of that.
+            const isForgetful = random.chance(0.75)
+            const earlier = isForgetful ? await chooses() : null
+            if (earlier !== null) {
+                checkAlways(fleet)
+                note(`${names([copied])}: ${earlier}`)
+                await (copied.knows.size > 0 ? sync(copied, []) : sync(archive, [copied]))
+            }
+            const choicesOf = ({lab}: Station) => fleet.rules.choices(lab, lab.id, headOf(lab)).length
+            const before = choicesOf(copied)
             fleet.restore(copied)
             copied.backup = null
             tell('machine put back')
-            return `${names([copied])} is put back to an earlier copy, with the folders that it held then`
+            const isLost = choicesOf(copied) < before
+            tell('machine put back without a choice that it had made', isLost ? 1 : 0)
+            const again = isForgetful ? await chooses() : null
+            tell('chosen again after such a loss', isLost && choicesOf(copied) > 0 && again !== null && !again.includes('refused') ? 1 : 0)
+            return `${names([copied])} is put back to an earlier copy, with the folders that it held then${again === null ? '' : `; then ${again}`}`
         },
         ...holdingSyncs(tools),
     }
@@ -353,6 +372,11 @@ export async function session(machines: MachineLab, {seed, only}: SessionPlan, t
         while (kindsLeft.length > 0) {
             bag.push(...kindsLeft.splice(random.below(kindsLeft.length), 1))
         }
+    }
+
+    // A long one comes to it often, without other steps for the seeds that the suite has.
+    if (only === null && aside.chance(0.7)) {
+        bag.splice(bag.length - 1 - aside.below(steps - 5), 0, 'putBackOther')
     }
 
     async function tellUnsent(station: Station): Promise<void> {

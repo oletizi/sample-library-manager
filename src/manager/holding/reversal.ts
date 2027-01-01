@@ -1,6 +1,6 @@
 /** Why a hold or release is not undone with `undo`, and what to type instead. */
 import {ManagerError} from "@/manager/errors"
-import {rulesFrom, RulesSource} from "@/manager/holding/part"
+import {partFrom, RulesSource} from "@/manager/holding/part"
 import {commandFor, Holding, wholePath, withCommands} from "@/manager/holding/planner"
 import {isHeld, Rules, sameRules, withHeld} from "@/manager/holding/rules"
 import {ancestors, isUnder, pathKey} from "@/manager/paths"
@@ -66,14 +66,18 @@ export interface ReversalInput {
 /** The refusal to undo a hold or release, with the commands that reverse it by the names that the folders have now. */
 export async function noUndoOf({id, kind, machine, machineName, parents: [parent]}: Change, journal: RulesSource,
     {head, records, machine: own, folder}: ReversalInput): Promise<ManagerError> {
-    const [before, after, now] = [await rulesFrom(journal, machine, parent, head, records),
-        await rulesFrom(journal, machine, id, head, records), await rulesFrom(journal, machine, head, head, records)]
+    const [{rules: before}, {rules: after}, {rules: now}] = [await partFrom(journal, machine, parent, head, records),
+        await partFrom(journal, machine, id, head, records), await partFrom(journal, machine, head, head, records)]
     const {steps, leftOut} = stepsBetween(after, before, now, records)
     const names = leftOut.map(name => JSON.stringify(name)).join(', ')
     const reason = `What a machine holds is not changed back with undo, and this change is a ${kind}${leftOut.length === 0 ? ''
         : `. ${names} ${leftOut.length === 1 ? 'has' : 'have'} no samples now, so there is nothing to hold or release in it until it has some again`}`
     if (steps.length === 0 && leftOut.length > 0) {
         return new ManagerError('NOTHING_TO_DO', reason, [id])
+    }
+    if (sameRules(before, after)) {
+        // Such as one that only settled which of several choices counts.
+        return new ManagerError('NOTHING_TO_DO', `${reason}. It altered nothing of what is held, so there is nothing to reverse`, [id])
     }
     if (steps.length === 0) {
         return new ManagerError('NOTHING_TO_DO', `${reason}. Since then the folders that it was about were held or released again, so there is nothing left to reverse`, [id])

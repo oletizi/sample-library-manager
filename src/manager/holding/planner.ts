@@ -4,6 +4,7 @@ import {shellWord} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {comingOrGoing, Part, partWith, recordsHere} from "@/manager/holding/part"
 import {onlyHeld, Rules, sameRules, withHeld} from "@/manager/holding/rules"
+import {WrittenRules} from "@/manager/journal/written-rules"
 import {ShownDelta} from "@/manager/merge/types"
 import {isUnder, pathKey, toLibraryPath} from "@/manager/paths"
 import {assemblePlan, DraftPlan, OperationOf, PlanInput, samples} from "@/manager/planner"
@@ -42,9 +43,10 @@ export function commandFor(kind: Holding['kind'], folders: readonly LibraryPath[
 export const wholePath = (library: string) => (folder: LibraryPath): string => path.join(library, folder)
 
 /** Refuses the role of an archive to a machine with rules. */
-export function requireNoRules(rules: Rules, folder: string): void {
-    if (rules.length > 0) {
-        throw new ManagerError('ARCHIVE_HOLDS_ALL', withCommands('An archive keeps everything, but this machine does not hold all folders',
+export function requireNoRules({rules, isUnsettled}: Part, folder: string): void {
+    if (rules.length > 0 || isUnsettled) {
+        throw new ManagerError('ARCHIVE_HOLDS_ALL', withCommands(`An archive keeps everything, but ${rules.length > 0 ? 'this machine does not hold all folders'
+            : 'choices of folders from before and after this machine was put back from a backup stand side by side here'}`,
             'To hold all of them, after which it can become an archive, type', [commandFor('hold', [''], wholePath(folder))]))
     }
 }
@@ -115,7 +117,8 @@ export function summaryOf(operation: Holding, folders: readonly LibraryPath[], c
 export function planHolding(operation: Holding, input: PlanInput, library: HeldLibrary): DraftPlan {
     const {records, part} = library
     const {rules, folders} = rulesAfter(operation, library)
-    if (sameRules(rules, part.rules)) {
+    // Where rules stand side by side, the same written once more settles that.
+    if (sameRules(rules, part.rules) && !part.isUnsettled) {
         throw new ManagerError('NOTHING_TO_DO', operation.kind === 'release' ? 'This machine has released all of that already'
             : operation.only ? 'This machine holds just that already' : 'This machine holds all of that already')
     }
@@ -125,12 +128,18 @@ export function planHolding(operation: Holding, input: PlanInput, library: HeldL
     return assemblePlan(operation, input, {kind: operation.kind, summary: summaryOf(operation, folders, altered), altered})
 }
 
-/** What to record for the operation, and how many samples begin or cease to belong here by it. */
-export function holdingDelta(operation: Holding, machine: string, library: HeldLibrary): {readonly delta: ShownDelta; readonly affected: number} {
+/**
+ * What to record for the operation, and how many samples begin or cease to belong here by it. `written` are the rules of the machine as
+ * the journal has them at the head.
+ */
+export function holdingDelta(operation: Holding, machine: string, library: HeldLibrary, written: readonly WrittenRules[]):
+    {readonly delta: ShownDelta; readonly affected: number} {
     const {records, part} = library
     const {rules} = rulesAfter(operation, library)
+    // The first of them is in the file. Without any there is none to remove, and then the change alone tells that all is held.
+    const hasFile = written.length > 0 && written[0].rules.length > 0
     return {
-        delta: {records: [], conflicts: new Map(), holdings: new Map([[machine, rules.length === 0 ? null : rules]])},
+        delta: {records: [], conflicts: new Map(), holdings: new Map(rules.length > 0 ? [[machine, rules]] : hasFile ? [[machine, null]] : [])},
         affected: comingOrGoing(recordsHere(part, records), recordsHere(partWith(rules), records)).length,
     }
 }

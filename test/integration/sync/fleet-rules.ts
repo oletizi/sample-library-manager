@@ -36,6 +36,8 @@ interface Made {
 /** What belongs on a machine as of one change. */
 export interface Belonging {
     readonly rules: readonly ModelRule[]
+    /** Whether choices that its owner made without knowing of each other stand side by side there, and do not come to the same. */
+    readonly isUnsettled: boolean
     holds(path: LibraryPath): boolean
     /** Every version of the samples that belong there: none of it may be let go of. */
     readonly needed: ReadonlySet<ContentHash>
@@ -53,6 +55,8 @@ export interface RulesModel {
     unnoted(lab: LibraryLab, machine: string, at: ChangeId): readonly ChangeId[]
     rulesOf(lab: LibraryLab, machine: string, at: ChangeId): readonly ModelRule[]
     belonging(lab: LibraryLab, machine: string, at: ChangeId): Belonging
+    /** The changes by which a machine has chosen folders. */
+    choices(lab: LibraryLab, machine: string, at: ChangeId): readonly ChangeId[]
     /** The rules that a machine would have if its owner typed this now. */
     after(lab: LibraryLab, machine: string, at: ChangeId, typed: Typed): readonly ModelRule[]
 }
@@ -237,22 +241,36 @@ export function createRulesModel(): RulesModel {
         return sorted
     }
 
-    function rulesOf(lab: LibraryLab, machine: string, at: ChangeId): readonly ModelRule[] {
+    const choices: RulesModel['choices'] = (lab, machine, at) => madeBy(machine, read(lab, at).history, ['hold', 'release'])
+
+    /** What each choice comes to that no other was made after, followed by itself. There are several after the machine was put back from a backup. */
+    function standing(lab: LibraryLab, machine: string, at: ChangeId): readonly (readonly ModelRule[])[] {
         const {history} = read(lab, at)
-        const writes = madeBy(machine, history, ['hold', 'release'])
-        const last = writes.filter(id => !writes.some(other => other !== id && madeOf(other).history.has(id))).sort().pop()
-        if (last === undefined) {
-            return []
-        }
-        const what = typedFor(last)
-        if (what.kind !== 'hold' && what.kind !== 'release') {
-            throw new Error(`The change ${last} is a ${madeOf(last).kind}, and a ${what.kind} was typed`)
-        }
-        const written = after(lab, machine, madeOf(last).parents[0], what)
-        const {history: seen} = madeOf(last)
-        const moves = inOrder([...history].filter(id => !seen.has(id))).flatMap(id => moveOf(id) ?? [])
-        return tidied(followed(written, moves, samples(lab, at).map(({path}) => path)))
+        const made = choices(lab, machine, at)
+        const last = made.filter(id => !made.some(other => other !== id && madeOf(other).history.has(id)))
+        return last.map(id => {
+            const what = typedFor(id)
+            if (what.kind !== 'hold' && what.kind !== 'release') {
+                throw new Error(`The change ${id} is a ${madeOf(id).kind}, and a ${what.kind} was typed`)
+            }
+            const written = after(lab, machine, madeOf(id).parents[0], what)
+            const {history: seen} = madeOf(id)
+            const moves = inOrder([...history].filter(other => !seen.has(other))).flatMap(other => moveOf(other) ?? [])
+            return tidied(followed(written, moves, samples(lab, at).map(({path}) => path)))
+        })
     }
+
+    /** Whatever any of them holds is held. Without any, that is everything. */
+    const isHeldByAny = (sets: readonly (readonly ModelRule[])[], name: LibraryPath): boolean =>
+        sets.length === 0 || sets.some(rules => isHeldBy(rules, name))
+
+    /** The same as one list. */
+    function together(sets: readonly (readonly ModelRule[])[]): readonly ModelRule[] {
+        const folders = new Map(sets.flat().map(({folder}) => [keyOf(folder), folder]))
+        return tidied([...folders.values()].map(folder => ({folder, held: isHeldByAny(sets, folder)})))
+    }
+
+    const rulesOf: RulesModel['rulesOf'] = (lab, machine, at) => together(standing(lab, machine, at))
 
     const after: RulesModel['after'] = (lab, machine, at, what) =>
         tidied(typedAfter(what.kind === 'hold' && what.only ? [] : rulesOf(lab, machine, at), what))
@@ -271,21 +289,23 @@ export function createRulesModel(): RulesModel {
         },
         unnoted: (lab, machine, at) =>
             madeBy(machine, read(lab, at).history, ['hold', 'release', 'move', 'undo', 'redo']).filter(id => !typed.has(id)),
-        rulesOf, after,
+        rulesOf, after, choices,
         belonging(lab, machine, at) {
             const key = `${machine} ${at}`
             const already = found.get(key)
             if (already) {
                 return already
             }
-            const rules = rulesOf(lab, machine, at)
-            const holds: Belonging['holds'] = name => isHeldBy(rules, name)
+            const sets = standing(lab, machine, at)
+            const holds: Belonging['holds'] = name => isHeldByAny(sets, name)
             const all = [...sampleHistories(lab, at).values()]
             const contentsOf = (wanted: boolean | null): readonly ContentHash[] =>
                 all.filter(sample => belongs(sample, holds) === wanted).flatMap(({contents}) => [...contents])
             const needed = new Set(contentsOf(true))
             const other = new Set([...needed, ...contentsOf(null)])
-            const belonging = {rules, holds, needed, idle: new Set(contentsOf(false).filter(hash => !other.has(hash)))}
+            const isUnsettled = sets.some(rules => !meanTheSame(rules, sets[0]))
+            const idle = new Set(contentsOf(false).filter(hash => !other.has(hash)))
+            const belonging = {rules: together(sets), isUnsettled, holds, needed, idle}
             found.set(key, belonging)
             return belonging
         },

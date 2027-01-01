@@ -270,7 +270,8 @@ async function run(seed: number): Promise<void> {
     await merge(last, first)
     expectSame(await last.station.shown(), await first.station.shown())
     for (const [machine, {rules, change}] of history.rulesOf(first.state)) {
-        expectSame(await first.station.journal.writtenRules(machine), {rules: rules ?? [], writtenBy: change})
+        const [inFile] = await first.station.journal.writtenRules(machine)
+        expectSame(inFile, {rules: rules ?? [], writtenBy: change})
     }
     // A machine that was away from the start gets the whole history at once.
     const away = await lab.station(`${seed}-away`)

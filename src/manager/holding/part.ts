@@ -1,7 +1,8 @@
 /** The one place that tells what belongs on a machine. */
 import {FolderMove, followMoves} from "@/manager/holding/follow"
-import {holderOf, Rules} from "@/manager/holding/rules"
+import {heldByAny, holderOf, Rules, sameRules} from "@/manager/holding/rules"
 import {Journal} from "@/manager/journal/git-journal"
+import {WrittenRules} from "@/manager/journal/written-rules"
 import {liveOf} from "@/manager/sync/contents"
 import {ChangeId, ChangeMeta, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
@@ -11,6 +12,11 @@ type Records = ReadonlyMap<SampleId, SampleRecord>
 export interface Part {
     /** Followed through the moves since they were written. */
     readonly rules: Rules
+    /**
+     * Whether rules stand side by side that do not hold the same. The machine wrote each without knowing of the others, as one can that
+     * was put back from a backup. What any of them holds is held, until the next `hold` or `release` there.
+     */
+    readonly isUnsettled: boolean
     holds(path: LibraryPath): boolean
     /** The live samples that belong there. */
     of(records: Records): readonly SampleRecord[]
@@ -19,43 +25,53 @@ export interface Part {
 /** What the journal has to tell for that. */
 export type RulesSource = Pick<Journal, 'writtenRules' | 'movesSince'>
 
-export function partWith(rules: Rules): Part {
+export function partWith(rules: Rules, isUnsettled = false): Part {
     const holds = holderOf(rules)
-    return {rules, holds, of: records => liveOf(records).filter(({path}) => holds(path))}
+    return {rules, isUnsettled, holds, of: records => liveOf(records).filter(({path}) => holds(path))}
 }
 
 /** The part of a machine that holds everything. */
 export const EVERYTHING: Part = partWith([])
 
-/**
- * The rules that a machine had written at one change, followed through the moves from then to `head` and through `more` moves
- * after those. `records` are those that the folders are then looked up in.
- */
-export async function rulesFrom(journal: RulesSource, machine: string, at: ChangeId, head: ChangeId, records: Records,
-    more: readonly FolderMove[] = []): Promise<Rules> {
-    const {rules, writtenBy} = await journal.writtenRules(machine, at)
-    if (rules.length === 0 || writtenBy === null) {
-        return []
+/** Rules as they were written, and the moves since. */
+interface Followable {
+    readonly rules: Rules
+    readonly moves: () => Promise<readonly FolderMove[]>
+}
+
+/** What rules that stand side by side come to. They are followed first, each by itself, as each has seen other moves. */
+async function partBy(written: readonly Followable[], records: Records): Promise<Part> {
+    if (written.every(({rules}) => rules.length === 0)) {
+        return EVERYTHING
     }
-    return followMoves(rules, [...await journal.movesSince(writtenBy, head), ...more], liveOf(records).map(({path}) => path))
+    const live = liveOf(records).map(({path}) => path)
+    const followed: Rules[] = []
+    for (const {rules, moves} of written) {
+        followed.push(followMoves(rules, await moves(), live))
+    }
+    return partWith(heldByAny(followed), followed.some(rules => !sameRules(rules, followed[0])))
+}
+
+/**
+ * What belongs on a machine by the rules that it had written at one change, followed through the moves from then to `head` and through
+ * `more` moves after those. `records` are those that the folders are then looked up in.
+ */
+export async function partFrom(journal: RulesSource, machine: string, at: ChangeId, head: ChangeId, records: Records,
+    more: readonly FolderMove[] = []): Promise<Part> {
+    return partBy((await journal.writtenRules(machine, at)).map(({rules, writtenBy}) =>
+        ({rules, moves: async () => [...await journal.movesSince(writtenBy, head), ...more]})), records)
 }
 
 /** What belongs on a machine at a change that is ours or was received. `records` are those of that change. */
-export async function partOf(journal: RulesSource, machine: string, head: ChangeId, records: Records): Promise<Part> {
-    return partWith(await rulesFrom(journal, machine, head, head, records))
-}
+export const partOf = (journal: RulesSource, machine: string, head: ChangeId, records: Records): Promise<Part> =>
+    partFrom(journal, machine, head, head, records)
 
-/**
- * Whether the rules that count in a merge are those of the other history: if they were written after ours, or if neither was after the
- * other and theirs has the higher ID. Of its own rules a machine lacks what others have if it was put back from a backup.
- */
-async function areTheirs(journal: Pick<Journal, 'writtenRules' | 'contains'>, machine: string, own: ChangeId, other: ChangeId): Promise<boolean> {
-    const [{writtenBy: ours}, {writtenBy: theirs}] = [await journal.writtenRules(machine, own), await journal.writtenRules(machine, other)]
-    if (ours === null || theirs === null || ours === theirs) {
-        return ours === null && theirs !== null
-    }
-    return await journal.contains(theirs, ours) || (theirs > ours && !await journal.contains(ours, theirs))
-}
+/** What is told of rules that stand side by side; null if none do. An archive holds everything, whatever its rules say. */
+export const unsettledRules = ({rules, isUnsettled}: Part, isArchive: boolean): Rules | null => isUnsettled && !isArchive ? rules : null
+
+/** Whether a machine holds everything whatever was moved, which takes no look at the samples. */
+export const holdsEverything = async (journal: Pick<Journal, 'writtenRules'>, machine: string, at: ChangeId): Promise<boolean> =>
+    (await journal.writtenRules(machine, at)).every(({rules}) => rules.length === 0)
 
 /**
  * What will belong on a machine once two histories are merged into these records. The order of moves that knew nothing of each other
@@ -66,8 +82,21 @@ export async function partOfMerged(journal: RulesSource & Pick<Journal, 'contain
     if (await journal.contains(other, own)) {
         return partOf(journal, machine, other, records)
     }
-    const [from, to] = await areTheirs(journal, machine, own, other) ? [other, own] : [own, other]
-    return partWith(await rulesFrom(journal, machine, from, from, records, await journal.movesSince(from, to)))
+    const [ours, theirs] = [await journal.writtenRules(machine, own), await journal.writtenRules(machine, other)]
+    const isIn = (writes: readonly WrittenRules[], {writtenBy}: WrittenRules): boolean => writes.some(write => write.writtenBy === writtenBy)
+
+    /** Those of one side that the other has not replaced, and how they are followed: first there, and then through what the other has moved. */
+    async function left(writes: readonly WrittenRules[], head: ChangeId, others: readonly WrittenRules[], otherHead: ChangeId): Promise<readonly Followable[]> {
+        const found: Followable[] = []
+        for (const write of writes) {
+            if (isIn(others, write) || !await journal.contains(otherHead, write.writtenBy)) {
+                const {rules, writtenBy} = write
+                found.push({rules, moves: async () => [...await journal.movesSince(writtenBy, head), ...await journal.movesSince(head, otherHead)]})
+            }
+        }
+        return found
+    }
+    return partBy([...await left(ours, own, theirs, other), ...await left(theirs.filter(write => !isIn(ours, write)), other, ours, own)], records)
 }
 
 /** The folder that a change moves which is still to be made: it is moved back by the undo or redo of what moved it. */
@@ -84,8 +113,7 @@ async function moveOf(journal: Pick<Journal, 'changes' | 'movesSince'>, {moved, 
 /** What will belong on a machine once the change with this metadata is made after `head`, which leaves these records. */
 export async function partOnce(journal: RulesSource & Pick<Journal, 'changes'>, machine: string, head: ChangeId, meta: ChangeMeta,
     records: Records): Promise<Part> {
-    const {rules} = await journal.writtenRules(machine, head)
-    return rules.length === 0 ? EVERYTHING : partWith(await rulesFrom(journal, machine, head, head, records, await moveOf(journal, meta)))
+    return await holdsEverything(journal, machine, head) ? EVERYTHING : partFrom(journal, machine, head, head, records, await moveOf(journal, meta))
 }
 
 /** The records of what belongs there, for whoever asks for a sample by its ID. */

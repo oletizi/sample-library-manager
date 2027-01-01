@@ -79,7 +79,8 @@ export function createHolders(fleet: Fleet, random: Random, owners: Owners): Hol
             // Such as one that a sync has brought the move of.
             return 'NOT_FOUND'
         }
-        if (meanTheSame(rules, fleet.rules.after(lab, lab.id, head, typed))) {
+        // Where choices stand side by side, the same once more settles that.
+        if (meanTheSame(rules, fleet.rules.after(lab, lab.id, head, typed)) && !fleet.rules.belonging(lab, lab.id, head).isUnsettled) {
             return 'NOTHING_TO_DO'
         }
         const leaving = new Set(leavingBy(station, typed).map(({id}) => id))

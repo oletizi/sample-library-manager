@@ -12,10 +12,11 @@ import {batchObjects, Git} from "@/manager/journal/git"
  *   `holdings/<ID of the machine>`. A machine that holds everything has no such file;
  * - who may write rules: a `hold` or `release`, which alters the file of its own machine and nothing else. It counts
  *   as writing them also if they stay the same;
- * - which rules of a machine count: of its `hold` and `release` changes that no other of them came after, those of the
- *   one with the highest ID (journal/written-rules.ts). There are several only if the machine did not know of all that
- *   it had written, as when it was put back from a backup. A merge has the file as that change left it, even if neither
- *   of its parents has it so (merge/merge-holdings.ts, journal/merged-rules-check.ts);
+ * - which rules of a machine count: those of all its `hold` and `release` changes that no other of them came after
+ *   (journal/written-rules.ts). There are several only if the machine did not know of all that it had written, as when it
+ *   was put back from a backup. Then it holds what any of them holds (holding/part.ts);
+ * - which of these a merge has in the file of that machine: those of the one with the highest ID, as that change left
+ *   them, even if neither parent has them so (merge/merge-holdings.ts, journal/merged-rules-check.ts);
  * - how rules follow folders that were moved since they were written, as every machine works that out itself for all of
  *   them (holding/follow.ts): which moves count, and in which order (journal/moves.ts, journal/order.ts). A `move` says
  *   what it moved where. An `undo` or `redo` moves back what the change in its `target` moved, unless it has a path.

@@ -286,7 +286,7 @@ export class JournalReader {
         return readSide(this.git, head, other)
     }
 
-    async writtenRules(machine: string, at?: ChangeId): Promise<WrittenRules> {
+    async writtenRules(machine: string, at?: ChangeId): Promise<readonly WrittenRules[]> {
         if (at !== undefined) {
             await this.requireChanges(at)
         }

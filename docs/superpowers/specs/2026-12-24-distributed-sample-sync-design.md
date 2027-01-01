@@ -169,7 +169,7 @@ Each machine's choice of folders is itself recorded in the journal. All machines
 
 The choice is a list of rules. Each names a folder, or the whole library, and says whether it is held. For a sample, the rule with the longest folder above it counts. A machine without rules holds everything. Rules are for folders only: naming a single sample is refused, with its folder as the advice.
 
-An archive has no rules, as it holds everything. `hold` and `release` are refused on an archive, and `machine --archive` is refused while the machine has rules.
+An archive has no rules, as it holds everything. `hold` and `release` are refused on an archive, and `machine --archive` is refused while the machine has rules, or choices of folders that stand side by side (see below).
 
 What the rules mean for samples and folders:
 
@@ -179,6 +179,7 @@ What the rules mean for samples and folders:
 - When in doubt, more is held and not less. If two machines moved a held folder to two places, both are held. If it was a released folder, it stays released at one of them and is held at the other, even if all its samples ended there.
 - A released folder keeps its rule when another one takes its old name. If that new folder is moved in its turn, it does not take the rule along.
 - One folder has one rule. If a released folder ends at a folder that has samples of its own, those are released too, unless a rule that holds ends there as well. This happens if two machines work at the same time, through the API, or on one machine: a folder is deleted, a released one is moved to its place, and the deletion is undone. Nothing leaves the library, and `hold` brings the files back.
+- A machine that is put back from a backup can choose folders again before it hears of what it had chosen after that backup. Then no choice came after the other, and both stand side by side. A sample is held if any of them holds it, each followed through the moves made since it was written. That is the same on every machine and in whatever order histories are merged. `sync` and `status` tell it on the machine concerned, with the folders that are held now. Its next `hold` or `release` starts from that and ends it. In the journal the file of the machine has the rules of the change with the highest ID, which says nothing about what is held.
 - Folders exist only through the samples in them, so empty folders are not kept.
 
 `release` removes files from this machine, never from the library. It is refused if there are unrecorded edits below the folder. Otherwise it works at once, also without a network, and frees the space later: the files leave the sample folder, and the stored audio stays until a `sync` reaches an archive that confirms it. The archive reads its copy and checks the hash in that same `sync`; what it confirmed earlier is not enough. If an archive that is asked turns out to use the same store folder as this machine, that `sync` removes nothing, whatever other archives confirm, and says so. The audio of a sample that was moved to a place that is not held goes in the same way. `status` tells how much is waiting to go. Audio is kept while any other held sample uses it.

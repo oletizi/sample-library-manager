@@ -31,6 +31,6 @@ export function planChoice(folders: readonly LibraryPath[], machine: string, {re
         return name
     })
     const operation: Holding = {kind: 'hold', folders: [...new Set(spelled)], only: true}
-    const {delta, affected} = holdingDelta(operation, machine, {records, part, isArchive: false, folder})
+    const {delta, affected} = holdingDelta(operation, machine, {records, part, isArchive: false, folder}, [])
     return {delta, meta: {version: 1, kind: 'hold', machine, summary: summaryOf(operation, operation.folders, affected)}}
 }

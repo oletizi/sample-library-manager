@@ -7,7 +7,7 @@ import path from "node:path"
 import {BlobStore} from "@/manager/blob-store"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, mapLimited} from "@/manager/files"
-import {Part, partOf, RulesSource} from "@/manager/holding/part"
+import {holdsEverything, Part, partOf, RulesSource} from "@/manager/holding/part"
 import {Journal} from "@/manager/journal/git-journal"
 import {SampleVersions} from "@/manager/journal/journal-reader"
 import {Layout, statsIfAny} from "@/manager/layout"
@@ -41,7 +41,7 @@ export interface LibraryAt extends ShownSamples {
 
 /** Whether there can be anything of the library that this machine does not need. An archive needs all of it, whatever its rules say. */
 export async function holdsAll({layout, machine, journal}: Pick<LeavingDeps, 'layout' | 'machine' | 'journal'>, at: ChangeId): Promise<boolean> {
-    return (await loadMachine(layout.machine)).archive || (await journal.writtenRules(machine, at)).rules.length === 0
+    return (await loadMachine(layout.machine)).archive || holdsEverything(journal, machine, at)
 }
 
 async function readLibrary({machine, journal}: LeavingDeps, head: ChangeId): Promise<LibraryAt> {
@@ -181,8 +181,9 @@ async function askAll(sessions: readonly Asking[], contents: readonly Content[])
 
 /**
  * The last step of a sync, by whoever holds `sync.lock`. Has the archives among these machines read what may go, and lets go of what at
- * least one of them confirms, unless one of them turns out to have the store folder of this machine. That can take hours, in which the owner can work here, so what may go is found anew afterwards, and
- * nothing goes that was not to go before as well. Only that second look and the removal need the library's lock.
+ * least one of them confirms, unless one of them turns out to have the store folder of this machine. That can take hours, in which the
+ * owner can work here, so what may go is found anew afterwards, and nothing goes that was not to go before as well. Only that second look
+ * and the removal need the library's lock.
  * `known` is what the sync has read of the library. It only serves to say what to ask for.
  */
 export async function letGo(deps: LettingGoDeps, sessions: readonly Asking[], known?: LibraryAt): Promise<LetGo> {

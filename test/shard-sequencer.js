@@ -35,6 +35,7 @@ const SLOW = new Map([
     ['test/integration/sync/sync-damaged.test.ts', 150],
     ['test/scale/scale.test.ts', 150],
     ['test/integration/sync/leaving.test.ts', 130],
+    ['test/integration/sync/rules-apart.test.ts', 130],
     ['test/integration/sync/leaving-care.test.ts', 150],
     ['test/integration/sync/leaving-killed.test.ts', 170],
     ['test/integration/sync/shared-store.test.ts', 80],

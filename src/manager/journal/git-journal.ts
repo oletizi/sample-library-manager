@@ -81,10 +81,11 @@ export interface Journal {
     side(head: ChangeId, other: ChangeId): Promise<Side>
 
     /**
-     * What a machine wrote last in the history of `at`, and the change that did; `rules` is empty if it holds everything.
+     * The rules that a machine wrote in the history of `at`, without those that it replaced later. Empty if it never wrote any. There are
+     * several if it wrote some without knowing of the others: what it holds then is told by holding/part.ts. The one in its file is first.
      * `at` is ours or was received, and is the head if it is not given.
      */
-    writtenRules(machine: string, at?: ChangeId): Promise<WrittenRules>
+    writtenRules(machine: string, at?: ChangeId): Promise<readonly WrittenRules[]>
 
     /**
      * The moves that `head` leads to and `known` does not, each after those that it was made after. Of moves that knew
@@ -229,7 +230,7 @@ export class GitJournal implements Journal {
         return this.reader.side(head, other)
     }
 
-    writtenRules(machine: string, at?: ChangeId): Promise<WrittenRules> {
+    writtenRules(machine: string, at?: ChangeId): Promise<readonly WrittenRules[]> {
         return this.reader.writtenRules(machine, at)
     }
 

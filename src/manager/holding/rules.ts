@@ -71,6 +71,13 @@ export function withHeld(rules: Rules, folders: readonly LibraryPath[], held: bo
     return normaliseRules([...others, ...folders.map(folder => ({folder, held}))])
 }
 
+/** The rules by which a path is held if any of these holds it. */
+export function heldByAny(all: readonly Rules[]): Rules {
+    const holders = all.map(holderOf)
+    // Between two folders that any of them names, nothing changes in any of them.
+    return normaliseRules(all.flat().map(({folder}) => ({folder, held: holders.some(holds => holds(folder))})))
+}
+
 /** The rules of a machine that holds these folders and nothing else. */
 export function onlyHeld(folders: readonly LibraryPath[]): Rules {
     return withHeld([{folder: '', held: false}], folders, true)

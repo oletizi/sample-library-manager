@@ -323,8 +323,8 @@ describe('what a sync sends', () => {
         }
         for (const machine of [laptop, studio, attic]) {
             const journal = await machine.journal()
-            expect((await journal.writtenRules(laptop.id)).rules).toEqual(RELEASED_DRUMS)
-            expect((await journal.writtenRules(studio.id)).rules).toEqual([])
+            expect((await journal.writtenRules(laptop.id)).map(({rules}) => rules)).toEqual([RELEASED_DRUMS])
+            expect(await journal.writtenRules(studio.id)).toEqual([])
         }
         // They are about the laptop alone.
         expect([studio.snapshot(), attic.snapshot(), laptop.snapshot()]).toEqual([FILES, FILES, BASS])

@@ -8,7 +8,7 @@ import {FreeBytes, freeBytesOf, sweepStaging} from "@/manager/file-cloner"
 import {deviceOf} from "@/manager/files"
 import {createLog, LogFilter} from "@/manager/history-log"
 import {partAfter, withEffect} from "@/manager/holding/effect"
-import {EVERYTHING, Part, partOf, recordsHere} from "@/manager/holding/part"
+import {EVERYTHING, holdsEverything, Part, partOf, recordsHere} from "@/manager/holding/part"
 import {HeldLibrary, holdingDelta, isHolding, planHolding, requireNoRules} from "@/manager/holding/planner"
 import {noUndoOf} from "@/manager/holding/reversal"
 import {requireRoomToPlace} from "@/manager/holding/room"
@@ -325,7 +325,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         const read = await audio.require(records, deltas, part)
         // Before anything is stored, and with the role as it is now, as this machine can have become an archive since the plan was made.
         const library = await heldLibrary(records, part)
-        const held = isHolding(operation) ? holdingDelta(operation, machine.id, library) : null
+        const held = isHolding(operation) ? holdingDelta(operation, machine.id, library, await journal.writtenRules(machine.id, head)) : null
         const result = new Map(records)
         deltas.forEach(({after}) => result.set(after.id, after))
         const next = await partAfter(plan, head, result, library, journal)
@@ -403,8 +403,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
         holding: async () => {
             await requireLibrary(layout)
             // Most machines have no rules, and then the samples need not be read to follow them.
-            const {rules} = await journal.writtenRules(machine.id, await journal.head())
-            return rules.length === 0 ? [] : (await partNow()).part.rules
+            return await holdsEverything(journal, machine.id, await journal.head()) ? [] : (await partNow()).part.rules
         },
         list: async name => {
             const wanted = name === undefined || name === '' ? '' : toLibraryPath(name)
@@ -447,7 +446,7 @@ function createLibrary(parts: Parts, deps: LibraryDeps): {library: SampleLibrary
             // So that no sync goes on with the role that it began with while this changes it.
             await withLock(layout.syncLock, "changing this machine's role", async () => {
                 if (archive) {
-                    requireNoRules((await partNow()).part.rules, folder)
+                    requireNoRules((await partNow()).part, folder)
                 }
                 await saveMachine(layout.machine, {...await loadMachine(layout.machine), archive})
             })
