@@ -112,7 +112,7 @@ describe('the space that a join needs', () => {
         const error = await refusal(join(machines, laptop, studio, {audioFrom: old}, {runner: noSharing, freeBytes: leaving(GIB + 11)}))
         expect(error).toMatchObject({code: 'NO_SPACE', message: expect.stringContaining('not enough space')})
         expect(below(path.join(laptop.data, 'store'))).toEqual([])
-        const {report, taken} = await join(machines, laptop, studio, {audioFrom: old}, {runner: noSharing})
+        const {report, taken} = await join(machines, laptop, studio, {audioFrom: old}, {runner: noSharing, freeBytes: leaving(2 ** 40)})
         expect([taken?.files, outcomeOf(report, studio).audioFetched]).toEqual([3, 0])
         await expectSame(FILES, studio, laptop)
         expect(leftBeside(laptop)).toEqual(memberNames(laptop).filter(name => name !== 'config.json'))

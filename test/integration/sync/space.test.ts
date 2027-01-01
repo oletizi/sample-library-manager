@@ -23,6 +23,8 @@ afterAll(async () => {
 const GIB = 1024 ** 3
 /** Every file alone, so that what is there twice while it arrives is less than the folder needs. */
 const limits = {transfer: {files: 1, bytes: 1024, idleS: 120}}
+/** For a join alone. With the real free space of the disk, whatever other programs free at that moment looks like sharing on macOS. */
+const JOINING = {runner: noSharing, freeBytes: leaving(2 ** 40), limits}
 /** What a machine without shared blocks has, with so much more than 1 GiB free. */
 const having = (more: number) => ({runner: noSharing, freeBytes: leaving(GIB + more), limits})
 
@@ -37,7 +39,7 @@ async function connectTo(from: LabMachine, to: LabMachine, more: number): Promis
 async function joined(): Promise<{studio: LabMachine; laptop: LabMachine}> {
     const studio = await lab.machine('studio')
     const laptop = lab.newcomer('laptop')
-    await join(machines, laptop, studio, {}, {runner: noSharing, limits})
+    await join(machines, laptop, studio, {}, JOINING)
     return {studio, laptop}
 }
 
@@ -84,7 +86,7 @@ it('a sync counts what is stored and not yet placed too, and nothing that is in 
 it('a sync that is to fetch new audio counts each sample that has it', async () => {
     const studio = await lab.machine('studio')
     const laptop = lab.newcomer('laptop')
-    await join(machines, laptop, studio, {}, {runner: noSharing, limits})
+    await join(machines, laptop, studio, {}, JOINING)
     await add(studio, 'Hats/open.wav', 'open')
     await add(studio, 'More/open.wav', 'open')
     expect(outcomeOf(await lab.sync(laptop, {}, having(11)), studio).problem).toContain('needs 12 bytes')
@@ -95,7 +97,7 @@ it('a sync that is to fetch new audio counts each sample that has it', async () 
 it('a sync counts and fetches nothing that does not belong here', async () => {
     const studio = await lab.machine('studio')
     const laptop = lab.newcomer('laptop')
-    await join(machines, laptop, studio, {}, {runner: noSharing, limits})
+    await join(machines, laptop, studio, {}, JOINING)
     await doOn(laptop, {kind: 'release', folders: ['Drums']})
     await add(studio, 'Drums/ride.wav', 'ride')
     await doOn(studio, {kind: 'move', from: 'Drums', to: 'Kit'})
