@@ -15,6 +15,7 @@ import {findMisshown} from "@/manager/merge/show"
 import {loadMachine} from "@/manager/machine-file"
 import {followedIn} from "@/manager/skipped-files"
 import {loadPeers} from "@/manager/sync/peers"
+import {ArchivesWord, wordOfArchives} from "@/manager/sync/sharing"
 import {CommandRunner} from "@/manager/process"
 import {ChangeId, ContentHash, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {hashIfReadable, hiddenBy} from "@/manager/unreadable"
@@ -34,6 +35,8 @@ export interface CheckReport {
     readonly damagedList: string | null
     /** Contents of live samples that belong on this machine, and that the store lacks. */
     readonly missing: readonly ContentHash[]
+    /** Those of `missing` that an archive said at the last sync with it that it has. The next sync that reaches it brings them. */
+    readonly awaited: readonly ContentHash[]
     /**
      * Contents that the store lacks and that only older versions or deleted samples need. What only samples have that do not
      * belong on this machine is told of nowhere: it need not be here.
@@ -43,6 +46,10 @@ export interface CheckReport {
     readonly damaged: readonly ContentHash[]
     /** Live samples that belong here whose current content is missing or damaged. */
     readonly affected: readonly LibraryPath[]
+    /** Those of `affected` whose audio is `awaited`. */
+    readonly toFetch: readonly LibraryPath[]
+    /** If anything is missing: what to know of the lists of what archives have, if they cannot be read. What was on one is not `awaited`. */
+    readonly archivedLists: readonly string[]
     /** Where the journal has problems, the other findings may be incomplete. */
     readonly journal: readonly string[]
     /** Samples that the library has otherwise than its own history and conflicts would show them. */
@@ -76,6 +83,7 @@ export interface CheckDeps {
 }
 
 const FILES_AT_ONCE = 8
+const NO_WORD: ArchivesWord = {confirmed: new Set(), troubles: []}
 
 interface Belonging {
     readonly live: readonly SampleRecord[]
@@ -240,14 +248,20 @@ export async function checkLibrary(deps: CheckDeps): Promise<CheckReport> {
     const bad = new Set([...lacking, ...damaged])
     const isLive = new Set(live.map(record => record.content.hash))
     const missing = lacking.filter(hash => isLive.has(hash))
-    const oldVersions = lacking.filter(hash => !isLive.has(hash) )
+    const oldVersions = lacking.filter(hash => !isLive.has(hash))
     const {needsEveryVersion, machines} = await readRole(layout)
+    const {confirmed, troubles} = missing.length === 0 ? NO_WORD : await wordOfArchives(layout, deps.machine)
+    const awaited = missing.filter(hash => confirmed.has(hash))
+    const isAwaited = new Set(awaited)
+    const pathsWith = (some: ReadonlySet<ContentHash>): readonly LibraryPath[] =>
+        live.filter(({content}) => some.has(content.hash)).map(({path: name}) => name).sort()
     const wrong = [missing, machines, needsEveryVersion ? oldVersions : [], damaged, unreadable, problems, contradictions, mismatched]
     return {
         ok: wrong.every(found => found.length === 0) && (sharesBlocks || !deps.sharesBlocks),
-        needsEveryVersion, machines, damagedList, missing, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
+        needsEveryVersion, machines, damagedList, missing, awaited, oldVersions, damaged, journal: [...problems, ...contradictions], mismatched,
         edited, absent, unreadable, sharesBlocks,
         ...await waitingWithout(bad),
-        affected: live.filter(record => bad.has(record.content.hash)).map(record => record.path).sort(),
+        // What is wrong with the list of machines is told in `machines`.
+        affected: pathsWith(bad), toFetch: pathsWith(isAwaited), archivedLists: machines.length > 0 ? [] : troubles,
     }
 }

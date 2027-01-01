@@ -112,5 +112,5 @@ export async function importFolder(context: Context, library: SampleLibrary): Pr
     const laterNow = await stillLater(library, later)
     const isWhole = skipped.length + kept.length + missing.length + toFetch.length === 0 && after?.allHeld === true
     const stored = after === null ? comparison.notHeld.length : comparison.notHeld.length - after.notHeld.length
-    return done({...result, later: laterNow}, ['', ...importedLines(result, stored, laterNow, folder)], isWhole ? 0 : 4)
+    return done({...result, later: laterNow}, ['', ...importedLines(result, plan, stored, laterNow, folder)], isWhole ? 0 : 4)
 }

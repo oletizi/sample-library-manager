@@ -25,7 +25,7 @@ const FILES_AT_ONCE = 8
 /** For one plan or one change, so that all of it goes by the same word of the archives. That is read only if something is not here. */
 export interface NeededAudio {
     /**
-     * Refuses a change that brings back audio which is neither sound here nor confirmed by an archive. What is here is read for that.
+     * Refuses a change that brings back audio which is neither sound here nor on an archive, as far as that said at the last sync. What is here is read for that.
      * Gives what was read. `part` is what belongs on this machine.
      */
     require(records: Records, deltas: readonly SampleDelta[], part: Part): Promise<readonly ContentHash[]>
@@ -59,7 +59,7 @@ export const recordsNothing = ({operation, deltas, ingests}: SeenPlan): boolean 
 function requireAudio(missing: readonly LibraryPath[], damaged: readonly LibraryPath[], isAway: boolean, troubles: readonly string[]): void {
     const of = (names: readonly LibraryPath[]): string => `${samples(names.length)}, such as ${JSON.stringify(names[0])}`
     const reasons = [
-        ...missing.length === 0 ? [] : [`This needs audio that is not on this machine, of ${of(missing)}, and no archive has confirmed that it has it`],
+        ...missing.length === 0 ? [] : [`This needs audio that is not on this machine, of ${of(missing)}, and no archive said at the last sync that it has it`],
         ...damaged.length === 0 ? [] : [`This needs stored audio that is damaged, of ${of(damaged)}. First have all damage found with: `
             + 'sample-library check'],
     ]

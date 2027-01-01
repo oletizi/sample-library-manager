@@ -157,7 +157,7 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     // With --json nothing was listed before, so the result tells what cannot be undone.
     const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
     const isFetched = operation.kind === 'hold' && result.missing.length > 0
-    return done(value, [...resultLines(result, plan.settles.length, isHolding(operation) || result.affected > 0), ...skippedLines(result),
+    return done(value, [...resultLines(result, plan, plan.settles.length, isHolding(operation) || result.affected > 0), ...skippedLines(result),
         ...isFetched ? [FETCHED_BY_SYNC] : []], isPartial ? 4 : 0)
 }
 

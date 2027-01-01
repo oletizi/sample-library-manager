@@ -1,5 +1,6 @@
 /** How results are put into words, or into JSON. */
 import path from "node:path"
+import {isDeepStrictEqual} from "node:util"
 import {quoted} from "@/cli/args"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictGroups, conflictLines} from "@/cli/conflict-lines"
@@ -133,13 +134,18 @@ export function previewLines(lines: readonly string[], skipped: readonly Skip[])
     return [...shortened(lines).map(line => `  ${line}`), ...group('Would be left out', skipLines(skipped), true)]
 }
 
-/** What only an archive has, of a plan and of what came of it. */
-export const toFetchLines = ({toFetch}: Pick<ApplyResult, 'toFetch'>): string[] =>
-    group('The audio of these is not on this machine, but an archive has confirmed that it has it. The next sync that reaches it puts them in '
-        + 'place; until then their place in the folder stays as it is: sample-library sync', toFetch, true)
+/** The list that this rests on is from the last sync with each archive, which goes by the names and sizes of its stored files. */
+const ARCHIVE_HAS = 'The audio of these is not on this machine, but an archive said at the last sync with it that it has it. The next sync that '
+    + 'reaches it puts them in place; until then their place in the folder stays as it is: sample-library sync'
 
-/** `settled` is how many conflicts the change settled. What a hold or release records need not affect a sample. */
-export function resultLines(result: ApplyResult, settled = 0, isRecorded = result.affected > 0): string[] {
+/** What only an archive has, of a plan and of what came of it. */
+export const toFetchLines = ({toFetch}: Pick<ApplyResult, 'toFetch'>): string[] => group(ARCHIVE_HAS, toFetch, true)
+
+/**
+ * `told` is the plan whose samples to be fetched were listed already. `settled` is how many conflicts the change settled. What a hold or
+ * release records need not affect a sample.
+ */
+export function resultLines(result: ApplyResult, told: Pick<Plan, 'toFetch'>, settled = 0, isRecorded = result.affected > 0): string[] {
     const {change, affected, skipped, kept, missing} = result
     return [
         settled > 0 ? `Done: change ${short(change)}, ${conflictCount(settled)} settled.`
@@ -148,7 +154,7 @@ export function resultLines(result: ApplyResult, settled = 0, isRecorded = resul
         ...group('Left as they were in the folder: another file or an edit is there, the file is locked, in a '
             + 'read-only folder or cannot be read, or the path is too long for this disk (see status)', kept),
         ...group('The stored audio is missing, so these were not written (see check)', missing),
-        ...toFetchLines(result),
+        ...isDeepStrictEqual(told.toFetch, result.toFetch) ? [] : toFetchLines(result),
     ]
 }
 
@@ -274,14 +280,15 @@ const DAMAGED = 'Stored audio that is damaged or unreadable; to fetch it from a 
 
 export function checkLines(report: CheckReport): string[] {
     const {
-        ok, needsEveryVersion, machines, damagedList, missing, oldVersions, damaged, affected, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
+        ok, needsEveryVersion, machines, damagedList, archivedLists, missing, awaited, oldVersions, damaged, affected, toFetch, journal, mismatched, edited, absent, waiting, tooLong, lastCopies, unreadable, sharesBlocks,
     } = report
     const isAsRecorded = edited.length + absent.length + waiting.length === 0
     const isTooLong = new Set(tooLong)
     const isLost = new Set(affected)
     // The next change does not put one back whose path is too long, or whose audio is not there.
-    const gone = absent.filter(name => !isTooLong.has(name))
-    const told = new Set([...edited, ...absent, ...tooLong])
+    const [isAwaited, isToFetch] = [new Set(awaited), new Set(toFetch)]
+    const gone = absent.filter(name => !isTooLong.has(name) && !isToFetch.has(name))
+    const told = new Set([...edited, ...absent, ...tooLong, ...toFetch])
     const isHidden = hiddenBy(unreadable.map(name => ({path: name})))
     // One without its audio does not come back when the file can be read.
     const isBehind = (name: LibraryPath): boolean => isHidden(name) !== undefined && !isLost.has(name)
@@ -290,9 +297,10 @@ export function checkLines(report: CheckReport): string[] {
         : isAsRecorded ? 'Everything is in order.' : 'The stored audio and the history are in order.'
     return [
         headline,
-        ...group('Stored audio that is missing', missing),
+        ...toFetchLines(report),
+        ...group('Stored audio that is missing', missing.filter(hash => !isAwaited.has(hash))),
         ...group(DAMAGED, damaged),
-        ...group('Samples affected by that', affected),
+        ...group('Samples affected by that', affected.filter(name => !isToFetch.has(name))),
         ...skippedByImport(damaged.length === 0 ? [] : affected),
         ...group(needsEveryVersion ? OLD_LOST : OLD_AWAY, oldVersions, !needsEveryVersion),
         ...group('Problems in the history', journal),
@@ -306,6 +314,7 @@ export function checkLines(report: CheckReport): string[] {
         ...group(BEHIND, late.filter(isBehind), true),
         ...group(WAITING, late.filter(name => !isBehind(name)), true),
         ...group(LAST_COPIES, lastCopies, true),
+        ...archivedLists,
         ...noteLines(damagedList),
         ...sharesBlocks ? [] : ['The disk does not share space between copies.'],
     ]

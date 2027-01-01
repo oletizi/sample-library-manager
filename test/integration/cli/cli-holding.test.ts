@@ -112,7 +112,7 @@ it('what only an archive has is told as to be fetched, before a change and after
     await saveArchived({archived: path.join(data, 'archived')}, id, new Set(Object.values(FILES).map(hashOf)))
     await lab.ok('release', 'Drums')
     forget({data}, 'kick', 'snare')
-    const told = ['The audio of these is not on this machine, but an archive has confirmed that it has it. The next sync that reaches it puts '
+    const told = ['The audio of these is not on this machine, but an archive said at the last sync with it that it has it. The next sync that reaches it puts '
         + 'them in place; until then their place in the folder stays as it is: sample-library sync (1):', '  Bass/kick.wav'].join('\n')
 
     const dry = await lab.ok('mv', 'Drums/kick.wav', 'Bass/kick.wav', '--dry-run')
@@ -121,12 +121,33 @@ it('what only an archive has is told as to be fetched, before a change and after
     const moved = await lab.cli('mv', 'Drums/kick.wav', 'Bass/kick.wav')
     // As with all else that is not in the folder yet.
     expect(moved.code).toBe(4)
-    expect(moved.out.split(told)).toHaveLength(3)
+    // Once: what was told before the change is not told again after it, if it is the same.
+    expect(moved.out.split(told)).toHaveLength(2)
+    expect(moved.out).toMatch(/Done: change \w+, 1 sample\.$/)
     expect(moved.out).not.toMatch(/missing|see check/)
     expect(lab.snapshot()).toEqual(BASS)
 
+    // It is missing, but not lost, and check says what brings it.
+    const checked = await lab.cli('check')
+    expect(checked.code).toBe(1)
+    expect(checked.out).toContain(told)
+    expect(checked.out).not.toMatch(/Stored audio that is missing|cannot be put back|the next change puts them back|Samples affected/)
+    expect(JSON.parse((await lab.cli('check', '--json')).out)).toMatchObject(
+        {ok: false, missing: [hashOf('kick')], awaited: [hashOf('kick')], affected: ['Bass/kick.wav'], toFetch: ['Bass/kick.wav'], archivedLists: []})
+    // What no archive has is told apart from it.
+    forget({data}, 'sub')
+    await saveArchived({archived: path.join(data, 'archived')}, id, new Set(['kick', 'snare'].map(hashOf)))
+    const both = await lab.cli('check')
+    expect(both.out).toContain(told)
+    expect(both.out).toContain(`Stored audio that is missing (1):\n  ${hashOf('sub')}\n`)
+    expect(both.out).toContain('Samples affected by that (1):\n  Bass/sub.wav')
+    fs.writeFileSync(path.join(data, 'archived', id), 'no list')
+    expect((await lab.cli('check')).out).toMatch(/Stored audio that is missing \(2\)[^]*The list of what an archive has confirmed to have could not be read/)
+    await saveArchived({archived: path.join(data, 'archived')}, id, new Set(Object.values(FILES).map(hashOf)))
+    fs.writeFileSync(storedFile({data}, 'sub'), 'sub')
+
     const removed = await lab.ok('rm', 'Bass/kick.wav')
-    expect(removed).not.toContain('an archive has')
+    expect(removed).not.toContain('an archive said')
     const change = await lastChange()
     const undone = await lab.cli('undo', change, '--json')
     expect([undone.code, JSON.parse(undone.out)]).toMatchObject([4, {affected: 1, missing: [], toFetch: ['Bass/kick.wav']}])

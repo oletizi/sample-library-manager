@@ -105,7 +105,7 @@ export function comparisonLines({comparison, deltas, sources}: Plan & {readonly 
 
 /** `isLacking` says whether there are files that an import can still take in. */
 function archiveLine({allHeld, notArchived, isArchive, notInOtherArchives: others}: Comparison, isLacking: boolean): string {
-    const confirmed = `has confirmed that it has the audio of ${allHeld ? 'all of them too' : 'all files that could be read'}.`
+    const confirmed = `said at the last sync that it has the audio of ${allHeld ? 'all of them too' : 'all files that could be read'}.`
     if (!isArchive) {
         return notArchived === null ? 'No archive is known, so no other machine is sure to keep this audio.'
             : notArchived > 0 ? `No archive has confirmed the audio of ${files(notArchived)} of these yet; run: sample-library sync`
@@ -169,10 +169,10 @@ export function laterLines({placed, broughtBack}: Later, isDone: boolean): strin
     ]
 }
 
-/** `stored` is how many files had no sound stored copy of their audio before. */
-export function importedLines(result: ApplyResult, stored: number, later: Later, folder: string): string[] {
+/** `stored` is how many files had no sound stored copy of their audio before. `told` is as for `resultLines`. */
+export function importedLines(result: ApplyResult, told: Pick<Plan, 'toFetch'>, stored: number, later: Later, folder: string): string[] {
     const {affected, comparison, notCompared, kept, missing, toFetch} = result
-    const [first, ...others] = resultLines(result)
+    const [first, ...others] = resultLines(result, told)
     return [
         affected > 0 ? first : stored > 0 ? `Nothing was recorded. The audio of ${files(stored)} was stored.` : 'Nothing was changed.',
         ...others,
