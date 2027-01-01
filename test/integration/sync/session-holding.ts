@@ -211,8 +211,9 @@ export function holdingSyncs({fleet, random, owners, holders, names, note, tell,
             const isTwice = random.chance(0.5)
             if (isTwice) {
                 // The archive knows now which copy is damaged, and gets a sound one if there is any here.
-                await sync(from, [archive])
-                expect({mended: !mayGo || where.includes(from) || storeIn(storesOf(fleet), archive).get(hash)?.isSound}).toEqual({mended: true})
+                // One that was put back to an earlier copy is first told to sync on the archive, and then nothing is asked.
+                const trouble = await sync(from, [archive])
+                expect({mended: !mayGo || trouble > 0 || where.includes(from) || storeIn(storesOf(fleet), archive).get(hash)?.isSound}).toEqual({mended: true})
             }
             return `${names([from])} syncs after that${isTwice ? ' twice' : ''}`
         },

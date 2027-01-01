@@ -55,7 +55,7 @@ export interface Judged {
 /**
  * Compares the folder with what of the library belongs there. A sample may only be absent if its audio is `lost`, if its owner has removed the file, if something
  * that the owner has not recorded is an edit of it or in its way, as what other programs left can be, or if its file is the last sound
- * copy of what it had, as the stored one is damaged. The file of such a sample can stay where it was, and be in the way of others.
+ * copy of what it had, as the stored one is damaged or not there. The file of such a sample can stay where it was, and be in the way of others.
  */
 export function judgeFolder({lab, known: {own, removed, damaged, metadata}}: Station, {rules}: Pick<Fleet, 'rules'>, lost: ReadonlySet<ContentHash>,
                             before: ReadonlyMap<LibraryPath, OwnFile> = own): Judged {
@@ -95,6 +95,15 @@ export function judgeFolder({lab, known: {own, removed, damaged, metadata}}: Sta
         // Also that of a sample which is deleted by now.
         found.delete(at)
         inTheWay.push(at)
+    }
+    // What is not held leaves the folder only if its audio is in the store. It can be missing there if the machine was put back to before an edit
+    // was recorded, and then hears of that change from others: the file is the only copy here, so it stays and is told of.
+    for (const {id, path: at} of samples(lab).filter(({path: name}) => !holds(name))) {
+        const hash = found.get(at)
+        if (hash !== undefined && store.get(hash)?.isSound !== true && [...versionsOf(lab, id)].includes(hash)) {
+            found.delete(at)
+            inTheWay.push(at)
+        }
     }
     for (let more = true; more;) {
         const still = absent.filter(sample => !edited.has(sample.id) && !inTheWay.some(at => touches(at, sample.path)))
