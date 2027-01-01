@@ -6,11 +6,11 @@ import {ManagerError} from "@/manager/errors"
 import {CONTENT_HASH} from "@/manager/record"
 import {Adoption} from "@/manager/sync/adoption"
 import {isIdentity} from "@/manager/sync/peers"
-import {Hello} from "@/manager/sync/types"
-import {Content} from "@/manager/types"
+import {Hello, MachineIdentity} from "@/manager/sync/types"
+import {Content, ContentHash} from "@/manager/types"
 
 /** Another number means that the other side is asked, or answers, in another way than told here. */
-export const PROTOCOL = 1
+export const PROTOCOL = 2
 /** The format of our journals, as it is told to others. */
 export const OUR_FORMAT = FORMAT.trim()
 
@@ -43,6 +43,17 @@ export interface AcceptAnswer {
 /** What to answer to `adopt`. The count is there for the same reason as with `lacking`. */
 export interface AdoptAnswer extends Adoption {
     readonly asked: number
+}
+
+/** What to answer to `confirm`. The count is there for the same reason as with `lacking`. */
+export interface ConfirmAnswer {
+    readonly asked: number
+    /** As it is now, so that a role that was taken away meanwhile counts. */
+    readonly machine: MachineIdentity
+    /** Whether the file that shows it is in the store there too, so that both machines have only one store. Then nothing is sound. */
+    readonly sharesStore: boolean
+    /** Read just now, with the right hash and size. */
+    readonly sound: readonly ContentHash[]
 }
 
 /** Thousands of contents are sent as input, one on each line: a command cannot have so many words. */
@@ -87,6 +98,8 @@ function isText(value: unknown, form: RegExp): value is string {
     return typeof value === 'string' && form.test(value)
 }
 
+const areHashes = (list: unknown): boolean => Array.isArray(list) && list.every(each => isText(each, CONTENT_HASH))
+
 /** Whether this is a whole answer to `hello`, given to the machine with this ID, in our protocol and format. */
 export function isHello(value: unknown, asker: string): value is Hello {
     return typeof value === 'object' && value !== null
@@ -112,12 +125,20 @@ export function isLackingAnswer(value: unknown): value is LackingAnswer {
 }
 
 export function isAdoptAnswer(value: unknown): value is AdoptAnswer {
-    const areHashes = (list: unknown): boolean => Array.isArray(list) && list.every(each => isText(each, CONTENT_HASH))
     return typeof value === 'object' && value !== null
         && Object.keys(value).length === 3
         && 'asked' in value && typeof value.asked === 'number'
         && 'held' in value && areHashes(value.held)
         && 'refused' in value && areHashes(value.refused)
+}
+
+export function isConfirmAnswer(value: unknown): value is ConfirmAnswer {
+    return typeof value === 'object' && value !== null
+        && Object.keys(value).length === 4
+        && 'asked' in value && typeof value.asked === 'number'
+        && 'machine' in value && isIdentity(value.machine)
+        && 'sharesStore' in value && typeof value.sharesStore === 'boolean'
+        && 'sound' in value && Array.isArray(value.sound) && areHashes(value.sound) && !(value.sharesStore && value.sound.length > 0)
 }
 
 export function isAcceptAnswer(value: unknown): value is AcceptAnswer {

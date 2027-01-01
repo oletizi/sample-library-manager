@@ -1,6 +1,6 @@
 import {CONFLICTS, Entry, Kind, readEntry, readObjects, RECORDS} from "@/manager/journal/entries"
 import {Git} from "@/manager/journal/git"
-import {Shown} from "@/manager/merge/types"
+import {ShownSamples} from "@/manager/merge/types"
 import {ChangeId, SampleId} from "@/manager/types"
 
 /** A sample as it was after a change. */
@@ -10,7 +10,7 @@ export interface SampleAt {
 }
 
 /** Gives the record and the entry that a change has of a sample, each if there is one. */
-export type SampleReader = (sample: SampleAt) => Shown
+export type SampleReader = (sample: SampleAt) => ShownSamples
 
 /** The file of a sample in a change's own tree, which may turn out not to be there. */
 export function lookedUp(kind: Kind<unknown>, {id, at}: SampleAt): Entry {

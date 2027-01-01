@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from "node:util"
 import {parseConflict, serializeConflict} from "@/manager/conflict-record"
 import {conflictName, copyId} from "@/manager/merge/conflict-names"
 import {show} from "@/manager/merge/show"
-import {SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {SampleWrites, ShownSamples, Write} from "@/manager/merge/types"
 import {readWrites} from "@/manager/merge/writes"
 import {ancestors, findClashes, pathKey} from "@/manager/paths"
 import {parseRecord, serializeRecord} from "@/manager/record"
@@ -26,7 +26,7 @@ const isLive = ({state}: SampleWrites) => state.some(({value}) => value === 'liv
 const lowest = (values: readonly string[]) => [...values].sort()[0]
 
 /** Which kinds of conflict a library shows, told from the outside. */
-function kindsOf(library: Library, {records, conflicts}: Shown): Set<string> {
+function kindsOf(library: Library, {records, conflicts}: ShownSamples): Set<string> {
     const kinds = new Set<string>()
     const wants = [...library.values()].filter(isLive).map(({path}) => lowest(path.map(w => w.value)))
     const folders = new Set(wants.flatMap(path => ancestors(pathKey(path))))
@@ -113,7 +113,7 @@ it('gives equal results for any order of the map and of the writes', () => {
 })
 
 /** Whether a content of a live sample is where it belongs: in the sample, in its own copy, or in the real sample that is. */
-function isHeard(library: Library, {records, conflicts}: Shown, id: SampleId, hash: string): boolean {
+function isHeard(library: Library, {records, conflicts}: ShownSamples, id: SampleId, hash: string): boolean {
     const shown = records.get(id)
     if (shown?.content.hash === hash) {
         // One that is shown as deleted has its content in the sample it points to.

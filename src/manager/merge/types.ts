@@ -1,3 +1,4 @@
+import {Rules} from "@/manager/holding/rules"
 import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 
 export type Field = 'path' | 'content' | 'state'
@@ -22,9 +23,19 @@ export interface ConflictEntry {
   readonly state?: readonly Write<SampleState>[]
 }
 
-export interface Shown {
+/** A change that wrote the rules of a machine, and what it left; null if the machine holds everything since. */
+export interface RulesWrite { readonly change: ChangeId; readonly rules: Rules | null }
+
+/** The samples as a machine shows them. */
+export interface ShownSamples {
   readonly records: ReadonlyMap<SampleId, SampleRecord>
   readonly conflicts: ReadonlyMap<SampleId, ConflictEntry>
+}
+
+/** Everything that the journal tells at one change. */
+export interface Shown extends ShownSamples {
+  /** The rules of each machine by its ID. One that is not there holds everything. */
+  readonly holdings: ReadonlyMap<string, Rules>
 }
 
 /** What a change alters in the journal; null removes an entry. */
@@ -33,4 +44,6 @@ export interface ShownDelta {
   readonly conflicts: ReadonlyMap<SampleId, ConflictEntry | null>
   /** Copies that a merge no longer shows, because a later edit replaced their content. Their records are removed. */
   readonly dropped?: readonly SampleId[]
+  /** The rules that this change writes, by machine; null removes the file. */
+  readonly holdings?: ReadonlyMap<string, Rules | null>
 }

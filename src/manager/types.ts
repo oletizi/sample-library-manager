@@ -1,3 +1,5 @@
+import {FolderMove} from "@/manager/holding/follow"
+
 export type SampleId = string        // lower-case UUID
 export type ContentHash = string     // 64 lower-case hex digits
 export type ChangeId = string        // git commit hash
@@ -8,7 +10,7 @@ export interface SampleRecord {
   readonly id: SampleId; readonly path: LibraryPath
   readonly content: Content; readonly deleted: boolean
 }
-export type ChangeKind = 'init' | 'add' | 'edit' | 'move' | 'delete' | 'undo' | 'redo' | 'merge' | 'resolve'
+export type ChangeKind = 'init' | 'add' | 'edit' | 'move' | 'delete' | 'undo' | 'redo' | 'merge' | 'resolve' | 'hold' | 'release'
 /** Something that machines changed without knowing of one another. `path` is where the sample is shown now. */
 export type Conflict =
   | { readonly kind: 'edited-twice'; readonly path: LibraryPath; readonly copies: readonly LibraryPath[] }
@@ -23,6 +25,7 @@ export interface ChangeMeta {
   readonly summary: string; readonly target?: ChangeId; readonly path?: LibraryPath
   readonly from?: string                       // the ID of the machine whose changes a merge took in: always there for one
   readonly settled?: readonly Conflict[]       // what a resolve ended: always there for one, and never empty
+  readonly moved?: FolderMove                  // what a move moved: always there for one
 }
 export interface Change extends ChangeMeta {
   readonly id: ChangeId; readonly at: Date
@@ -51,9 +54,15 @@ export type Operation =
   | { kind: 'redo'; change: ChangeId; path?: LibraryPath }
   | { kind: 'resolve'; path: LibraryPath }     // accepts what is shown there; '' means the whole library
   | { kind: 'import'; source: string; choices: readonly FolderChoice[] }
+  /** Which folders this machine holds, '' being the whole library. With `only` it holds no others. */
+  | { kind: 'hold'; folders: readonly LibraryPath[]; only: boolean }
+  | { kind: 'release'; folders: readonly LibraryPath[] }
 
-/** 'sample-there' is for a new file of the owner's where the library has a sample already. */
-export type SkipReason = 'changed-since' | 'path-taken' | 'sample-there' | 'still-changing' | 'unreadable'
+/**
+ * 'sample-there' is for a new file of the owner's where the library has a sample already, and 'sample-not-held' for one where that
+ * sample does not belong on this machine, so that nothing waits for the place.
+ */
+export type SkipReason = 'changed-since' | 'path-taken' | 'sample-there' | 'sample-not-held' | 'still-changing' | 'unreadable'
 export interface Skip { readonly path: LibraryPath; readonly reason: SkipReason }
 /** How a file looked when it was planned; if it looks different when the plan is applied, it is refused. */
 export interface Seen { readonly size: number; readonly mtimeMs: number }
@@ -147,6 +156,17 @@ export interface Plan extends SkippedMetadata {
   readonly comparison: Comparison | null
   /** Every file that an import has read. Empty for other operations. */
   readonly sources: readonly SourceFile[]
+  /**
+   * How many files would leave the sample folder of this machine, as their samples are deleted or do not belong here any more, and how
+   * many samples begin to belong here. A sample that is added and not counted as arriving does not belong here.
+   */
+  readonly here: { readonly leaving: number; readonly arriving: number }
+  /**
+   * Samples that will belong here and whose audio an archive has, but not this machine: their files come with the next `sync`. Also those that
+   * were waiting for theirs before. Sorted. The result of `apply` can have fewer: what a file brings in is only known once it is stored, and
+   * an `add` or a `record` can bring just the audio that a sample waits for.
+   */
+  readonly toFetch: readonly LibraryPath[]
   /** If more than 100 samples are affected, more than one conflict is settled, or anything is uncertain. */
   readonly needsConfirmation: boolean
 }

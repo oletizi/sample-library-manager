@@ -78,5 +78,6 @@ export function testSessions(share: number): void {
             expect({tally, lacks: happens.filter(what => tally[what] === 0)}).toEqual({tally, lacks: []})
             expect(tally.basesSkipped).toBeLessThan((tally.basesChecked + tally.ownFilesChecked) / 10)
         }
-    }, 60000 + seeds.length * 180000)
+    // Far more than it takes alone: on a computer that does much else at the same time, 240 s were not always enough.
+    }, 60000 + seeds.length * 540000)
 }

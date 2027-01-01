@@ -2,18 +2,19 @@ import {isDeepStrictEqual} from "node:util"
 import {findClashes, pathKey} from "@/manager/paths"
 import {ChangeId, LibraryPath, SampleId} from "@/manager/types"
 import {EMPTY, startHistory, State} from "./merge-fixtures"
-import {CONTENTS, randomChange, startGraph} from "./random-change"
+import {CONTENTS, randomChange, randomRules, startGraph} from "./random-change"
 import {generator, pick} from "./random-library"
 import {seedsFrom} from "./seeds"
 
 /** MERGE_SEEDS=first:count runs others. */
-const [FIRST, RUNS] = seedsFrom('MERGE_SEEDS', '1:600')
+const [FIRST, RUNS] = seedsFrom('MERGE_SEEDS', '1:700')
 
 const KINDS = ['added', 'edited', 'moved', 'folder moved', 'deleted', 'brought back', 'version chosen', 'settled as shown',
     'edited twice', 'edited and deleted', 'moved to two places', 'contested name', 'identical at one path',
     'names that differ only in spelling', 'one content written twice', 'one copy settled twice',
     'machine away for most of the run', 'both sides have changes', 'nothing new to merge', 'criss-cross merge',
-    'copy dropped by a merge']
+    'copy dropped by a merge', 'rules on both sides', 'rules removed',
+    'machine put back', 'rules of one machine written apart', 'rules that neither side showed']
 
 type History = ReturnType<typeof startHistory>
 
@@ -64,6 +65,8 @@ function check(history: History, state: State, settled: Settled, kinds: Set<stri
 
 function run(seed: number, kinds: Set<string>): void {
     const random = generator(seed)
+    // Of its own, so that the choice of folders does not depend on how many samples there are.
+    const choices = generator(-seed)
     const history = startHistory(`${seed}`)
     const settled: Settled = new Map()
     const graph = startGraph()
@@ -71,6 +74,8 @@ function run(seed: number, kinds: Set<string>): void {
     const start = random(4) === 0 ? EMPTY : history.change(EMPTY, ...['a.wav', 'D/b.wav'].map((path, n) => (
         {id: `${n}9999999-0000-4000-8000-000000000000`, path, content: pick(random, CONTENTS), deleted: false})))
     const machines = Array.from({length: 3 + random(3)}, () => start)
+    // What each machine has been, for one that is put back from a backup.
+    const backups: State[][] = machines.map(state => [state])
     const steps = 10 + random(40)
     // In some runs, some machines neither merge nor are merged until the last steps.
     const away = random(3) === 0 ? 1 + random(machines.length - 1) : 0
@@ -82,6 +87,10 @@ function run(seed: number, kinds: Set<string>): void {
         kinds.add(isMerge ? 'both sides have changes' : 'nothing new to merge')
         if (isMerge && graph.isCrissCross(a, b)) kinds.add('criss-cross merge')
         const merged = history.merge(a, b)
+        const [mine, others] = [history.writersOf(a, b), history.writersOf(b, a)]
+        if (mine.size > 0 && others.size > 0) kinds.add('rules on both sides')
+        if ([...mine].some(name => others.has(name))) kinds.add('rules of one machine written apart')
+        if (history.isNew(merged, a, b)) kinds.add('rules that neither side showed')
         if ([...a.shown.records.keys()].some(id => !merged.shown.records.has(id))) kinds.add('copy dropped by a merge')
         check(history, merged, settled, kinds)
         if (!isMerge) {
@@ -92,8 +101,35 @@ function run(seed: number, kinds: Set<string>): void {
         return merged
     }
 
+    function hold(at: number, state: State): State {
+        const name = `machine-${at}`
+        const rules = randomRules(choices, state.shown.holdings.get(name))
+        if (rules === null) kinds.add('rules removed')
+        const held = history.hold(state, name, rules)
+        graph.add(held, state)
+        return held
+    }
+
+    /** Now and then a machine is put back before it chooses, or chooses, is put back, and chooses again from either. */
+    function chooseFolders(at: number): void {
+        const op = choices(6)
+        const before = op < 2 ? pick(choices, backups[at]) : machines[at]
+        if (before !== machines[at]) kinds.add('machine put back')
+        machines[at] = hold(at, before)
+        if (op === 2 && away === 0) {
+            const both = [machines[at], hold(at, before)]
+            const other = (at + 1) % machines.length
+            machines[other] = both.reduce(merge, machines[other])
+            machines[at] = hold(at, pick(choices, both))
+        }
+    }
+
     for (let step = 0; step < steps; step++) {
         const at = random(machines.length)
+        backups[at].push(machines[at])
+        if (choices(8) === 0) {
+            chooseFolders(at)
+        }
         const machine = machines[at]
         if (random(100) < 40) {
             const other = random(machines.length)
@@ -133,7 +169,7 @@ function run(seed: number, kinds: Set<string>): void {
         }
         results.push(pool[0])
     }
-    const [first, ...others] = results.map(({shown: {records, conflicts}}) => [[...records], [...conflicts]])
+    const [first, ...others] = results.map(({shown: {records, conflicts, holdings}}) => [[...records], [...conflicts], holdings])
     if (others.some(other => !isDeepStrictEqual(other, first))) {
         throw new Error('Merge orders disagree')
     }
@@ -151,7 +187,7 @@ it('shows the same library for the same changes, whatever the order of merging, 
         kinds.forEach(kind => found.set(kind, (found.get(kind) ?? 0) + 1))
     }
     // The test is worth something only if it reaches every kind of change and conflict.
-    if (RUNS >= 600) {
+    if (RUNS >= 700) {
         expect([...found].filter(([, count]) => count < 20)).toEqual([])
     }
     expect(found.size).toBe(KINDS.length)

@@ -1,17 +1,19 @@
 /** The work with one other machine during a sync. What goes wrong with it stays here, and is told in the end. */
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, MARKS} from "@/manager/errors"
 import {Journal} from "@/manager/journal/git-journal"
 import {isOlder} from "@/manager/journal/receiver"
 import {Layout} from "@/manager/layout"
 import {fetchedFrom} from "@/manager/sync/adoption"
 import {loadArchived, saveArchived} from "@/manager/sync/archived"
-import {fetchAudio, sendAudio, TransferDeps, Trouble} from "@/manager/sync/audio-transfer"
+import {DEFAULT_LIMITS, fetchAudio, sendAudio, toBatches, TransferDeps, Trouble, unique} from "@/manager/sync/audio-transfer"
 import {storedOf} from "@/manager/sync/contents"
 import {archiveLost, replacedNote, requireSameLibrary} from "@/manager/sync/known-machines"
 import {placingThere} from "@/manager/sync/placing"
 import type {PeerLink} from "@/manager/sync/peer-link"
+import {StoreMark, withMark} from "@/manager/sync/store-mark"
 import {historyFailure, isToldBy} from "@/manager/sync/ssh"
 import {Hello, MachineOutcome, Peer} from "@/manager/sync/types"
+import {ConfirmAnswer} from "@/manager/sync/wire"
 import {ChangeId, Content, ContentHash} from "@/manager/types"
 
 export interface SessionDeps {
@@ -49,6 +51,15 @@ export interface Session {
     readonly doubtful: ReadonlySet<ContentHash>
     /** Sends those of the contents that it lacks and we have. If it is an archive, what it holds of them is noted. */
     send(contents: readonly Content[]): Promise<void>
+    /**
+     * Has it read these contents now, and gives those that it found sound. Only this shows that we can let go of our own copy. Empty if it
+     * is no archive, at the end of the reading too, or is not open, or if both machines have one store folder. If it fails on the way, what
+     * it had answered before counts. Rejects also if this machine cannot find out about its own store: then nothing is confirmed. With no
+     * contents it is still asked whether both have one store folder.
+     */
+    confirm(contents: readonly Content[]): Promise<ReadonlySet<ContentHash>>
+    /** Whether an answer to `confirm` has shown that both machines have one store folder. What is removed here is then gone there too. */
+    sharesStore(): boolean
     /** Has it take in our history up to this change. */
     deliver(head: ChangeId): Promise<void>
     /** Ends the work with it, as something is wrong with what came from it. That is told beside what was wrong before. */
@@ -80,7 +91,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     const {store} = transfer
     let peer = known
     let hello: Hello | null = null
-    let [isOver, reached, isRecognized] = [false, false, false]
+    let [isOver, reached, isRecognized, sharesStore] = [false, false, false, false]
     let [problem, note]: (string | null)[] = [null, null]
     let receivedHead: ChangeId | null = null
     let delivered = false
@@ -124,6 +135,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
 
     /** Trouble with audio keeps no history back, unless the machine is out of reach. */
     const isAboutAudio = (error: ManagerError): boolean => error.code !== 'UNREACHABLE'
+
+    const isOpen = (): boolean => !isOver && hello !== null
 
     const requireHello = (): Hello => {
         if (hello === null) {
@@ -184,7 +197,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         // An archive is sent audio before its history is fetched, so that can be unknown yet.
         const isKnown = [...(await journal.received()).values()].includes(theirs) || theirs === await journal.head()
         const {confirmed, unconfirmed: left, ...trouble} =
-            await sendAudio(link, ours, {...transfer, stillToPlace: placingThere(journal, isKnown ? theirs : null, lacks)})
+            await sendAudio(link, ours, {...transfer, stillToPlace: placingThere(journal, isKnown ? theirs : null, lacks, peer.machine.id)})
         confirmed.forEach(({hash}) => unconfirmed.delete(hash))
         audioSent += confirmed.length
         if (archive && confirmed.length > 0) {
@@ -227,6 +240,46 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         isOver = trouble.problem?.code === 'UNREACHABLE' && lacking.length > 0
     }
 
+    /** The answer of the machine that this session is with, or what to tell if it is not that one which is asked now. */
+    async function confirmBatch(batch: readonly Content[], mark: string): Promise<ConfirmAnswer | string> {
+        try {
+            const answer = await link.confirm(batch, mark)
+            return answer.machine.id === peer.machine.id ? answer : anotherAnswers()
+        } catch (e) {
+            // This machine itself, or a copy of it: it refuses to answer.
+            if (e instanceof ManagerError && isToldBy(peer, e) && e.details.includes(MARKS.sameId)) {
+                return `${anotherAnswers()}. ${e.message}`
+            }
+            throw e
+        }
+    }
+
+    /** Adds to `confirmed` after each batch, so that a connection that breaks costs only one. */
+    async function askToConfirm(contents: readonly Content[], confirmed: Set<ContentHash>, mark: StoreMark): Promise<void> {
+        const batches = toBatches(unique(contents), transfer.limits ?? DEFAULT_LIMITS)
+        for (const batch of batches.length > 0 ? batches : [[]]) {
+            const answer = await confirmBatch(batch, mark.name)
+            await mark.requireThere()
+            if (typeof answer !== 'string' && answer.sharesStore) {
+                confirmed.clear()
+                sharesStore = true
+                tell(`This library and that of ${peer.address} use one store folder, on this machine ${layout.store}, so there is only one copy `
+                    + 'of the audio. So no stored audio was removed, whatever other archives have: it would be gone from there too. Give each library '
+                    + 'a store folder of its own')
+                return
+            }
+            if (typeof answer === 'string' || !answer.machine.archive) {
+                // Then what was said before is not worth anything either.
+                confirmed.clear()
+                if (typeof answer === 'string') {
+                    refuse(answer)
+                }
+                return
+            }
+            answer.sound.forEach(hash => confirmed.add(hash))
+        }
+    }
+
     /** Whether a head of the other machine contains one of ours. */
     async function hasAll(theirs: ChangeId, ours: ChangeId): Promise<boolean> {
         try {
@@ -240,6 +293,8 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
         }
     }
 
+    const anotherAnswers = (): string => `Another machine answers at ${peer.address} than at the beginning of this sync`
+
     function refusedByThem(error: ManagerError): string {
         const {address} = peer
         return isOlder(error)
@@ -252,8 +307,9 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
     }
 
     return {
-        isOpen: () => !isOver && hello !== null,
+        isOpen,
         isArchive: () => peer.machine.archive,
+        sharesStore: () => sharesStore,
         peer: () => peer,
         mayHave: hash => offered.has(hash) || (reached && problem !== null && !answered.has(hash)),
         hasSpoiled: hash => spoiled.has(hash),
@@ -270,7 +326,7 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
             } catch (e) {
                 // With another version it has answered too, only not what was asked.
                 reached = e instanceof ManagerError
-                    && (isToldBy(peer, e) || e.details.includes('protocol') || e.details.includes('format'))
+                    && (isToldBy(peer, e) || e.details.includes(MARKS.protocol) || e.details.includes(MARKS.format))
                 throw e
             }
             reached = true
@@ -318,11 +374,18 @@ export function createSession(known: Peer, link: PeerLink, deps: SessionDeps): S
                 await sendLacking(contents)
             }
         }, isAboutAudio),
+        async confirm(contents) {
+            const confirmed = new Set<ContentHash>()
+            if (isOpen() && peer.machine.archive) {
+                await trying(() => withMark(layout.store, link.asker, mark => askToConfirm(contents, confirmed, mark)), isAboutAudio)
+            }
+            return confirmed
+        },
         deliver: head => trying(async () => {
             // Asked again, since the place to deliver to is only for now.
             const now = await link.hello()
             if (now.machine.id !== peer.machine.id) {
-                throw new ManagerError('PEER_FAILED', `Another machine answers at ${peer.address} than at the beginning of this sync`)
+                throw new ManagerError('PEER_FAILED', anotherAnswers())
             }
             // Also if its library has all of this already: only from what was delivered does it know that its changes are here.
             if (now.received !== head) {

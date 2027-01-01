@@ -10,16 +10,20 @@ import {FolderOnDisk, isAtSkipped, lookInto} from "@/cli/at-skipped"
 import {Surroundings} from "@/cli/conflict-choices"
 import {conflictLines} from "@/cli/conflict-lines"
 import {
-    changeLines, checkLines, count, leftOutLines, paths, planLines, previewLines, resultLines, showLines, skippedLines, statusLines, toJson,
+    changeLines, checkLines, count, leftOutLines, planLines, previewLines, resultLines, showLines, skippedLines, statusLines, toFetchLines,
+    toJson,
 } from "@/cli/output"
 import {CliIo, Context, done, Outcome} from "@/cli/context"
 import {errorParts} from "@/cli/error-report"
+import {effectLines, holdingFor, showHolding} from "@/cli/holding-commands"
+import {effectText, FETCHED_BY_SYNC, listedLines} from "@/cli/holding-lines"
 import {importFolder} from "@/cli/import-command"
 import {plain} from "@/cli/plain"
 import {askingForSpace, configPath, defaultDeps, endJoin, isSameFolder, setUp, setUpMeanwhile} from "@/cli/setup"
 import {connectMachine, disconnectMachine, joinMachine, syncMachines} from "@/cli/sync-commands"
 import {uncertainWarning} from "@/cli/uncertain-lines"
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, toldDetails} from "@/manager/errors"
+import {isHolding} from "@/manager/holding/planner"
 import {findFolder, layoutFor, LibraryConfig, loadConfig, statsIfAny} from "@/manager/layout"
 import {isUnder, pathKey} from "@/manager/paths"
 import {conflictCount} from "@/manager/planner"
@@ -114,6 +118,10 @@ function effectOf(plan: Plan, known: ReadonlySet<SampleId>, folder: string): Eff
             affects: `This settles ${conflictCount(lines.length)} as shown, which cannot be undone.`,
         }
     }
+    if (isHolding(plan.operation)) {
+        const lines = [plan.meta.summary, effectText(plan)]
+        return {lines, preview: lines.map(line => `  ${line}`), warnings: [], total: '', affects: `${lines.join('. ')}.`}
+    }
     const lines = planLines(plan, known, folder)
     const warnings = plan.uncertain.length === 0 ? [] : [uncertainWarning(plan.uncertain)]
     return {
@@ -128,12 +136,13 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
     const plan = await library.plan(operation)
     const known = new Set((await library.list()).map(record => record.id))
     const {lines, preview, affects, warnings, total} = effectOf(plan, known, library.folder)
+    const effect = [...isHolding(operation) ? [] : await effectLines(library, plan), ...toFetchLines(plan)]
     const leftOut = previewLines([], plan.skipped)
     const asks = plan.needsConfirmation && !args.yes
     if (args.dryRun) {
-        return done(plan, [...preview, ...leftOut, ...skippedLines(plan), ...warnings, `Dry run: nothing was changed. ${total}`])
+        return done(plan, [...preview, ...effect, ...leftOut, ...skippedLines(plan), ...warnings, `Dry run: nothing was changed. ${total}`.trimEnd()])
     }
-    [...preview, ...asks ? leftOut : []].forEach(say)
+    [...preview, ...effect, ...asks ? leftOut : []].forEach(say)
     if (asks) {
         if (json || !io.confirm) {
             throw new ManagerError('NEEDS_CONFIRMATION', `${affects} Nothing was changed. `
@@ -144,10 +153,12 @@ async function change(context: Context, library: SampleLibrary, operation: Opera
         }
     }
     const result = await library.apply(plan)
-    const isPartial = result.skipped.length + result.kept.length + result.missing.length > 0
+    const isPartial = result.skipped.length + result.kept.length + result.missing.length + result.toFetch.length > 0
     // With --json nothing was listed before, so the result tells what cannot be undone.
     const value = plan.settles.length === 0 ? result : {...result, settles: plan.settles}
-    return done(value, [...resultLines(result, plan.settles.length), ...skippedLines(result)], isPartial ? 4 : 0)
+    const isFetched = operation.kind === 'hold' && result.missing.length > 0
+    return done(value, [...resultLines(result, plan, plan.settles.length, isHolding(operation) || result.affected > 0), ...skippedLines(result),
+        ...isFetched ? [FETCHED_BY_SYNC] : []], isPartial ? 4 : 0)
 }
 
 /** `mv` takes the whole new path; a folder as the target is taken for a slip. */
@@ -222,6 +233,9 @@ async function operationFor(context: Context, library: SampleLibrary, name: stri
             }
             return {kind: 'record', paths: named.length === 0 || named.includes('') ? undefined : named}
         }
+        case 'hold':
+        case 'release':
+            return holdingFor(context, library, name)
         case 'resolve':
             return {kind: 'resolve', path: await libraryPath(first, library.folder, io.cwd)}
         case 'undo':
@@ -297,12 +311,14 @@ async function read(context: Context, library: SampleLibrary, name: string): Pro
             if (wanted !== undefined && samples.length === 0) {
                 throw new ManagerError('NOT_FOUND', `No sample at ${JSON.stringify(wanted)}`, [wanted])
             }
-            return done(samples, paths(samples))
+            return done(samples, listedLines(samples))
         }
         case 'find': {
             const samples = await library.find(first)
-            return done(samples, paths(samples))
+            return done(samples, listedLines(samples))
         }
+        case 'hold':
+            return showHolding(library)
         case 'log':
             return log(context, library)
         case 'machine':
@@ -386,14 +402,14 @@ const EXITS: ReadonlyMap<string, number> = new Map([['BAD_USAGE', 2], ['NEEDS_CO
 /** Prints an error and returns the exit code it stands for. */
 function report(error: unknown, {io, json}: {io: CliIo; json: boolean}): number {
     const parts = errorParts(error)
-    const {code, message, details} = parts
+    const {code, message} = parts
     if (json) {
         io.out(toJson({error: parts}))
     } else {
         io.err(plain(message))
         // What would be affected has been shown already.
         if (code !== 'NEEDS_CONFIRMATION') {
-            details.filter(detail => detail !== '' && !message.includes(detail))
+            toldDetails(parts).filter(detail => detail !== '' && !message.includes(detail))
                 .forEach(detail => io.err(plain(detail)))
         }
         if (code === 'BAD_USAGE') {

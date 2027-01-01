@@ -27,6 +27,41 @@ export const ALTERED = /^\n?:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*$/
 const NO_FILE = '000000'
 const FOLDER = '040000'
 
+/** A file that is not the same in a merge as in its second parent. */
+export interface DifferingFile {
+    readonly merge: LoggedChange
+    /** The file in the merge, which is of no use if it is missing there. */
+    readonly entry: Entry
+}
+
+/** The files in one folder that differ between a merge and its second parent, all or in a way that git's filter names. */
+export async function differingFromSecond(git: Git, merges: readonly LoggedChange[], folder: string,
+                                          filter?: string): Promise<readonly DifferingFile[]> {
+    if (merges.length === 0) {
+        return []
+    }
+    const byId = new Map(merges.map(merge => [merge.id, merge]))
+    const out = await git.run(['diff-tree', '--stdin', '-r', '-z', '--raw', '--no-abbrev', '--no-renames',
+        ...filter === undefined ? [] : [`--diff-filter=${filter}`], '--', folder],
+        merges.map(({id, parents}) => `${id} ${parents[1]}\n`))
+    const parts = out.toString().split('\0').filter(text => text !== '')
+    const found: DifferingFile[] = []
+    let id: ChangeId = ''
+    for (let at = 0; at < parts.length; at++) {
+        const altered = ALTERED.exec(parts[at])
+        if (altered === null) {
+            id = parts[at]
+            continue
+        }
+        const merge = byId.get(id)
+        if (merge === undefined) {
+            throw new ManagerError('BAD_RECORD', `Cannot read what git tells of the merges: ${JSON.stringify(id)}`, [id])
+        }
+        found.push({merge, entry: {file: parts[++at], mode: altered[2], oid: altered[4]}})
+    }
+    return found
+}
+
 /** Changes, each with those it was made from. */
 export type Parents = ReadonlyMap<ChangeId, readonly ChangeId[]>
 
@@ -39,6 +74,26 @@ export async function historyOf(git: Git, ...heads: readonly string[]): Promise<
     }))
 }
 
+/** The changes that changesSince gives, without the files: to have git list those takes long if whole folders were moved. */
+export async function messagesSince(git: Git, known: readonly string[], head: ChangeId):
+    Promise<readonly Pick<LoggedChange, 'id' | 'parents' | 'message'>[]> {
+    const old: Parents = known.length === 0 ? new Map() : await historyOf(git, ...known)
+    const out = await git.text(['log', '-z', '--topo-order', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%P%x00%B',
+        head, '--not', ...known])
+    const parts = out.split('\0')
+    const found: Pick<LoggedChange, 'id' | 'parents' | 'message'>[] = []
+    for (let at = 0; at + 2 < parts.length; at += 3) {
+        const [id, parents, message] = parts.slice(at, at + 3)
+        if (!CHANGE_ID.test(id)) {
+            throw new ManagerError('BAD_RECORD', `Cannot read what git tells of the history: ${JSON.stringify(id)}`, [id])
+        }
+        if (!old.has(id)) {
+            found.push({id, parents: parents === '' ? [] : parents.split(' '), message})
+        }
+    }
+    return found
+}
+
 /**
  * The changes that `head` leads to and `known` does not, with the files that each altered. A change always comes
  * before those it was made after, whatever the clocks of the machines said. Git is given no path, or it would leave
@@ -48,7 +103,7 @@ export async function changesSince(git: Git, known: readonly string[], head: Cha
                                    options: readonly ('--no-merges' | '-t')[] = []): Promise<readonly LoggedChange[]> {
     // Where clocks were wrong, git stops too early when it looks for what to leave out, and lists changes that
     // `known` does lead to. Taken for new, those would make a merge lose writes.
-    const old = await historyOf(git, ...known)
+    const old: Parents = known.length === 0 ? new Map() : await historyOf(git, ...known)
     const out = await git.text(['log', '--raw', '--root', '--no-renames', '--no-abbrev', '-z', '--topo-order',
         '--diff-merges=first-parent', '--no-show-signature', '--encoding=UTF-8', '--format=%H%x00%P%x00%ct%x00%B',
         ...options, head, '--not', ...known])

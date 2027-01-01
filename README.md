@@ -33,8 +33,11 @@ npm link          # makes the sample-library command available
 
 Without `npm link`, run `node dist/cli/main.js` in place of `sample-library`.
 
-Do the same on every machine that is to have the library, and **update all of them together**. An older version does not know all the
-[files of other programs](#files-of-other-programs) that are skipped now, and offers them as new samples.
+Do the same on every machine that is to have the library, and **update all of them together**: machines with different versions may not
+sync with each other, and then say so. A library of the earlier format, from before a machine could
+[hold only some folders](#keep-only-some-folders-on-a-machine), is not read and not converted. Its samples are ordinary files. To begin anew with
+them, give the `.library-data` folder beside the sample folder another name, and run `init`. The history and the older versions stay behind in the
+old folder.
 
 ## Start
 
@@ -64,20 +67,22 @@ room. On other disks every sample takes twice its space, and `init` and `join` a
 | Command | What it does |
 |---|---|
 | `init <folder> [--name <name>] [--accept-double-space]` | Make a library from an existing folder |
-| `join <address> --to <folder> [--audio-from <folder>] [--program <command>] [--name <name>] [--accept-double-space]` | Become a member of the library that another machine has; see [Several machines](#several-machines) |
+| `join <address> --to <folder> [--hold <folder>].. [--audio-from <folder>] [--program <command>] [--name <name>] [--accept-double-space]` | Become a member of the library that another machine has; see [Several machines](#several-machines) |
 | `add <files..> [--into <folder>]` | Copy files or folders into the library, at its top unless `--into` says where |
 | `import <folder> [--moved <folder>].. [--copies <folder>].. [--leave <folder>]..` | Compare an older copy of the samples with the library, and take in what that lacks; see [An older copy](#an-older-copy) |
 | `mv <from> <to>` | Move or rename; `<to>` is the whole new path |
 | `rm <path>` | Delete a sample or a folder (it stays in the history) |
 | `record [paths..]` | Record files you edited or created in the library folder |
-| `status` | Show what is not recorded, conflicts between machines, and anything wrong |
-| `ls [path]` | List samples |
-| `find <text>` | List samples whose path contains the text |
+| `status` | Show what is not recorded, what this machine does not hold, conflicts between machines, and anything wrong |
+| `ls [path]` | List samples, also those that this machine does not hold |
+| `find <text>` | List samples whose path contains the text, wherever they are held |
 | `log [path] [--since <day>] [--until <day>] [--limit <n>] [--machine <name or ID>]` | Show the history, newest first |
 | `show <change>` | Show what a change did |
 | `undo <change> [path]` | Reverse a change, or its part under a path |
 | `redo <change> [path]` | Reapply an undone change |
 | `resolve <path>` | Accept what is shown where machines changed the same thing; see [Conflicts](#conflicts) |
+| `hold [folders..] [--only]` | Have these folders on this machine, with `--only` no others; without folders, show which it has; see [Keep only some folders](#keep-only-some-folders-on-a-machine) |
+| `release <folders..>` | Take these folders out of the sample folder of this machine; they stay in the library |
 | `restore --at <change> --to <folder>` | Rebuild an earlier state in a new or empty folder |
 | `connect <address> [--program <command>]` | Get to know another machine of this library; see [Several machines](#several-machines) |
 | `disconnect <machine>` | Forget another machine; what came from it stays |
@@ -91,9 +96,9 @@ A `<change>` is the ID that `log` shows, or at least its first 7 digits.
 
 Options for every command:
 
-- `--yes`: do not ask. A change to more than 100 samples, a `resolve` that settles more than one conflict, or a
+- `--yes`: do not ask. A change to more than 100 samples, also a `hold` or `release`, a `resolve` that settles more than one conflict, or a
   `record` of a file that is [matched by its place only](#editing-files) asks first, and without a terminal needs this.
-- `--dry-run`: show what `add`, `import`, `mv`, `rm`, `record`, `undo`, `redo` or `resolve` would do, without doing it. If an earlier
+- `--dry-run`: show what `add`, `import`, `mv`, `rm`, `record`, `undo`, `redo`, `resolve`, `hold` or `release` would do, without doing it. If an earlier
   change was interrupted, it is finished first.
 - `--json`: print one JSON value, for scripts.
 
@@ -207,7 +212,7 @@ do, no change is recorded and the library folder stays as it is: samples that we
 next `sync` or change.
 
 At the end it says whether the audio of every file in the older copy is in this machine's library, which it has checked by reading
-both, and whether an archive has confirmed that it has it too. [Files of other programs](#files-of-other-programs) are not read or
+both, and whether an archive said at the last sync that it has it too. [Files of other programs](#files-of-other-programs) are not read or
 taken in; if there are any, it gives their number and speaks of every other file. If a folder of theirs cannot be read, it names that,
 and says that what is in it is not known. That goes for your own files with such names too: to have one taken in, or its audio for a
 sample that lacks it, give it another name in the older copy first. If this machine is the archive, it says whether another one has. If a
@@ -220,7 +225,8 @@ that time, also with `--dry-run`: other commands that change it, and the part of
 ### Several machines
 
 Machines sync over SSH, directly with each other. There is no server in between: any machine can sync with any other that it can
-reach, and one connection serves both directions. Little has been tried between real machines yet, so begin with a copy.
+reach, and one connection serves both directions. But a machine that holds only some folders
+[passes on only the audio of those](#keep-only-some-folders-on-a-machine). Little has been tried between real machines yet, so begin with a copy.
 
 Do not copy `Samples.library-data` to a second computer as a short cut: such a copy is refused when it syncs with the first. Use `join`, which can
 take the audio from a copy of the samples. Only if the first computer is no longer in use may another one
@@ -276,6 +282,9 @@ the rest is fetched. Names and dates do not matter for that. The older copy is o
 that, use [`import`](#an-older-copy) afterwards. A file in it that cannot be read is listed, and links are not followed. It can also be the
 sample folder of another library.
 
+To have only some folders of the library on this machine, name them with `--hold`; see
+[Keep only some folders](#keep-only-some-folders-on-a-machine).
+
 If `join` is interrupted or ends with exit code 1, run the same command again: it goes on, and audio that has arrived is not fetched
 again. If you name another machine or folder meanwhile, it says so, and gives the command for going on, and what to move away to begin
 anew. If it ends with exit code 4, this machine is a member, but something is not here yet; from then on `sync` goes on.
@@ -313,8 +322,9 @@ out of the library folder; to have it as a sample again, add it from there with 
 file by hand.
 
 If stored audio on this machine is damaged, `sync` fetches it anew from a connected machine that has it whole, once `check` has found the
-damage or a sample needed that audio and could not be put in the folder. The damaged file stays beside the new one until you delete it. If no
-connected machine has the audio whole, `sync` names the samples, ends with exit code 4, and tries again the next time.
+damage or a sample needed that audio and could not be put in the folder. The damaged file stays beside the new one until you delete it. If
+there is no sound copy on this machine after a sync, it ends with exit code 4. It names the samples, or it says that audio did not arrive whole, and
+then `status` names them. Perhaps no machine that was reached has the audio whole, or it was damaged on the way. The next sync tries again.
 
 What was found damaged is noted in the file `damaged-audio` of the library data. If that file cannot be read or written, `status`, `sync` and
 `check` say so and go on; the exit code does not change for it. `check` makes a new one, or says that it cannot.
@@ -325,27 +335,114 @@ adds to it. More figures are in [Scale measurements](docs/scale-results.md).
 
 #### One machine keeps everything
 
-An ordinary machine gets only the audio of the samples as they are now, and nobody sends it versions that were replaced or deleted. So choose
-one machine with enough space to keep them all, and run this on it:
+An ordinary machine gets only the audio of the samples as they are now, of the folders that it holds, and nobody sends it versions that
+were replaced or deleted. So choose one machine with enough space to keep them all, and run this on it:
 
 ```sh
 sample-library machine --archive
 ```
 
 From then on a sync brings it every version of all audio that the other machine has, and its `check` finds problems if a version is
-missing. The others learn of it with their next `sync`. `sync --all-versions` fetches every version once to an ordinary machine too.
+missing. The others learn of it with their next `sync`. `sync --all-versions` fetches every version once to an ordinary machine too, of all
+that it holds. A deleted sample counts there by the folder that it was in last.
+
+An archive always holds the whole library. A machine that [holds only some folders](#keep-only-some-folders-on-a-machine) cannot become one
+until it holds all of them again, and an archive cannot release any.
 
 **Back up the archive with its library data**, `Samples.library-data`, and not only the sample folder. Older versions and
-deleted samples may be nowhere else, and without it there is no history. Back up both together; how to go back to them is under
+deleted samples may be nowhere else, and without it there is no history. If other machines hold only some folders, the archive can also have the
+only copy of samples that are in the library now. **Then its backup is the only second copy of them.** Back up both together; how to go back to
+them is under
 [Restored](#a-machine-is-lost-wiped-restored-or-refused). `sample-library` cannot see your backup, so "archived" never means backed up.
 Run `check` on the archive about once a month: it notices damaged or missing audio while the backup still has it.
 
-What each archive has confirmed to have is noted in a file of its own in the folder `archived` of the library data. If one cannot be
-read, `status` and `import` say so and go on, and count nothing on it as confirmed. The next `sync` with that machine makes a new one.
+**What came to the archive after its last backup is not in that backup.** If other machines have let go of it since, it is on the archive's disk
+alone. So back up the archive again after a sync that [freed space](#keep-only-some-folders-on-a-machine) on another machine.
+
+What each archive said at the last sync that it has is noted in a file of its own in the folder `archived` of the library data. If one cannot be
+read, `status` and `import` say so and go on, and count nothing on it. The next `sync` with that machine makes a new one.
+
+#### Keep only some folders on a machine
+
+A laptop often has too little space for everything. Each machine can choose which folders of the library it has. The library stays the same
+everywhere: `ls` and `find` list every sample on every machine, and mark those that are "not on this machine". You can also move and delete
+them from there.
+
+**First set up an [archive](#one-machine-keeps-everything), and back it up with its library data.** What you release here may
+then be only there.
+
+**A machine passes on only the audio of the folders that it holds.** So if you add or edit samples on a machine, sync that machine with an archive
+itself, or with machines that hold those folders and sync with an archive. A machine that does not hold them passes on that the samples are there, but not
+their audio. That can then be on one disk only, though the syncs on both machines end with 0. `status` names such samples, and says that the
+machine that has the audio has to sync.
+
+On a new machine, choose when it joins. Name each folder by its place in the library. Only these are fetched, and only they need space:
+
+```sh
+sample-library join studio --to ~/Audio/Samples --hold Drums --hold "Field Recordings"
+```
+
+On a machine that has the library already:
+
+```sh
+sample-library release Loops          # take a folder out of the sample folder of this machine
+sample-library hold Loops             # have it again
+sample-library hold Drums --only      # have this folder, and no other
+sample-library hold                   # show what this machine holds
+```
+
+In the library folder, `sample-library hold .` holds the whole library again.
+
+- Rules are for whole folders, not for single samples. The rule for the innermost folder counts: you can release `Drums` and hold `Drums/Kicks`.
+- A machine without rules keeps everything, and each machine starts that way unless it joined with `--hold`.
+- The rules belong to one machine. `release` on the laptop changes nothing on the others.
+- If a folder is moved with `mv`, on whatever machine, its rule goes with it.
+- A sample that is moved to a folder that is not held here leaves this machine, and one that is moved to a held folder comes. If you `add`
+  files to a folder that is not held here, they are recorded, and do not stay in the sample folder.
+- `undo` does not reverse a `hold` or a `release`. Type the opposite command. `undo` tells you which one.
+- `undo` and `redo` of other changes also work if only an archive has the audio that they need. The files then come with the next `sync`.
+- If you put this machine back from a backup and choose folders again before it has synced, the choices from before and after stand side by side.
+  Everything that either of them keeps is kept. `sync` and `status` say so, and which folders are held now. Type `hold` or `release`
+  once more to settle it.
+
+**`release` takes the samples out of the folder at once, but the space becomes free later.** It works without a network too. The samples leave your
+sample folder, and their audio stays in the library data. Files of [other programs](#files-of-other-programs), such as `.asd` files, stay in the folder.
+Then type `sync` on this machine. If it reaches an archive, it asks that to read its own copies. What the archive finds whole is then removed here,
+and the sync says how much that was. Older versions go in the same way. Until then `status` says how much still takes up space. That is no error.
+A sync that you type on the archive, or on any other machine, frees nothing here.
+
+**Back up the archive again after such a sync, before you rely on its disk alone.** One sync sends new audio to the archive and then removes it here.
+What was new since the last backup of the archive is then on that one disk only. If you put the archive back from the older backup, that audio is
+lost.
+
+Audio stays here in these cases:
+
+- No archive was reached, or none is connected. It goes with a later sync that reaches one.
+- The copy on the archive is missing or damaged. `sync` lists these samples, and sends the archive a whole copy the next time.
+- A sample in a folder that you hold has the same audio.
+- A file of the sample had to stay in the folder, as you have edited it or it could not be removed. `status` names it.
+- The archive uses the same store folder as this machine. Then nothing is removed at all; see below.
+- A damaged copy was replaced by a whole one. It stays below the folder `store` of the library data, with `.damaged-` in its name, and no command
+  counts it. You can delete it by hand.
+
+If the disk has no room left at all, `sync` cannot free any either, as it has to write a little first. Free some space in another way, and run it again.
+
+`release` and `hold --only` are refused if a file that would leave was edited and not recorded. Run `sample-library record` first. New files that are
+not recorded stay where they are.
+
+`hold` brings back at once what is still in the library data. The rest comes with the next `sync`, from any connected machine that has it. If
+something has to be fetched, `hold` names it and ends with exit code 4. Until it has come, `check` ends with 1. It names these samples apart from what
+is lost, and says that the next `sync` brings them, if an archive said at the last sync that it has them.
+
+Do not let two libraries share one store folder, for example through a link: a file removed for one would be gone for both. If a sync finds that an
+archive that it asks shares the store of this machine, it says so and removes nothing. Keep the library data on a disk of the computer itself, not on
+a network share: whether a sync finds that there too was never tried.
 
 #### What status says
 
-First, what in the folder is not recorded. No sync sends that, and it is not counted among the changes below: run `record`.
+First, how many samples this machine does not hold, and how much audio of them still takes up space here, if there is any.
+
+Then what in the folder is not recorded. No sync sends that, and it is not counted among the changes below: run `record`.
 
 Then about the other machines. `status` asks none of them, so it tells what was so at the last sync:
 
@@ -354,7 +451,8 @@ Then about the other machines. `status` asks none of them, so it tells what was 
 - how many recorded changes no other machine has yet: `sync` sends them
 - which machines have sent changes that are not in this library yet: `sync` takes them in
 - of which samples the audio is not here yet
-- of which samples no archive has confirmed every version. It has confirmed only what it has checked itself after it came
+- of which samples no archive is known to have every version, and for which of them a sync here cannot help, as the audio is on another machine. This
+  rests on what each archive said at the last sync. It goes by the names and sizes of its files for that. Only its own `check` reads them all
 - that there is no archive, if none is known
 
 #### Before you wipe or sell a machine
@@ -362,7 +460,9 @@ Then about the other machines. `status` asks none of them, so it tells what was 
 Bring all that is recorded on it, older versions included, to one that stays. Here that is `studio`. If you have an archive that stays and is in
 reach, take that one.
 
-1. On `studio`: `sample-library machine --archive`, if it is not the archive yet. It needs space for every version.
+1. On `studio`: `sample-library machine --archive`, if it is not the archive yet. It needs space for every version. If it
+   [holds only some folders](#keep-only-some-folders-on-a-machine), this is refused, and the message gives the command for holding everything. Run that
+   first.
 2. On the machine that goes: `sample-library machine --no-archive`. From then on its `status` counts only what others have.
 3. There: `sample-library status`. If it does not list `studio` under "Other machines", run `sample-library connect studio`, for which
    `ssh studio` has to [work from here](#set-up-another-machine). If no machine is connected, nothing is sent, and only `sync` says so.
@@ -388,6 +488,9 @@ If something is still named, keep the machine, or accept that this audio may be 
 Files of [other programs](#files-of-other-programs), such as `.asd` files with warp markers, and files outside the library folder, such as a
 [last copy](#sync) that you moved out of it, are not covered. Copy them yourself.
 
+If the machine that goes [holds only some folders](#keep-only-some-folders-on-a-machine), the steps are the same. They bring over all audio that it
+still has. What it does not have any more is on the archive that it was synced with. If that is not `studio`, sync `studio` with it too.
+
 If you keep the machine after all, and it is to be an archive again, run `sample-library machine --archive` on it, and then `sync`.
 
 #### A machine is lost, wiped, restored or refused
@@ -396,8 +499,9 @@ If you keep the machine after all, and it is to be an archive again, run `sample
   what was recorded and synced there is on the others, but older versions only on an archive; the rest is gone.
   If you have a backup of the machine with its library data, restore that, as below. If not, run `sample-library disconnect <machine>` on each
   machine that knew it. Its changes stay in the history. If it was the archive, mark another machine with `machine --archive` and sync;
-  versions that only the lost one had are gone.
-- **Wiped or set up again, without a backup:** `join` again, as on a new machine. It gets a new ID. It often has a new host key too: the others then
+  versions that only the lost one had are gone, and so are samples that no other machine held.
+- **Wiped or set up again, without a backup:** `join` again, as on a new machine. If it held only some folders, name them again with
+  `--hold`. It gets a new ID. It often has a new host key too: the others then
   refuse to connect until you have replaced the old key by hand, as the message says. After that, if it answers at the same address, they say so at
   their next `sync` or `connect`, and it takes the place of the old one there. An archive has to be marked with `machine --archive` again.
 - **Restored from a backup with its library data:** do not `join`. That makes a new member, without the older versions in the backup. If you did, give
@@ -410,6 +514,9 @@ If you keep the machine after all, and it is to be an archive again, run `sample
   3. Run `sync` on another machine that is connected to this one. It says that the restored one lacks changes that it had, sends them, and ends
      with 4. If no machine is connected to this one, leave this step out.
   4. Run `sync` on the restored machine, and once more on the other one.
+
+  If this is the archive, and other machines have let go of audio since that backup, some of it may be gone: `sync` and `check` on the archive name
+  the samples. So [back it up](#one-machine-keeps-everything) after each such sync.
 - **Restored from a backup of only the sample folder:** there is no library in it. `join` again into a new folder, with `--audio-from` for the
   restored one.
 - **Refused:** if the history of a machine is damaged, the others do not take it in, and `sync` gives the reason. Their libraries stay as they
@@ -461,10 +568,10 @@ inside it. `log` and `show` tell later what was settled. You can still move, ren
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive; a damaged list of other machines does) |
+| 1 | Error, or `check` found problems (missing, edited or waiting files in the folder do not count, nor does the audio of older versions if other machines are connected and this one is no archive; a damaged list of other machines does, and so does audio that only the next `sync` brings) |
 | 2 | The command line was not understood |
 | 3 | Confirmation was needed and not given, or `import` needs a choice; nothing changed |
-| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), or are missing; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change or `sync` finishes it. After `sync` or `join`: not everything was done with every machine, no other machine is connected, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out. `import --dry-run` ends with 0 whatever it finds: go by its closing words, or by `comparison.allHeld` with `--json` |
+| 4 | Recorded, but some files were left out, kept as they were (one is in the way, locked, in a read-only folder, cannot be read, or has too long a path for this disk), are missing, or only come with the next `sync`; or something failed before the folder was up to date: the message names the cause, and once that is gone, the next change or `sync` finishes it. After `sync` or `join`: not everything was done with every machine, no other machine is connected, audio is missing, or a file was kept. After `import`: not every file in the older copy has its audio in this machine's library, or that could not be found out. `import --dry-run` ends with 0 whatever it finds: go by its closing words, or by `comparison.allHeld` with `--json` |
 
 ## Tests
 

@@ -2,11 +2,12 @@
 import fs from "node:fs"
 import path from "node:path"
 import {conflictFile, serializeConflict} from "@/manager/conflict-record"
+import {onlyHeld} from "@/manager/holding/rules"
 import {show} from "@/manager/merge/show"
-import {SampleWrites, Shown, Write} from "@/manager/merge/types"
+import {SampleWrites, ShownSamples, Write} from "@/manager/merge/types"
 import {readWrites} from "@/manager/merge/writes"
 import {journalFile, serializeRecord} from "@/manager/record"
-import {ChangeId, Content, SampleId, SampleRecord} from "@/manager/types"
+import {ChangeId, ChangeKind, Content, SampleId, SampleRecord} from "@/manager/types"
 import {createJournalLab, JournalLab, RawOptions, Station} from "./journal-lab"
 import {MALFORMED} from "./malformed"
 
@@ -58,7 +59,7 @@ async function expectRefused(details: unknown, message = ''): Promise<void> {
 }
 
 /** Commits to b, without any check, whatever turns what it shows into this. */
-async function commitShown(shown: Shown, options?: RawOptions): Promise<ChangeId> {
+async function commitShown(shown: ShownSamples, options?: RawOptions): Promise<ChangeId> {
     const before = await b.shown()
     const files: Record<string, string | null> = {}
     for (const id of new Set([...before.records.keys(), ...shown.records.keys()])) {
@@ -206,20 +207,32 @@ describe('a folder where the format has none', () => {
         return b.git(['mktree'], [...others, `040000 tree ${inner}\t${name}`].join('\n') + '\n')
     }
 
-    it.each([
-        ['beside records', 'hooks'], ['in the place of a new record', journalFile(U)], ['in the place of one we have', journalFile(S)],
-        ['in the place of an entry', conflictFile(S)], ['below the records under another name', 'records/zz'],
-    ])('%s, also after a repair', async (_, file) => {
+    /** Puts one into b in a change of this kind. */
+    async function expectFolderRefused(file: string, kind: ChangeKind): Promise<void> {
         const head = await b.journal.head()
         const tree = await treeWith('main^{tree}', file.split('/'))
         const who = ['-c', 'user.name=x', '-c', 'user.email=x@machine.invalid']
-        const message = JSON.stringify(b.meta('edit'))
+        const message = JSON.stringify(b.meta(kind))
         const bad = await b.git([...who, 'commit-tree', tree, '-p', head, '-m', message])
         await b.git(['update-ref', 'refs/heads/main', bad])
         await expectRefused([bad, file])
         const repaired = await b.git([...who, 'commit-tree', `${head}^{tree}`, '-p', bad, '-m', message])
         await b.git(['update-ref', 'refs/heads/main', repaired])
         await expectRefused([bad, file])
+    }
+
+    it.each([
+        ['beside records', 'hooks'], ['in the place of a new record', journalFile(U)], ['in the place of one we have', journalFile(S)],
+        ['in the place of an entry', conflictFile(S)], ['below the records under another name', 'records/zz'],
+    ])('%s, also after a repair', (_, file) => expectFolderRefused(file, 'edit'))
+
+    it.each<[string, ChangeKind, boolean]>([
+        ['a hold', 'hold', false], ['a release', 'release', false], ['a hold, with rules there before', 'hold', true],
+    ])('in the place of its own rules by %s, also after a repair', async (_, kind, hadRules) => {
+        if (hadRules) {
+            await b.hold(onlyHeld(['Drums']))
+        }
+        await expectFolderRefused(`holdings/${b.machine.id}`, kind)
     })
 })
 

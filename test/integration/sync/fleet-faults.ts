@@ -29,26 +29,43 @@ export function without({machines: {sshLab: {home}, ssh}}: Fleet, down: readonly
 
 export interface Damaging {
     readonly runner: CommandRunner
-    /** How many files were damaged. */
-    count(): number
+    /** The files that were damaged, by machine and path. */
+    readonly brought: readonly string[]
+    /** The same of those that lay there from an earlier sync, of which this one may tell nothing. */
+    readonly leftOver: readonly string[]
+    /** All audio that was damaged so on its way to this machine. */
+    spoiledOn(machine: Pick<Station, 'name'>): ReadonlySet<ContentHash>
+}
+
+/** The audio that has arrived on a machine and was not taken in yet. */
+const arrivedOn = ({name: machine, lab}: Station): readonly {name: string; file: string}[] => filesBelow(lab, 'incoming')
+    .filter(file => /\/[0-9a-f]{64}$/.test(file) && !file.includes('.adopt'))
+    .map(name => ({name: `${machine}: ${name}`, file: path.join(lab.data, 'incoming', name)}))
+
+/** Damages some of what a stopped sync has left on a machine, where it lies. The next sync looks at that before it brings anything. */
+export function damageLeft(station: Station, random: Random): number {
+    const some = arrivedOn(station).filter(() => random.chance(0.7))
+    some.forEach(({file}) => overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8'))))
+    return some.length
 }
 
 /** Damages audio that rsync has just brought, here or there, before the machine that received it looks at it. */
 export function damagingOnTheWay({stations}: Fleet, random: Random): Damaging {
-    let count = 0
+    const arrived = (): readonly {name: string; file: string}[] => stations.flatMap(arrivedOn)
+    const earlier = new Set(arrived().map(({name}) => name))
+    const [brought, leftOver]: [string[], string[]] = [[], []]
     function damageArrived(): void {
-        for (const {lab} of stations) {
-            for (const name of filesBelow(lab, 'incoming').filter(file => /\/[0-9a-f]{64}$/.test(file) && !file.includes('.adopt'))) {
-                if (random.chance(0.5)) {
-                    const file = path.join(lab.data, 'incoming', name)
-                    overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8')))
-                    count++
-                }
+        for (const {name, file} of arrived()) {
+            if (random.chance(0.5)) {
+                overwrite(file, random.pick(DAMAGES)(fs.readFileSync(file, 'utf8')))
+                const those = earlier.has(name) ? leftOver : brought
+                those.push(name)
             }
         }
     }
     return {
-        count: () => count,
+        brought, leftOver,
+        spoiledOn: ({name}) => new Set([...brought, ...leftOver].filter(file => file.startsWith(`${name}: `)).map(file => path.basename(file))),
         runner: {
             async run(command, args, options) {
                 try {
@@ -71,6 +88,9 @@ function damage({lab, known: {damaged}}: Station, hash: ContentHash, how: (conte
 
 /** Damages this file in the store of a machine in a way that its size does not tell. */
 export const damageSecretly = (station: Station, hash: ContentHash): void => damage(station, hash, DAMAGES[0])
+
+/** Damages this file in the store of a machine in any way. */
+export const damageAnyhow = (station: Station, hash: ContentHash, random: Random): void => damage(station, hash, random.pick(DAMAGES))
 
 /** Damages one sound file in the store of a machine, as a bad disk does. Gives its hash, or null if there is none. */
 export function damageStored(station: Station, random: Random): ContentHash | null {

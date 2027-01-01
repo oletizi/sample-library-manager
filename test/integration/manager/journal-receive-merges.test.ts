@@ -1,6 +1,6 @@
 /** Merges that no sound program makes. Each rule is tested with either machine's history as the first parent. */
 import {conflictFile, serializeConflict} from "@/manager/conflict-record"
-import {Shown} from "@/manager/merge/types"
+import {ShownSamples} from "@/manager/merge/types"
 import {journalFile, serializeRecord} from "@/manager/record"
 import {ChangeId, SampleId, SampleRecord} from "@/manager/types"
 import {createJournalLab, JournalLab, Station} from "./journal-lab"
@@ -48,7 +48,7 @@ interface Forged {
  * Commits a merge that has what the first parent shows, altered so. Whoever altered P or Q for one case gives copies
  * of them.
  */
-async function forge(first: Station, second: Station, alter: (sound: Shown) => Shown): Promise<Forged> {
+async function forge(first: Station, second: Station, alter: (sound: ShownSamples) => ShownSamples): Promise<Forged> {
     const other = await second.journal.head()
     const sound = await lab.station('sound', first)
     await sound.pull(second)
@@ -74,14 +74,14 @@ async function expectRefused({station}: Forged, id: SampleId, message: string): 
     expect(await target.refs()).toBe(before)
 }
 
-function without({records, conflicts}: Shown, ...ids: readonly SampleId[]): Shown {
+function without({records, conflicts}: ShownSamples, ...ids: readonly SampleId[]): ShownSamples {
     return {
         records: new Map([...records].filter(([id]) => !ids.includes(id))),
         conflicts: new Map([...conflicts].filter(([id]) => !ids.includes(id))),
     }
 }
 
-function withRecord({records, conflicts}: Shown, record: SampleRecord): Shown {
+function withRecord({records, conflicts}: ShownSamples, record: SampleRecord): ShownSamples {
     return {conflicts, records: new Map([...records, [record.id, record]])}
 }
 

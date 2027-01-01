@@ -11,9 +11,9 @@ export const contentsOf = (contents: ReadonlyMap<ContentHash, number>): readonly
 export const liveOf = (records: ReadonlyMap<SampleId, SampleRecord>): readonly SampleRecord[] =>
     [...records.values()].filter(({deleted}) => !deleted)
 
-/** What live samples have now, each content once. */
-export const liveContents = (records: ReadonlyMap<SampleId, SampleRecord>): readonly Content[] =>
-    contentsOf(new Map(liveOf(records).map(({content: {hash, size}}) => [hash, size])))
+/** What samples have, each content once. */
+export const contentsOfSamples = (samples: readonly SampleRecord[]): readonly Content[] =>
+    contentsOf(new Map(samples.map(({content: {hash, size}}) => [hash, size])))
 
 /**
  * By name and size, without reading them. Both lists keep the order given. The store is asked in the order of the hashes, which is

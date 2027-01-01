@@ -37,6 +37,17 @@ describe('connect to an address where a machine is known', () => {
     }
     const setArchive = async (machine: LabMachine, archive: boolean): Promise<void> => (await machine.open()).setArchive(archive)
 
+    it('refuses this machine itself, and a program of another version, without words that only the program needs', async () => {
+        const {studio, laptop} = await lab.pair()
+        const self = await lab.cli(laptop, 'connect', laptop.name, '--program', laptop.peer.program)
+        expect([self.code, self.err]).toEqual([1, expect.stringContaining('This machine has the same ID as the one that asks')])
+        expect(self.err.split('\n')).not.toContain('same-id')
+
+        const old = withProgram(machines, studio, `old-${studio.name}`, `$real "$@" | sed 's/"protocol":2/"protocol":1/'`)
+        const other = await lab.cli(laptop, 'connect', old.peer.address, '--program', old.peer.program)
+        expect([other.code, other.err.split('\n')]).toEqual([1, [expect.stringMatching(/speaks version 1 .*Update sample-library/)]])
+    })
+
     it('says that another one answers and takes its place, and that the archive is gone with it, as sync does', async () => {
         const {studio, laptop} = await lab.pair()
         await setArchive(studio, true)

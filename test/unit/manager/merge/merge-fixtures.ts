@@ -1,7 +1,8 @@
 import {createHash} from "node:crypto"
+import {Rules} from "@/manager/holding/rules"
 import {mergeSides, Side} from "@/manager/merge/merge"
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
-import {ConflictEntry, Field, SampleState, Shown, ShownDelta, Write} from "@/manager/merge/types"
+import {ConflictEntry, Field, RulesWrite, SampleState, Shown, ShownDelta, ShownSamples, Write} from "@/manager/merge/types"
 import {ChangeId, Content, LibraryPath, SampleId, SampleRecord} from "@/manager/types"
 import {allWritten, applied, expectSame} from "./settle-fixtures"
 
@@ -16,9 +17,11 @@ interface Logged {
     readonly seen: ReadonlySet<ChangeId>
     readonly records: ReadonlyMap<SampleId, SampleRecord>
     readonly written: ReadonlyMap<SampleId, ReadonlySet<Field>>
+    /** The rules that it wrote, by machine; null if it removed them. */
+    readonly rules: ReadonlyMap<string, Rules | null>
 }
 
-export const EMPTY: State = {shown: {records: new Map(), conflicts: new Map()}, seen: new Set()}
+export const EMPTY: State = {shown: {records: new Map(), conflicts: new Map(), holdings: new Map()}, seen: new Set()}
 
 /**
  * The changes of several machines. A machine's state is only a value: to let two machines part, change one state
@@ -32,9 +35,43 @@ export function startHistory(name = '') {
         // Like git's, these IDs say nothing of the order in which the changes were made.
         const id = given ?? createHash('sha1').update(`${name}\n${log.length}`).digest('hex')
         const shown = applied(state.shown, delta)
-        log.push({id, seen: state.seen, records: shown.records, written: allWritten(state.shown, shown)})
-        return {shown, seen: new Set([...state.seen, id])}
+        const rules: Logged['rules'] = delta.holdings ?? new Map()
+        log.push({id, seen: state.seen, records: shown.records, written: allWritten(state.shown, shown), rules})
+        const seen = new Set([...state.seen, id])
+        return {shown: {...shown, holdings: holdingsOf({seen})}, seen}
     }
+
+    /** For each machine, its writes in a state that no other of them came after, the one with the highest ID first. */
+    function lastRules({seen}: Pick<State, 'seen'>): ReadonlyMap<string, readonly RulesWrite[]> {
+        const mine = log.filter(({id}) => seen.has(id))
+        return new Map(mine.flatMap(({rules}) => [...rules.keys()]).map(machine => {
+            const writes = mine.filter(({rules}) => rules.has(machine))
+            return [machine, writes.filter(({id}) => !writes.some(later => later.seen.has(id)))
+                .map(({id: change, rules}) => ({change, rules: rules.get(machine) ?? null}))
+                .sort((a, b) => compare(b.change, a.change))]
+        }))
+    }
+
+    /** The rules of each machine that ever wrote some, and the change that counts. */
+    const rulesOf = (state: Pick<State, 'seen'>) => new Map([...lastRules(state)].map(([machine, [first]]) => [machine, first] as const))
+
+    /** The machines whose rules the first has written without the other seeing it. */
+    const writersOf = (state: State, other: State): ReadonlySet<string> => new Set(
+        log.filter(({id}) => state.seen.has(id) && !other.seen.has(id)).flatMap(({rules}) => [...rules.keys()]))
+
+    /** Whether the change that counts for some machine once two states are merged counted in neither. */
+    function isNew(merged: State, ...sides: readonly State[]): boolean {
+        const counting = sides.map(side => rulesOf(side))
+        return [...rulesOf(merged)].some(([machine, {change}]) => counting.every(rules => rules.get(machine)?.change !== change))
+    }
+
+    /** The rules of each machine that has any, by the whole history. */
+    function holdingsOf(state: Pick<State, 'seen'>): ReadonlyMap<string, Rules> {
+        return new Map([...rulesOf(state)].flatMap(([machine, {rules}]) => rules === null ? [] : [[machine, rules] as const]))
+    }
+
+    /** What a state is to show, by the whole history. */
+    const plainly = (state: State): Shown => ({...showPlainly(writesOf(state)), holdings: holdingsOf(state)})
 
     /** What only the first has. */
     function sideOf(state: State, other: State): Side {
@@ -48,7 +85,7 @@ export function startHistory(name = '') {
                 fields.forEach(field => changes.set(field, change))
             }
         }
-        return {shown: state.shown, own: new Set(own.map(({id}) => id)), newest}
+        return {shown: state.shown, own: new Set(own.map(({id}) => id)), newest, holdings: lastRules(state)}
     }
 
     /**
@@ -111,14 +148,16 @@ export function startHistory(name = '') {
         const [ours, theirs] = [sideOf(a, b), sideOf(b, a)]
         const shown = mergeSides(ours, theirs)
         const other = mergeSides(theirs, ours)
-        expectSame([[...other.records], [...other.conflicts]], [[...shown.records], [...shown.conflicts]])
+        expectSame([[...other.records], [...other.conflicts], other.holdings], [[...shown.records], [...shown.conflicts], shown.holdings])
         const merged = {shown, seen: new Set([...a.seen, ...b.seen])}
-        expectSame(shown, showPlainly(writesOf(merged)))
+        expectSame(shown, plainly(merged))
         return merged
     }
 
     return {
-        record, sideOf, latestOf, mostWrites, writesOf, merge,
+        record, sideOf, latestOf, mostWrites, writesOf, writersOf, isNew, rulesOf, plainly, merge,
+        hold: (state: State, machine: string, rules: Rules | null) =>
+            record(state, {records: [], conflicts: new Map(), holdings: new Map([[machine, rules]])}),
         change: (state: State, ...wanted: readonly SampleRecord[]) => record(state, settleChange(state.shown, wanted)),
         settle: (state: State, ...ids: readonly SampleId[]) => record(state, settleAsShown(state.shown, new Set(ids))),
     }
@@ -136,7 +175,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const beside = (path: string, tag: string) => path.replace(/^(.*?)(\.[^./]*)?$/, `$1 (conflict ${tag})$2`)
 
 /** The rules for what is shown, ported from the reference model, with nothing taken from the product's code. */
-export function showPlainly(all: PlainWrites): Shown {
+export function showPlainly(all: PlainWrites): ShownSamples {
     interface Item { id: SampleId; path: LibraryPath; content: Content; source?: SampleId }
     const records = new Map<SampleId, SampleRecord>()
     const conflicts = new Map<SampleId, ConflictEntry>()

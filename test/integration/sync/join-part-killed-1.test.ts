@@ -1,0 +1,17 @@
+import {killEachJoin} from "./join-sweep"
+import {createMachineLab, LAB_TIMEOUT, MachineLab} from "./machine-lab"
+
+jest.mock('node:fs/promises', () =>
+    jest.requireActual<typeof import('../manager/kill-switch')>('../manager/kill-switch').killableFilePromises())
+
+let machines: MachineLab
+beforeAll(async () => {
+    machines = await createMachineLab()
+}, LAB_TIMEOUT)
+afterAll(() => machines?.cleanUp())
+
+describe('join --hold, part 1 of 3', () => {
+    it('that join killed at every step and run again; with other folders it is refused', async () => {
+        expect(await killEachJoin(machines, 0, 3, 'Drums')).toBeGreaterThan(20)
+    }, 900_000)
+})

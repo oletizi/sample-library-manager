@@ -5,7 +5,7 @@ import {UsageError} from "@/cli/args"
 import {Context, done, Outcome} from "@/cli/context"
 import {plain} from "@/cli/plain"
 import {askingForSpace, configPath, dropJoinNote, isSameFolder, joinNote, setUp, setUpMeanwhile} from "@/cli/setup"
-import {connectedLines, joinedLines, progressLine, readingLine, syncLines} from "@/cli/sync-lines"
+import {connectedLines, heldAsBegunLine, joinedLines, progressLine, readingLine, syncLines} from "@/cli/sync-lines"
 import {ManagerError} from "@/manager/errors"
 import {joinLibrary, joinTarget} from "@/manager/join"
 import {aboutUnfinished, unfinishedJoin} from "@/manager/joining-file"
@@ -27,10 +27,10 @@ const showProgress = ({io, json}: Pick<Context, 'io' | 'json'>) => (step: SyncPr
     json ? undefined : io.err(plain(progressLine(step)))
 
 /** Whether everything that was asked for was done. */
-function isDone({machines, missing, missingOldVersions, kept}: SyncReport): boolean {
+function isDone({machines, missing, missingOldVersions, kept, notRemoved}: SyncReport): boolean {
     // With no machine connected nothing is sent, and what others have of this one's audio cannot be known here.
     return machines.length > 0 && machines.every(({problem}) => problem === null)
-        && missing.length + missingOldVersions.length + kept.length === 0
+        && missing.length + missingOldVersions.length + kept.length + notRemoved.length === 0
 }
 
 export async function syncMachines({args: {positionals, allVersions}, io, json}: Context, library: SampleLibrary): Promise<Outcome> {
@@ -88,12 +88,15 @@ async function requireNoOtherJoin(file: string, {folder}: Layout): Promise<void>
 }
 
 export async function joinMachine({args, io, deps, json}: Context): Promise<Outcome> {
-    const {positionals: [address], program = PROGRAM, to, audioFrom, name, acceptDoubleSpace} = args
+    const {positionals: [address], program = PROGRAM, to, audioFrom, name, acceptDoubleSpace, hold} = args
     if (!to) {
         throw new UsageError('join needs --to <folder>, a new or empty folder for the samples')
     }
     if (audioFrom === '') {
         throw new UsageError('--audio-from needs the name of a folder')
+    }
+    if (hold.includes('')) {
+        throw new UsageError('--hold needs the name of a folder of the library')
     }
     requireWords([address])
     const layout = await joinTarget(path.resolve(io.cwd, to))
@@ -103,11 +106,13 @@ export async function joinMachine({args, io, deps, json}: Context): Promise<Outc
     await requireNoOtherJoin(file, layout)
     let other: string | null = null
     try {
-        const {report, taken, samples, machine} = await askingForSpace(folder, () => joinLibrary({address, program}, folder, {
-            machineName: name ?? hostname(), keepsName: name === undefined, isSetUp: current !== null, acceptDoubleSpace,
+        const {report, taken, samples, notHeld, holding, machine} = await askingForSpace(folder, () => joinLibrary({address, program}, folder, {
+            machineName: name ?? hostname(), keepsName: name === undefined, isSetUp: current !== null, acceptDoubleSpace, hold,
             audioFrom: audioFrom === undefined ? undefined : path.resolve(io.cwd, audioFrom),
             onProgress: showProgress({io, json}),
             onReading: files => json ? undefined : io.err(readingLine(files)),
+            onHeldAsBegun: folders => json ? undefined : io.err(plain(heldAsBegunLine(folders))),
+            onWithdrawn: () => dropJoinNote(file, folder),
             onBegin: async () => {
                 // Another one can have begun since this one looked.
                 await requireNoOtherJoin(file, layout)
@@ -122,8 +127,8 @@ export async function joinMachine({args, io, deps, json}: Context): Promise<Outc
         if (other !== null) {
             throw setUpMeanwhile(file, folder, other)
         }
-        return done({folder, config: file, samples, machine, taken, report},
-            joinedLines({folder, samples, report, taken}, isDone(report)), isDone(report) ? 0 : 4)
+        return done({folder, config: file, samples, notHeld, holding, machine, taken, report},
+            joinedLines({folder, samples, notHeld, report, taken}, isDone(report)), isDone(report) ? 0 : 4)
     } catch (e) {
         if (!json && !(e instanceof ManagerError && e.code === 'ALREADY_EXISTS') && await unfinishedJoin(layout)) {
             io.err('The join did not come to its end, for the reason below. What is done stays: run the same command again to go on.')

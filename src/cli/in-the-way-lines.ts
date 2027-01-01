@@ -13,8 +13,10 @@ interface Kind {
     readonly title: string
     /** For when no command can be shown. */
     readonly untypable: string
-    /** What to type about one, given what has to go. */
-    readonly commandsFor: (old: string) => readonly string[]
+    /** What to type about one, given the whole path of what has to go, and its path in the library. */
+    readonly commandsFor: (old: string, name: LibraryPath) => readonly string[]
+    /** Whether one of the commands is enough. */
+    readonly isChoice?: true
 }
 
 const ALIKE = '(names that differ only in letter case count as the same)'
@@ -27,6 +29,39 @@ const OWN: Kind = {
     commandsFor: old => {
         const renamed = quoted(path.join(path.dirname(old), '<new name>'))
         return [`mv -i ${quoted(old)} ${renamed}`, `sample-library record ${renamed}`]
+    },
+}
+
+/** Nothing is to be put where these are, but they cannot be recorded as they are. */
+const OWN_NOT_HELD: Kind = {
+    ...OWN,
+    title: `Files of yours where the library has a sample of its own, which this machine does not hold ${ALIKE}. Give the file another `
+        + 'name and record it; it then leaves the folder, unless its sample is in a folder that is held',
+}
+
+const SAME = `Files that have the very sound of the sample that the library has there, which this machine does not hold ${ALIKE}. `
+    + 'There is nothing to record. '
+const holdAround = (old: string): string => `sample-library hold ${quoted(path.dirname(old))}`
+
+const SAME_STORED: Kind = {
+    title: `${SAME}Its audio is stored, so the file can be removed, or the folder that it is in can be held`,
+    untypable: `${UNTYPABLE}: remove the file, or hold the folder that it is in`,
+    commandsFor: old => [`rm -i ${quoted(old)}`, holdAround(old)],
+    isChoice: true,
+}
+
+/**
+ * Here the file may be the only sound copy. To hold the folder keeps the file, but does not store its audio. An import does, from outside
+ * the library, and from the same path there it asks for no choice. The file itself is only copied.
+ */
+const SAME_NOT_SOUND: Kind = {
+    title: `${SAME}The stored copy of its audio is missing or damaged, and this file has the right audio, so do not remove it. An import of a `
+        + 'copy of it stores the audio again',
+    untypable: `${UNTYPABLE}: copy the file to a new folder outside the library, into the same folders there as here, and import that folder`,
+    commandsFor: (old, name) => {
+        const outside = '<a new folder outside the library>'
+        const into = quoted(path.join(outside, path.dirname(name)))
+        return [`mkdir -p ${into}`, `cp -n ${quoted(old)} ${into}`, `sample-library import ${quoted(outside)}`]
     },
 }
 
@@ -47,7 +82,7 @@ const toMove = ({path: file, samples: [sample]}: FileInTheWay): LibraryPath =>
 
 /** Only absolute paths mean the same to the shell's mv and to us, wherever they are typed. */
 const commandLines = (folder: string, file: FileInTheWay, {commandsFor}: Kind): readonly string[] =>
-    commandsFor(path.join(folder, toMove(file)))
+    commandsFor(path.join(folder, toMove(file)), toMove(file))
 
 function line({path: file, samples: [sample, ...others]}: FileInTheWay): string {
     const more = others.length === 0 ? '' : ` and ${others.length} more`
@@ -68,7 +103,7 @@ function groupOf(folder: string, files: readonly FileInTheWay[], kind: Kind, isS
         ...example === undefined && alone.length === 0 ? [`    ${plain(toMove(shared))} holds other files too, which are told of apart. `
             + 'See to those first, and then look at the status again']
             : example === undefined ? [`    ${kind.untypable}`]
-            : [`    For ${example.path}, type`, ...commandLines(folder, example, kind).map(command => `      ${command}`)],
+            : [`    For ${example.path}, type${kind.isChoice ? ' one of these' : ''}`, ...commandLines(folder, example, kind).map(command => `      ${command}`)],
     ]
 }
 
@@ -79,8 +114,15 @@ export function inTheWayGroup(folder: string, files: readonly FileInTheWay[], sc
     // A folder that is moved out of the library takes all with it, and what is the owner's own would be out of sight.
     const holdsOthers = new Set(others.flatMap(name => ancestors(pathKey(name))))
     const isShared = (file: FileInTheWay): boolean => toMove(file) !== file.path && holdsOthers.has(pathKey(toMove(file)))
+    const [own, skipped] = [files.filter(file => !isSkipped(file)), files.filter(isSkipped)]
+    const idle = skipped.filter(({notHeld}) => notHeld)
     return [
-        ...groupOf(folder, files.filter(file => !isSkipped(file)), OWN, () => false),
-        ...groupOf(folder, files.filter(isSkipped), SKIPPED, isShared),
+        ...groupOf(folder, own.filter(({notHeld}) => !notHeld), OWN, () => false),
+        ...groupOf(folder, own.filter(({notHeld, sameAudio}) => notHeld && sameAudio === undefined), OWN_NOT_HELD, () => false),
+        ...groupOf(folder, own.filter(({sameAudio}) => sameAudio === 'stored'), SAME_STORED, () => false),
+        ...groupOf(folder, own.filter(({sameAudio}) => sameAudio === 'not sound'), SAME_NOT_SOUND, () => false),
+        ...groupOf(folder, skipped.filter(({notHeld}) => !notHeld), SKIPPED, isShared),
+        ...idle.length === 0 ? [] : [`Files that other programs left where the library has a sample which this machine does not hold; they can stay (${
+            idle.length}):`, ...idle.map(line)],
     ]
 }

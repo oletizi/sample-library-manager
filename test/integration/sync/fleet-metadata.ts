@@ -23,9 +23,11 @@ export function createLittering(random: Random): (station: Station) => string | 
         const {dir, base} = path.posix.parse(random.pick(shown))
         const name = path.posix.join(dir, random.pick(NAMES)(base))
         const content = `metadata ${++made}`
+        // On a disk that takes no notice of letter case, the file can be there by another name, which it keeps.
+        const there = lab.has(name) ? [...metadata.keys()].find(other => other.toLowerCase() === name.toLowerCase()) : undefined
         // Such a program writes its file anew too.
         lab.write(name, content)
-        metadata.set(name, content)
+        metadata.set(there ?? name, content)
         return name
     }
 }

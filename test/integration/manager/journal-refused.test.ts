@@ -84,7 +84,7 @@ it('tells of a backup if the machine has lost changes, and what it advises works
 })
 
 it('says that this program must be updated if a newer one wrote the journal, also if it is our own', async () => {
-    commitRaw(theirs, 'format', '3\n')
+    commitRaw(theirs, 'format', '4\n')
     const {message} = await refusedPull()
     expect(message).toContain('newer version of this program')
     expect(message).toContain('Update this program')
@@ -94,7 +94,7 @@ it('says that this program must be updated if a newer one wrote the journal, als
 
 it('says of any other format only that it is not the right one', async () => {
     commitRaw(theirs, 'format', 'odd\n')
-    expect((await refusedPull()).message).toContain('is not in format 2')
+    expect((await refusedPull()).message).toContain('is not in format 3')
 })
 
 it('does not take our own ID for that of another machine', async () => {

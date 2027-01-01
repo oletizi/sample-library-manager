@@ -44,20 +44,25 @@ it('refuses such a list in any other change, and does not write what it would re
 
 const PLAIN = {version: 1, machine: 'm', summary: 'Did it'} as const
 const TARGET = 'b'.repeat(40)
+const MOVED = {from: 'Drums', to: 'Kits/Drums'}
 const BAD_SENDERS: readonly [string, unknown][] = [['from', undefined], ['from', 'My Mac']]
 const BAD_TARGETS: readonly [string, unknown][] = [['target', undefined], ['target', 'b'.repeat(39)]]
 const BAD_PATHS: readonly [string, unknown][] =
     ['', '../k.wav', 'a//b', 'x'.repeat(256), 'e\u0301.wav', 7].map(value => ['path', value])
+const BAD_MOVES: readonly [string, unknown][] = [
+    undefined, null, 'Drums', [], {}, {from: 'Drums'}, {to: 'Drums'}, {...MOVED, path: 'Drums'}, {...MOVED, from: ''}, {...MOVED, to: ''},
+    {...MOVED, from: '../Drums'}, {...MOVED, to: 'Kits//Drums'}, {...MOVED, to: 'e\u0301'}, {...MOVED, from: 7}, [MOVED],
+].map(value => ['moved', value])
 /** Everything that a change of each kind can say, in the order in which it is written. */
 const FULL: readonly ChangeMeta[] = [
-    ...(['init', 'add', 'edit', 'move', 'delete'] as const).map(kind => ({...PLAIN, kind})),
-    {...PLAIN, kind: 'merge', from: 'other-1'},
+    ...(['init', 'add', 'edit', 'delete', 'hold', 'release'] as const).map(kind => ({...PLAIN, kind})),
+    {...PLAIN, kind: 'move', moved: MOVED}, {...PLAIN, kind: 'merge', from: 'other-1'},
     {...PLAIN, kind: 'undo', target: TARGET, path: 'Drums/k.wav'}, {...PLAIN, kind: 'redo', target: TARGET, path: 'Drums/k.wav'},
     {...PLAIN, kind: 'resolve', path: 'Drums/k.wav', settled: SETTLED},
 ]
 
 describe.each(FULL.map(meta => [meta.kind, meta] as const))('a change of kind %s', (kind, meta) => {
-    const others = {from: 'other-1', target: TARGET, path: 'Drums/k.wav', settled: SETTLED}
+    const others = {from: 'other-1', target: TARGET, path: 'Drums/k.wav', settled: SETTLED, moved: MOVED}
 
     it('is read back as it was written, also without the path that it can do without', () => {
         expect(parseMeta(ID, commitMessage(meta))).toEqual(meta)
@@ -77,6 +82,7 @@ describe.each(FULL.map(meta => [meta.kind, meta] as const))('a change of kind %s
         ...'from' in meta ? BAD_SENDERS : [],
         ...'target' in meta ? BAD_TARGETS : [],
         ...'path' in meta ? BAD_PATHS : [],
+        ...'moved' in meta ? BAD_MOVES : [],
     ])('is refused with the %s %j', (name, value) => {
         expect(thrown(() => parsed({...JSON.parse(commitMessage(meta).split('\n')[2]), [name]: value})).code).toBe('BAD_RECORD')
     })
@@ -94,7 +100,12 @@ it('there is one way only to write each', () => {
         expect(other).not.toBe(line)
         expect(thrown(() => parseMeta(ID, other)).code).toBe('BAD_RECORD')
     }
+    const move = commitMessage({...PLAIN, kind: 'move', moved: MOVED}).split('\n')[2]
+    const swapped = move.replace('{"from":"Drums","to":"Kits/Drums"}', '{"to":"Kits/Drums","from":"Drums"}')
+    expect(swapped).not.toBe(move)
+    expect(thrown(() => parseMeta(ID, swapped)).code).toBe('BAD_RECORD')
     // Whatever the order in which the program has them.
+    expect(commitMessage({...PLAIN, kind: 'move', moved: {to: MOVED.to, from: MOVED.from}})).toBe(`Did it\n\n${move}\n`)
     expect(commitMessage({...RESOLVE, settled: [{path: 'a.wav', kind: 'same-sample'}]}))
         .toBe(commitMessage({...RESOLVE, settled: [{kind: 'same-sample', path: 'a.wav'}]}))
 })

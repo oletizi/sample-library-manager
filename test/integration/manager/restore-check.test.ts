@@ -425,7 +425,7 @@ async function checking(overrides: {store?: (real: BlobStore) => BlobStore; earl
     const store = createBlobStore({dir: layout.store, staging: layout.staging, cloner: createCloner(runner, false)})
     const states = overrides.earlier ? [overrides.earlier] : []
     return checkLibrary({
-        layout, runner, sharesBlocks: false,
+        layout, machine: machine.id, runner, sharesBlocks: false,
         journal: await openJournal(runner, layout.journal, machine, () => new Date()),
         store: overrides.store ? overrides.store(store) : store,
         readState: async () => {

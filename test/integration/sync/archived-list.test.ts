@@ -64,7 +64,7 @@ describe.each(SPOILED)('a list that %s', (_, spoil) => {
             expect(out.split('The list of what an archive has confirmed')).toHaveLength(times + 1)
             expect(out).toContain(file)
             expect(out).toContain('No archive has confirmed the audio of 2 files')
-            expect(out).not.toContain('An archive has confirmed')
+            expect(out).not.toContain('An archive said')
         }
         expect(laptop.read('new.wav')).toBe('new')
     })

@@ -1,15 +1,18 @@
 # Scale measurements
 
 How long the program takes, and how much memory, with 20,000 and with 260,000 invented samples: with [one library](#one-library), when
-[merging](#merging), and when [syncing](#syncing) two machines.
+[merging](#merging), when [syncing](#syncing) two machines, and when a machine [holds only a part](#holding-only-a-part-of-the-library) of the library.
 
 **In short, at 260,000 samples:** a sync with nothing to do took 50 s, or 65 s with an archive, `status` about 9 to 14 s, a
-change to one sample about 17 to 23 s, and `init` a quarter of an hour. No process of the program had more than 2.6 GiB.
+change to one sample about 17 to 23 s, and `init` a quarter of an hour. No process of the program had more than 2.6 GiB. With a history in which 70% of
+the samples were moved and moved back, `status` took up to 20.5 s, and a sync with nothing to do and an archive 82 s. Moving one sample by the
+command line took up to 30 s. These three are from the part about [holding only a part](#holding-only-a-part-of-the-library).
 
 **Three limits were passed** from which the plan wants a figure looked at: 10 s for `status` once another machine is known (10.1 and 14 s), 15 s for
 moving one sample (17 s), and 60 s for a sync with nothing to do, but [only with an archive](#where-the-time-of-a-sync-with-nothing-to-do-goes) (65 s).
 
-The tables are of the program as at commit 56366c7, and the first nine rows under [syncing](#syncing) as at 0b017a5, except where a line says that a
+The tables are of the program as at commit 56366c7, the first nine rows under [syncing](#syncing) as at 0b017a5, and the part about
+[holding only a part](#holding-only-a-part-of-the-library) as at 3fdb1bd, which has conditions of its own, except where a line says that a
 figure is of an earlier state. One run of each unless said otherwise, so they show orders of magnitude on one computer, not a spread.
 
 ## Conditions
@@ -165,6 +168,88 @@ entries. Tried at 260,000 samples in a scratch copy, one list for both took 16.4
 - More than two machines, more than 1,000 conflicts, or a long history of large changes.
 - A real library's folders and names, Linux, and a cold cache.
 - `undo`, `redo` and `resolve` with conflicts present, and `status` while a change is unfinished.
+
+# Holding only a part of the library
+
+`npm run scale:sync -- --part holding` (`test/scale/sync-holding.ts`), at commit 3fdb1bd. Three machines on one computer, over real SSH on loopback:
+an archive, one that holds all of the library, and one that has released the folder with 70% of the samples. The two others take turns. Where
+there is a range, it is the lowest and highest of three. The computer was the same as [above](#conditions), its disk 70% full when looked at afterwards, and in use: the load
+average was 3.4 at the start of the run of 20,000, and 5.1 at that of 260,000. All comparisons passed. The files have 4,096 bytes, so reading the
+audio takes longer with real samples.
+
+| step | 20,000, holds all: seconds | 20,000, holds 30%: seconds | 260,000, holds all: seconds | 260,000, holds 30%: seconds |
+| --- | ---: | ---: | ---: | ---: |
+| status | 0.93 to 0.96 | 0.99 to 1.01 | 13.83 to 13.93 | 10.50 to 10.62 |
+| sync with nothing to do | 4.05 to 4.11 | 4.33 to 4.36 | 66.44 to 67.11 | 58.55 to 58.98 |
+| sync after the other machine moved the 70% | 15.92 | 13.76 | 209.55 | 177.55 |
+| sync after it was moved back | 16.36 | 14.04 | 221.95 | 184.57 |
+| status, with these two moves in the history | 1.20 to 1.25 | 1.23 to 1.27 | 20.17 to 20.53 | 14.93 to 15.07 |
+| sync with nothing to do, with these two moves | 4.87 to 4.91 | 4.74 to 4.76 | 82.06 to 82.60 | 65.72 to 78.15 |
+| sync when both machines have changed a sample | 8.45 to 8.48 | 8.66 to 8.71 | 115.42 to 177.70 | 99.23 to 125.59 |
+
+In the last two rows at 260,000, one round of three took much longer than the two others, which were 65.72 and 66.01 s, 115.42 and 115.56 s, and
+99.23 and 100.04 s. Why is not known, and the load at that time was not noted.
+
+| step | 20,000: seconds | 260,000: seconds |
+| --- | ---: | ---: |
+| release of the 70% | 11.61 | 163.41 |
+| status while that audio waits to go | 1.08 to 1.13 | 13.46 to 14.13 |
+| sync that lets go of it (13,334 and 173,239 files) | 12.23 | 154.16 |
+| at the end, release of the 70% on the other machine | 16.30 | 172.18 |
+| sync that lets go of it, with a tenth damaged in the archive | 12.69 | 179.96 |
+| the sync after that, which sends this tenth and lets go of it | 15.19 | 189.99 |
+
+The measuring process, which has all machines open one after the other, had at most 2,550 MiB, git 242 MiB and the program on the archive 1,393 MiB.
+
+At 260,000, `status` is above its limit of 10 s in every row. The sync with nothing to do is above its 60 s on the machine that holds all, and with
+the two moves in the history on both. The program without this is above these limits too, as the [comparison](#beside-the-program-without-this) shows.
+
+## What was corrected after measuring
+
+At d87eb0d, a machine that holds a part read all records and the whole history once more than one that holds everything, for a `status` or a sync. To
+follow its rules through moves, it also had git list every file that was moved. At 20,000 samples:
+
+| step, at d87eb0d | holds all: seconds | holds 30%: seconds |
+| --- | ---: | ---: |
+| status | 0.99 to 1.05 | 1.55 to 1.74 |
+| status, with the two moves in the history | 1.19 to 1.23 | 2.32 to 2.36 |
+| sync with nothing to do | 4.13 to 4.22 | 4.91 to 5.08 |
+| sync with nothing to do, with the two moves | 4.85 to 4.89 | 6.51 to 6.52 |
+
+Commit 3fdb1bd corrected that. Before, a machine that holds everything also read all records for every `mv`, only to find that it has no rules, which
+cbd1cbb corrected.
+
+## Beside the program without this
+
+The command lines of 47b6047, where a machine always holds everything, and of 3fdb1bd, each with a library of its own, an archive and no rules. They
+took turns, and the median of five is given, that of ten for `mv` of one sample, or a single run for the moves of 70%. The load average was 3.0 to 4.8 with 20,000, and 3.3 to 10.4 with 260,000.
+
+| step | 20,000, before: seconds | 20,000, after: seconds | 260,000, before: seconds | 260,000, after: seconds |
+| --- | ---: | ---: | ---: | ---: |
+| status | 0.97 | 1.00 | 13.38 | 13.49 |
+| sync with nothing to do | 3.81 | 4.09 | 64.15 | 65.51 |
+| `mv` of 70% | 10.45 | 11.21 | 124.19 | 124.79 |
+| sync that takes that in | 15.60 | 15.61 | 194.16 | 197.97 |
+| status, with 70% moved there and back in the history | 1.19 | 1.28 | 17.87 | 18.85 |
+| sync with nothing to do, with the same history | 4.50 | 4.86 | 76.08 | 77.05 |
+| `mv` of one sample | 2.20 | 2.48 | 29.29 | 29.66 |
+| sync when both machines have changed a sample | 7.47 | 8.41 | 104.69 | 110.25 |
+
+At 260,000, single rounds with the two moves in the history were slower in both: up to 20.67 and 22.94 s for `status`, and up to 93.64 and 98.04 s for
+the sync. The load was highest then.
+
+The last two steps are 13% slower at 20,000, by 0.3 and 0.9 s, and 1% and 5% slower at 260,000. `mv` asks git a few more short questions, such as
+whether there are rules. A sync in which both sides have changes now works out the merge once beforehand, so that it fetches only audio that will
+belong here. That alone took 0.75 s at 20,000 and 6.6 s at 260,000.
+
+Moving one sample took 29 s at 260,000, before and after, which is above its limit of 15 s. The 17 s [above](#a-library-with-files-and-conflicts) are
+from another history, and without the start of the program.
+
+## Not measured for holding a part
+
+- Audio files of real sizes, and a real network. The archive reads everything that is to go, which takes as long as its disk needs.
+- Many rules, or a long history of moves after the rules were written.
+- `hold` of a large folder, and `join --hold`.
 
 # Reading audio once more before it is placed
 

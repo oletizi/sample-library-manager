@@ -12,8 +12,19 @@ interface Write {
 
 const NONE = /^0+$/
 
-/** Every change that an owner has made to what samples hold. Merges are left out: they only bring together. */
-function writesIn(lab: LibraryLab): readonly Write[] {
+/** What a change made of a record or a conflict entry, given as its content and state, each null where there is none. */
+interface Alteration {
+    readonly change: ChangeId
+    readonly folder: string
+    readonly id: SampleId
+    readonly old: ContentHash | null
+    readonly hash: ContentHash | null
+    readonly was: string | null
+    readonly is: string | null
+}
+
+/** Every change that an owner has made to samples. Merges are left out: they only bring together. */
+function alterationsIn(lab: LibraryLab): readonly Alteration[] {
     const found: {change: ChangeId; file: string; before: string; after: string}[] = []
     let change = ''
     // Without `--full-history`, git passes over a side of which a merge took nothing: just what is looked for here.
@@ -30,16 +41,32 @@ function writesIn(lab: LibraryLab): readonly Write[] {
     const texts = blobs(lab, ids)
     const textOf = new Map(ids.map((oid, index) => [oid, texts[index]]))
     const partOf = (oid: string, part: RegExp): string | null => part.exec(textOf.get(oid) ?? '')?.[1] ?? null
-    return found.flatMap(({file, before, after, ...made}): Write[] => {
+    return found.map(({change: made, file, before, after}): Alteration => {
         const [folder, , , id] = file.split('/')
         const [[old, hash], [was, is]] = [/\ncontent ([0-9a-f]{64}) /, /\nstate (live|deleted)\n/]
             .map(part => [before, after].map(oid => partOf(oid, part)))
-        if (folder === 'conflicts') {
-            return [{...made, id, hash: null}]
-        }
-        // A path alone replaces no content.
-        return old === hash && was === is ? [] : [{...made, id, hash: old === hash || is !== 'live' ? null : hash}]
+        return {change: made, folder, id, old, hash, was, is}
     })
+}
+
+/** Every change of what samples hold. */
+const writesIn = (lab: LibraryLab): readonly Write[] => alterationsIn(lab).flatMap(({change, folder, id, old, hash, was, is}): Write[] => {
+    if (folder === 'conflicts') {
+        return [{change, id, hash: null}]
+    }
+    // A path alone replaces no content.
+    return old === hash && was === is ? [] : [{change, id, hash: old === hash || is !== 'live' ? null : hash}]
+})
+
+/** For each change that replaced or deleted something, the contents that come back if it is reversed. */
+export function replacedBy(lab: LibraryLab): ReadonlyMap<ChangeId, readonly ContentHash[]> {
+    const found = new Map<ChangeId, ContentHash[]>()
+    for (const {change, folder, old, hash, was, is} of alterationsIn(lab)) {
+        if (folder === 'records' && old !== null && was === 'live' && (old !== hash || is !== 'live')) {
+            found.set(change, [...found.get(change) ?? [], old])
+        }
+    }
+    return found
 }
 
 /** The changes before each one, itself left out. */

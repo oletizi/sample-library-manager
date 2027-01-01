@@ -43,8 +43,10 @@ export function refs(lab: LibraryLab): ReadonlyMap<string, ChangeId> {
     }))
 }
 
+/** Asked for so often that starting git each time took a tenth of a session. Git has a ref in a file of its own, or else among the packed ones. */
 export function headOf(lab: LibraryLab): ChangeId {
-    const head = refs(lab).get(MAIN)
+    const file = path.join(lab.data, 'journal', MAIN)
+    const head = fs.existsSync(file) ? /^([0-9a-f]{40})\n$/.exec(fs.readFileSync(file, 'utf8'))?.[1] : refs(lab).get(MAIN)
     if (head === undefined) {
         throw new Error(`The journal of ${lab.root} has no head`)
     }
@@ -104,12 +106,50 @@ export function versions(lab: LibraryLab, at: ChangeId = headOf(lab)): ReadonlyS
     return found
 }
 
+/**
+ * Every text that was ever written below here, with the file that got it. The IDs of the objects alone would not do: a text that two
+ * samples have is one object, which git lists with one of the files only.
+ */
+function writtenBelow(lab: LibraryLab, at: ChangeId, place: string): readonly {readonly oid: string; readonly file: string}[] {
+    const found = new Map(lines(git(lab, ['log', '--full-history', '--raw', '--root', '-m', '--no-renames', '--no-abbrev', '--format=', at, '--', place]))
+        .map(line => line.split(/[ \t]/)).filter(([, , , , action]) => action !== 'D')
+        .map(([, , , oid, , file]) => [`${oid} ${file}`, {oid, file}]))
+    return [...found.values()]
+}
+
 /** Every content that one sample ever had. */
 export function versionsOf(lab: LibraryLab, id: SampleId): ReadonlySet<ContentHash> {
-    const file = `records/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`
-    const written = lines(git(lab, ['log', '--full-history', '--raw', '--root', '-m', '--no-abbrev', '--format=', MAIN, '--', file]))
-        .map(line => line.split(/[ \t]/)).filter(([, , , , action]) => action !== 'D').map(([, , , oid]) => oid)
-    return new Set(blobs(lab, written).flatMap(text => /\ncontent ([0-9a-f]{64}) /.exec(text)?.[1] ?? []))
+    const written = writtenBelow(lab, headOf(lab), `records/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`)
+    return new Set(blobs(lab, written.map(({oid}) => oid)).flatMap(text => /\ncontent ([0-9a-f]{64}) /.exec(text)?.[1] ?? []))
+}
+
+/** What the history up to a change has of one sample. */
+export interface SampleHistory {
+    /** Where its record has it, live or deleted; null if it has none any more. */
+    readonly now: LibraryPath | null
+    readonly paths: ReadonlySet<LibraryPath>
+    readonly contents: ReadonlySet<ContentHash>
+}
+
+/** Everything that any sample ever was, by its ID. */
+export function sampleHistories(lab: LibraryLab, at: ChangeId): ReadonlyMap<SampleId, SampleHistory> {
+    const named = writtenBelow(lab, at, 'records')
+    const texts = blobs(lab, named.map(({oid}) => oid))
+    const present = new Map(lines(git(lab, ['ls-tree', '-r', at, 'records'])).map(line => line.split(/[ \t]/)).map(([, , oid, file]) => [file, oid]))
+    const found = new Map<SampleId, {now: LibraryPath | null; paths: Set<LibraryPath>; contents: Set<ContentHash>}>()
+    named.forEach(({oid, file}, index) => {
+        const [, name, hash] = /\npath ([^\n]+)\n+content ([0-9a-f]{64}) /.exec(texts[index]) ?? []
+        if (hash === undefined) {
+            throw new Error(`Not a record: ${file}: ${texts[index]}`)
+        }
+        const id = path.posix.basename(file)
+        const sample = found.get(id) ?? {now: null, paths: new Set(), contents: new Set()}
+        found.set(id, sample)
+        sample.paths.add(name)
+        sample.contents.add(hash)
+        sample.now = present.get(file) === oid ? name : sample.now
+    })
+    return found
 }
 
 export interface Stored {
@@ -136,6 +176,11 @@ export function stored(lab: Pick<LibraryLab, 'data'>): ReadonlyMap<ContentHash, 
 export function claimed({data}: Pick<LibraryLab, 'data'>, archive: string): ReadonlySet<ContentHash> {
     const file = path.join(data, 'archived', archive)
     return new Set(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(line => line !== '') : [])
+}
+
+/** The same of every archive that it has a list of, also of one that is no more. */
+export function claimedByAny(lab: Pick<LibraryLab, 'data'>): ReadonlySet<ContentHash> {
+    return new Set(filesBelow(lab, 'archived').flatMap(archive => [...claimed(lab, archive)]))
 }
 
 /** The stored audio that this machine has written down as damaged. */

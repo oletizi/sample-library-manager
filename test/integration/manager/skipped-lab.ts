@@ -24,5 +24,6 @@ export async function recordAs(lab: Pick<LibraryLab, 'folder'>, from: LibraryPat
         throw new Error(`There is no sample at ${from}`)
     }
     const shown = settleChange({records, conflicts: await journal.conflicts(head)}, [{...sample, path: to}])
-    return journal.commit(head, {version: 1, kind: 'move', machine: machine.id, summary: `Move ${from} to ${to}`}, shown)
+    return journal.commit(head,
+        {version: 1, kind: 'move', machine: machine.id, summary: `Move ${from} to ${to}`, moved: {from, to}}, shown)
 }

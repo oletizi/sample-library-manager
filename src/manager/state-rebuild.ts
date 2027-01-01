@@ -3,6 +3,7 @@ import {ManagerError} from "@/manager/errors"
 import {DiskFile, hashDiskFiles, listFolder, locate} from "@/manager/folder-scanner"
 import {asFound, FolderEntry, FolderState, markEdited, markUncertain} from "@/manager/folder-state"
 import {createFolderWriter, FolderWriter} from "@/manager/folder-writer"
+import {partOf, recordsHere} from "@/manager/holding/part"
 import {Journal} from "@/manager/journal/git-journal"
 import {pathKey} from "@/manager/paths"
 import {addedFile, addsIn, Aside, discardAside, openAside, peekAside} from "@/manager/projection-manifest"
@@ -34,6 +35,8 @@ interface Unclear {
     readonly id: SampleId
     /** What the sample has now; null if it is not live any more. */
     readonly current: Content | null
+    /** Whether the sample is to have a file here now: it is live and belongs here. */
+    readonly isHere: boolean
     /** What the sample had when the folder last followed a change, if that is known. */
     readonly earlier?: Content
 }
@@ -94,20 +97,33 @@ class Attribution {
  * Works out what the tool must have written to the folder, from the files' contents. A file with a content that its
  * sample never had is matched by its place only, and its entry says that this is uncertain. So is one that cannot be read,
  * or may be in a folder that cannot. Writes nothing. The state it returns applies no change, so the folder counts as
- * pending until it has been projected again.
+ * pending until it has been projected again. A file at the path of a sample that does not belong here is none of the tool's,
+ * unless it did when the folder last followed a change.
  */
-export async function rebuildState(folder: string, journal: Journal, records: Records,
-    {known = new Map(), pending, from}: Hints = {}): Promise<FolderState> {
-    const then = from === undefined ? null : await journal.records(from)
-    const before = [...then?.values() ?? []].filter(record => !record.deleted)
+export async function rebuildState(folder: string, {journal, machine}: {readonly journal: Journal; readonly machine: string},
+    {head, records}: {readonly head: ChangeId; readonly records: Records}, {known = new Map(), pending, from}: Hints = {}): Promise<FolderState> {
+    /** Those that belong here at a change. */
+    const hereAt = async (at: ChangeId, all: Records): Promise<Records> => recordsHere(await partOf(journal, machine, at, all), all)
+    /** The samples that a change altered, as they were before it, if they belonged here then. */
+    async function alteredBy(change: ChangeId): Promise<readonly SampleRecord[]> {
+        const parent = (await journal.changes()).find(({id}) => id === change)?.parents[0]
+        const was = (await journal.deltas(change)).flatMap(delta => delta.before && !delta.before.deleted ? [delta.before] : [])
+        if (parent === undefined || was.length === 0) {
+            return []
+        }
+        const samples = await hereAt(parent, await journal.records(parent))
+        return was.filter(({id}) => samples.has(id))
+    }
+    const now = await hereAt(head, records)
+    const then = from === undefined ? null : await hereAt(from, await journal.records(from))
+    const before = [...then?.values() ?? []]
     let read: Promise<readonly SampleRecord[]> | null = null
     /** Without knowing where the folder was, the last change is all that it can lack. Read once, and only if it is needed. */
-    const altered = (): Promise<readonly SampleRecord[]> => read ??= pending === undefined || then !== null ? Promise.resolve([])
-        : journal.deltas(pending).then(deltas => deltas.flatMap(delta => delta.before && !delta.before.deleted ? [delta.before] : []))
+    const altered = (): Promise<readonly SampleRecord[]> => read ??= pending === undefined || then !== null ? Promise.resolve([]) : alteredBy(pending)
     const {files, unreadable} = await listFolder(folder,
-        async () => followedIn(known, [...records.values(), ...before, ...await altered()])())
+        async () => followedIn(known, [...now.values(), ...before, ...await altered()])())
     const isHidden = hiddenBy(unreadable)
-    const live = new Map([...records.values()].filter(record => !record.deleted).map(record => [record.path, record]))
+    const live = new Map([...now.values()].map(record => [record.path, record]))
     const located = new Map<LibraryPath, Found>()
     const attribution = new Attribution()
 
@@ -129,8 +145,8 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
             const versions = await versionsOf(journal, new Set(unclear.map(({id}) => id)))
             for (const each of unclear) {
                 const had = versions.get(each.id) ?? []
-                // The tool has removed the file of a deleted sample, so that one like it is from the owner.
-                const isPutBack = pending === undefined && each.current === null
+                // The tool has removed the file of a sample that is deleted or does not belong here, so that one like it is from the owner.
+                const isPutBack = pending === undefined && !each.isHere
                     && had.some(version => version.hash === each.found.hash)
                 if (!isPutBack) {
                     attribution.give(each.found, judge(each, had))
@@ -152,12 +168,13 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
         await look(samples.map(record => record.path))
         const unclear: Unclear[] = []
         for (const {found, record} of openAt(samples)) {
-            const now = records.get(record.id)
-            const current = now && !now.deleted ? now.content : null
-            if (found.hash === record.content.hash && (current !== null || pending !== undefined)) {
+            const latest = records.get(record.id)
+            const current = latest && !latest.deleted ? latest.content : null
+            const isHere = now.has(record.id)
+            if (found.hash === record.content.hash && (isHere || pending !== undefined)) {
                 attribution.give(found, exactly(record, found))
             } else {
-                unclear.push({found, id: record.id, current, earlier: record.content})
+                unclear.push({found, id: record.id, current, isHere, earlier: record.content})
             }
         }
         await judgeAll(unclear)
@@ -209,10 +226,10 @@ export async function rebuildState(folder: string, journal: Journal, records: Re
     // folder is known not to have had the sample there.
     const wasAt = ({id, path: name}: SampleRecord): boolean => {
         const old = then?.get(id)
-        return then === null || (old?.deleted === false && pathKey(old.path) === pathKey(name))
+        return then === null || (old !== undefined && pathKey(old.path) === pathKey(name))
     }
     await judgeAll(openAt(live.values()).filter(({record}) => wasAt(record))
-        .map(({found, record: {id, content}}) => ({found, id, current: content})))
+        .map(({found, record: {id, content}}) => ({found, id, current: content, isHere: true})))
     for (const {found, base} of earlier) {
         if (attribution.isOpen(found, base.id)) {
             attribution.give(found, entryFor(found, base, markUncertain))

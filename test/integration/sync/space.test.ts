@@ -23,6 +23,8 @@ afterAll(async () => {
 const GIB = 1024 ** 3
 /** Every file alone, so that what is there twice while it arrives is less than the folder needs. */
 const limits = {transfer: {files: 1, bytes: 1024, idleS: 120}}
+/** For a join alone. With the real free space of the disk, whatever other programs free at that moment looks like sharing on macOS. */
+const JOINING = {runner: noSharing, freeBytes: leaving(2 ** 40), limits}
 /** What a machine without shared blocks has, with so much more than 1 GiB free. */
 const having = (more: number) => ({runner: noSharing, freeBytes: leaving(GIB + more), limits})
 
@@ -37,7 +39,7 @@ async function connectTo(from: LabMachine, to: LabMachine, more: number): Promis
 async function joined(): Promise<{studio: LabMachine; laptop: LabMachine}> {
     const studio = await lab.machine('studio')
     const laptop = lab.newcomer('laptop')
-    await join(machines, laptop, studio, {}, {runner: noSharing, limits})
+    await join(machines, laptop, studio, {}, JOINING)
     return {studio, laptop}
 }
 
@@ -84,12 +86,28 @@ it('a sync counts what is stored and not yet placed too, and nothing that is in 
 it('a sync that is to fetch new audio counts each sample that has it', async () => {
     const studio = await lab.machine('studio')
     const laptop = lab.newcomer('laptop')
-    await join(machines, laptop, studio, {}, {runner: noSharing, limits})
+    await join(machines, laptop, studio, {}, JOINING)
     await add(studio, 'Hats/open.wav', 'open')
     await add(studio, 'More/open.wav', 'open')
     expect(outcomeOf(await lab.sync(laptop, {}, having(11)), studio).problem).toContain('needs 12 bytes')
     expectDone(await lab.sync(laptop, {}, having(12)))
     await expectSame({...FILES, 'Hats/open.wav': 'open', 'More/open.wav': 'open'}, laptop)
+})
+
+it('a sync counts and fetches nothing that does not belong here', async () => {
+    const studio = await lab.machine('studio')
+    const laptop = lab.newcomer('laptop')
+    await join(machines, laptop, studio, {}, JOINING)
+    await doOn(laptop, {kind: 'release', folders: ['Drums']})
+    await add(studio, 'Drums/ride.wav', 'ride')
+    await doOn(studio, {kind: 'move', from: 'Drums', to: 'Kit'})
+    await add(studio, 'Hats/open.wav', 'open')
+    // 4 bytes to fetch, and 4 to place.
+    expect(outcomeOf(await lab.sync(laptop, {}, having(7)), studio).problem).toContain('needs 8 bytes')
+    expectDone(await lab.sync(laptop, {}, having(8)))
+    expect(laptop.isStored('ride')).toBe(false)
+    expect(laptop.snapshot()).toEqual({'Bass/sub.wav': 'sub', 'Hats/open.wav': 'open'})
+    expect(await (await laptop.open()).holding()).toEqual([{folder: 'Kit', held: false}])
 })
 
 it('a machine that audio is delivered to has room for its folder too, also for what was delivered and not placed before', async () => {
@@ -112,6 +130,17 @@ it('a machine that audio is delivered to has room for its folder too, also for w
     // Its folder is its own: it is as it was until the laptop syncs.
     expect(laptop.snapshot()).toEqual(FILES)
     expect(fs.existsSync(path.join(laptop.data, 'store'))).toBe(true)
+})
+
+it('for a machine that audio is delivered to, only what belongs there is counted', async () => {
+    const {studio, laptop} = await lab.pair()
+    await doOn(laptop, {kind: 'release', folders: ['Drums']})
+    await add(studio, 'Drums/ride.wav', 'ride')
+    await add(studio, 'Bass/ride.wav', 'ride')
+    await connectTo(studio, laptop, 7)
+    expect(outcomeOf(await lab.sync(studio), laptop).problem).toContain('needs 8 bytes')
+    await connectTo(studio, laptop, 8)
+    expect(outcomeOf(await lab.sync(studio), laptop)).toMatchObject({audioSent: 1, problem: null})
 })
 
 describe('what the merge will not bring into the folder is not counted, though the other history still has it', () => {

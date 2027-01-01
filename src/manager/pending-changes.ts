@@ -9,6 +9,8 @@ import {ManagerError} from "@/manager/errors"
 import {sweepStaging} from "@/manager/file-cloner"
 import {errorCode, mapLimited} from "@/manager/files"
 import {FolderState, isEdited, loadState, saveState} from "@/manager/folder-state"
+import {comingOrGoing, Part, partOf, recordsHere} from "@/manager/holding/part"
+import {withRecordedLeaving} from "@/manager/holding/recorded-leaving"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout, statsIfAny} from "@/manager/layout"
 import {alteredFields} from "@/manager/merge/writes"
@@ -42,6 +44,11 @@ export interface Followed {
 
 /** What was skipped is as in the plan. */
 export interface ApplyResult extends Followed, SkippedMetadata {
+    /**
+     * Samples that belong here and whose audio this machine lacks, but an archive has, by what it said at the last sync with it: it comes with
+     * the next `sync`. Until then they are left as they are. None of them is in `missing`. Sorted.
+     */
+    readonly toFetch: readonly LibraryPath[]
     /** For an import, how the older copy stands after it, read anew. Null if it could not be read any more, and for other changes. */
     readonly comparison: Comparison | null
     /** For an import, why there is no comparison although the import itself is done; else null. */
@@ -79,6 +86,8 @@ export interface PendingChanges {
      * is damaged. It is what a sample is to have, or what is in a file that is to go and may be the last copy.
      */
     findDamaged(): Promise<ReadonlyMap<LibraryPath, readonly ContentHash[]>>
+    /** The live samples that belong on this machine at a change with these records, which alone are to have a file. */
+    here(head: ChangeId, records: Records): Promise<Records>
     /** Notes which files hold what their samples have now, given the state that `settle` returned and its records. */
     noteCurrent(state: FolderState, records: Records): Promise<FolderState>
     /**
@@ -115,7 +124,7 @@ export async function recording<T>(work: (onRecorded: (change: ChangeId) => void
         const cause = e instanceof Error ? e.message : String(e)
         throw new ManagerError('RECORDED_NOT_APPLIED', `Change ${change.slice(0, 10)} is recorded, but the sample `
             + `folder may not be up to date with it yet, because of this: ${cause}. The next add, mv, rm, record, import, undo, redo, `
-            + 'resolve or sync finishes that. If the cause is still there, those fail too, so remove it first',
+            + 'resolve, hold, release or sync finishes that. If the cause is still there, those fail too, so remove it first',
             [cause, ...e instanceof ManagerError ? e.details : []], change)
     }
 }
@@ -132,6 +141,22 @@ export function alteredBetween(before: Records, after: Records): ReadonlySet<Sam
     return altered
 }
 
+/** The library at one change, and what of it belongs on this machine. */
+export interface PartOfLibrary {
+    readonly records: Records
+    readonly part: Part
+}
+
+/** Those of them that belong here before or after, and the samples that begin or cease to. */
+export function alteredHere(before: PartOfLibrary, after: PartOfLibrary): ReadonlySet<SampleId> {
+    const isIn = ({records, part}: PartOfLibrary, id: SampleId): boolean => {
+        const record = records.get(id)
+        return record !== undefined && part.holds(record.path)
+    }
+    return new Set([...[...alteredBetween(before.records, after.records)].filter(id => isIn(before, id) || isIn(after, id)),
+        ...comingOrGoing(recordsHere(before.part, before.records), recordsHere(after.part, after.records))])
+}
+
 export function countAltered(before: Records, after: Records): number {
     return alteredBetween(before, after).size
 }
@@ -140,6 +165,19 @@ export function countAltered(before: Records, after: Records): number {
 function shownAt({id, path}: SampleRecord, {entries}: FolderState): ContentHash | null {
     const entry = entries.get(path)
     return entry?.id === id ? entry.hash : null
+}
+
+/** Whether a file of the owner is at a path of the sample folder, or something else that may be in the way there. */
+export async function isTaken(folder: string, name: LibraryPath): Promise<boolean> {
+    try {
+        return await statsIfAny(lstat, path.join(folder, name)) !== null
+    } catch (e) {
+        if (errorCode(e) === undefined) {
+            throw e
+        }
+        // It cannot be looked at, or its name is too long. Projecting judges that.
+        return true
+    }
 }
 
 /** Null if there is no usable state file, which `isDamaged` tells apart. */
@@ -167,6 +205,8 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
     const {layout, machine, journal, store, project, runner, onStep} = deps
     const {folder} = layout
 
+    const here = async (head: ChangeId, records: Records): Promise<Records> => recordsHere(await partOf(journal, machine, head, records), records)
+
     /** Where the folder was when the change that it has yet to follow was begun, if a note tells that. */
     async function notedHead(head: ChangeId, history: ReadonlySet<ChangeId>): Promise<ChangeId | undefined> {
         const from = (await readNote(layout.recorded))?.from
@@ -185,7 +225,7 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const {known, pending, discard} = await recoverRemains(folder, layout.aside, store, head)
         // If the folder is ahead of the journal, it has not still to follow the last change.
         const hints = isLate ? {} : {pending, from: await notedHead(head, history)}
-        const rebuilt = {...await rebuildState(folder, journal, await journal.records(head), {known, ...hints}), basedOn: head}
+        const rebuilt = {...await rebuildState(folder, {journal, machine}, {head, records: await journal.records(head)}, {known, ...hints}), basedOn: head}
         if (state || isDamaged) {
             // Under a second name, so that until the new state replaces it, it still tells what happened.
             await link(layout.state, `${layout.state}.damaged-${randomUUID()}`)
@@ -208,12 +248,25 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
 
     async function followHead(head: ChangeId, records: Records, state: FolderState,
         recorded: RecordedFiles, sound?: ReadonlySet<ContentHash>): Promise<Projection> {
-        const projection = await project(head, records.values(), state, recorded, sound)
+        const part = await partOf(journal, machine, head, records)
+        const start = await withRecordedLeaving(folder, state, records, part, recorded)
+        // As with noteCurrent, a projection begins from what is on the disk.
+        if (start !== state) {
+            await saveState(layout.state, start)
+        }
+        const projection = await project(head, part.of(records), start, recorded, sound)
         onStep('projected')
         await saveState(layout.state, projection.state)
         onStep('state-saved')
         await dropNote(layout.recorded)
         return projection
+    }
+
+    /** How many samples that belong here are shown differently since a change, or begin or cease to belong here. */
+    async function countAffected(applied: ChangeId, head: ChangeId, records: Records): Promise<number> {
+        const before = await journal.records(applied)
+        return alteredHere({records: before, part: await partOf(journal, machine, applied, before)},
+            {records, part: await partOf(journal, machine, head, records)}).size
     }
 
     async function settle(): Promise<Settled> {
@@ -230,7 +283,7 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         }
         await sweepStaging(runner, layout.staging)
         const records = await journal.records(head)
-        const affected = applied === null ? 0 : countAltered(await journal.records(applied), records)
+        const affected = applied === null ? 0 : await countAffected(applied, head, records)
         const recorded = applied === null ? NOTHING_RECORDED : await recordedSince(applied, changes)
         const {state: next, kept, missing} = await followHead(head, records, state, recorded)
         return {head, state: next, finished: {change: head, affected, skipped: [], kept, missing}}
@@ -263,24 +316,24 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
             // It has looked at what the store holds just now.
             return finished
         }
-        return await hasLeft(await journal.records(head), state) ? (await projectAgain(head, state)).finished : null
+        return await hasLeft(await here(head, await journal.records(head)), state) ? (await projectAgain(head, state)).finished : null
     }
 
     /**
      * Whether something is left that could be put in order now, or has to be told again. Not if only audio is missing or damaged:
-     * looking at the folder brings files back that the owner has removed.
+     * looking at the folder brings files back that the owner has removed. The samples are those that belong here.
      */
-    async function hasLeft(records: Records, state: FolderState): Promise<boolean> {
-        const live = [...records.values()].filter(({deleted}) => !deleted)
+    async function hasLeft(samples: Records, state: FolderState): Promise<boolean> {
+        const live = [...samples.values()]
         const pathOf = new Map(live.map(({id, path: name}) => [id, name]))
         if ([...state.entries].some(([name, {id}]) => pathOf.get(id) !== name)) {
-            // A file of a deleted sample, or one that is not where its sample belongs.
+            // A file of a sample that is deleted or does not belong here, or one that is not where its sample belongs.
             return true
         }
         const behind = live.filter(record => shownAt(record, state) !== record.content.hash)
         return (await mapLimited(behind, FILES_AT_ONCE, async ({path: name, content}) => {
             const entry = state.entries.get(name)
-            if (entry === undefined ? await isTaken(name) : isEdited(entry)) {
+            if (entry === undefined ? await isTaken(folder, name) : isEdited(entry)) {
                 return true
             }
             // A damaged copy cannot be put in place, so there is nothing to look at the folder for.
@@ -292,37 +345,25 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         const head = await journal.head()
         const records = await journal.records(head)
         const state = await peekWritten(head, records)
+        const samples = await here(head, records)
         const suspects = new Map<LibraryPath, Set<ContentHash>>()
         const suspect = (name: LibraryPath, hash: ContentHash): void => {
             suspects.set(name, (suspects.get(name) ?? new Set()).add(hash))
         }
-        for (const record of records.values()) {
-            if (!record.deleted && shownAt(record, state) !== record.content.hash) {
+        for (const record of samples.values()) {
+            if (shownAt(record, state) !== record.content.hash) {
                 suspect(record.path, record.content.hash)
             }
         }
         for (const [name, entry] of state.entries) {
-            const record = records.get(entry.id)
-            if (!isEdited(entry) && (record === undefined || record.deleted || record.content.hash !== entry.hash)) {
-                suspect(record === undefined || record.deleted ? name : record.path, entry.hash)
+            const record = samples.get(entry.id)
+            if (!isEdited(entry) && record?.content.hash !== entry.hash) {
+                suspect(record?.path ?? name, entry.hash)
             }
         }
         const damaged = await damagedOf(store, [...suspects.values()].flatMap(hashes => [...hashes]))
         return new Map([...suspects].map(([name, hashes]): [LibraryPath, readonly ContentHash[]] =>
             [name, [...hashes].filter(hash => damaged.has(hash))]).filter(([, hashes]) => hashes.length > 0))
-    }
-
-    /** Whether a file of the owner is at a path, or something else that may be in the way there. */
-    async function isTaken(name: LibraryPath): Promise<boolean> {
-        try {
-            return await statsIfAny(lstat, path.join(folder, name)) !== null
-        } catch (e) {
-            if (errorCode(e) === undefined) {
-                throw e
-            }
-            // It cannot be looked at, or its name is too long. Projecting judges that.
-            return true
-        }
     }
 
     async function noteCurrent(state: FolderState, records: Records): Promise<FolderState> {
@@ -353,8 +394,8 @@ export function createPendingChanges(deps: PendingDeps): PendingChanges {
         // The same hints that settling will have, so that both come to the same.
         const {known, pending} = await peekRemains(layout.aside, head, history)
         const hints = isLate ? {} : {pending, from: await notedHead(head, history)}
-        return rebuildState(folder, journal, records, {known, ...hints})
+        return rebuildState(folder, {journal, machine}, {head, records}, {known, ...hints})
     }
 
-    return {settle, finish, findDamaged, noteCurrent, followHead, peekState}
+    return {settle, finish, findDamaged, here, noteCurrent, followHead, peekState}
 }

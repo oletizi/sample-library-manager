@@ -5,8 +5,9 @@
  *
  * With `--count 1000` it takes about a minute. It needs sshd, which it runs itself on loopback, with keys of its own.
  *
- * The parts are `sync` (two machines with files), `history` (joining a library of which nobody has the audio) and `join`
- * (joining with real files, with and without an older copy). With one part at a time, the memory is that of this part alone.
+ * The parts are `sync` (two machines with files), `history` (joining a library of which nobody has the audio), `join`
+ * (joining with real files, with and without an older copy) and `holding` (a machine that has released 70% of the library, beside
+ * one that holds all of it). With one part at a time, the memory is that of this part alone.
  *
  * Results are printed as `npm run scale` does. All of it happens in a new folder, which is removed at the end.
  */
@@ -18,6 +19,7 @@ import {FILE_SIZE} from "./invented"
 import {createMachines} from "./machines"
 import {createReport, PROGRAM_MEMORY} from "./report"
 import {Options, runScript} from "./script"
+import {measureHolding} from "./sync-holding"
 import {measureHistory, measureJoin} from "./sync-join"
 import {measureSync} from "./sync-pair"
 
@@ -25,7 +27,7 @@ import {measureSync} from "./sync-pair"
 const JOURNAL_BYTES = 10_000
 const SPARE_BYTES = 1e9
 
-const PARTS = {sync: measureSync, history: measureHistory, join: measureJoin}
+const PARTS = {sync: measureSync, history: measureHistory, join: measureJoin, holding: measureHolding}
 
 async function measure(root: string, options: Options): Promise<void> {
     const gauges = [watchGitMemory(path.join(root, 'git-memory')), watchOtherMachines(path.join(root, 'other-memory'), root)]
@@ -49,5 +51,5 @@ async function measure(root: string, options: Options): Promise<void> {
 
 void runScript({
     script: __filename, args: process.argv.slice(2), parts: Object.keys(PARTS), measure,
-    neededBytes: count => count * (6 * FILE_SIZE + 6 * JOURNAL_BYTES) + SPARE_BYTES,
+    neededBytes: count => count * (8 * FILE_SIZE + 9 * JOURNAL_BYTES) + SPARE_BYTES,
 })

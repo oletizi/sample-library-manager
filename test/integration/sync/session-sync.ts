@@ -7,53 +7,46 @@ import {LibraryDeps} from "@/manager/sample-library"
 import {ContentHash} from "@/manager/types"
 import {Contents, runner} from "../manager/library-lab"
 import {createRandom} from "../manager/random"
-import {removeEmptyFolders} from "../manager/session-merge"
-import {createFleet, Fleet, Hooks, SHAPES, Station} from "./fleet"
+import {createFleet, Hooks, SHAPES, Station} from "./fleet"
 import {createOwners} from "./fleet-changes"
-import {
-    checkAlways, checkAudioCameFirst, checkReport, checkStatus, checkUnsent, deliveries, earlierOf, storeIn, Stores, storesOf, watchingOrder,
-} from "./fleet-checks"
-import {checkAgreement, checkBeyondSync, checkCheck, checkFolder, checkNothingLeft, lostAudio, pictureOf} from "./fleet-end"
-import {damageSecretly, damageStored, damagingOnTheWay, mendStored, without} from "./fleet-faults"
-import {clearTheWay, createLittering} from "./fleet-metadata"
-import {samples, versions} from "./fleet-reading"
+import {checkAlways, checkAudioCameFirst, checkReport, checkStatus, checkUnsent, deliveries, earlierOf, watchingOrder} from "./fleet-checks"
+import {checkFolder} from "./fleet-end"
+import {damageLeft, damageSecretly, damageStored, damagingOnTheWay, without} from "./fleet-faults"
+import {createHolders} from "./fleet-holding"
+import {createLittering} from "./fleet-metadata"
+import {belongingOf, storeIn, storesOf} from "./fleet-part"
+import {headOf, samples, versions} from "./fleet-reading"
 import {MachineLab} from "./machine-lab"
+import {finish} from "./session-end"
+import {holdingSyncs} from "./session-holding"
+import {Around, SessionTools, Tally} from "./session-tools"
 import {CutMode, cutting} from "./sync-sweep"
 
 const FILES: Contents = {
-    'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Drums/Kicks/low.wav': 'low', 'Bass/sub.wav': 'sub', 'again.wav': 'kick',
+    'Drums/kick.wav': 'kick', 'Drums/snare.wav': 'snare', 'Drums/Kicks/low.wav': 'low', 'Drums/Kicks/high.wav': 'high', 'Bass/sub.wav': 'sub',
+    'Bass/deep.wav': 'deep', 'again.wav': 'kick',
 }
-/** Far more than it takes: a change goes to an archive and from there to the others, which is two. */
-const MOST_ROUNDS = 8
 /** Makes other numbers than those of any seed of a session. */
 const ASIDE = 1_000_000
-const DAY_MS = 25 * 60 * 60 * 1000
-
-/** How often each thing happened, so that the test can tell whether it tested anything. */
-export type Tally = Record<string, number>
 
 export interface SessionPlan {
     readonly seed: number
-    /** Three machines and ten steps, instead of up to five and eighteen. */
-    readonly isShort: boolean
+    /**
+     * The kinds of the steps of a short session, in any order. It has three machines, instead of up to five and eighteen steps of any kind,
+     * and ends when all is the same everywhere. Null for a long one.
+     */
+    readonly only: readonly string[] | null
 }
 
-/** What there is about a sync. */
-interface Around {
-    /** Done at the same time. */
-    readonly meanwhile?: () => Promise<void>
-    /** Whether the test does something to it, so that there may be trouble. */
-    readonly isDisturbed?: boolean
-}
-
-export async function session(machines: MachineLab, {seed, isShort}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
+export async function session(machines: MachineLab, {seed, only}: SessionPlan, tally: Tally, note: (step: string) => void): Promise<void> {
     const random = createRandom(seed)
     const shape = SHAPES[seed % SHAPES.length]
-    const [count, steps] = isShort ? [3, 10] : [3 + random.below(3), 18]
+    const [count, steps] = only ? [3, only.length] : [3 + random.below(3), 18]
     const fleet = await createFleet(machines, random, `s${seed}-${process.pid}`, count, shape, FILES)
     const {stations} = fleet
     const [archive] = stations
     const owners = createOwners(fleet, random)
+    const holders = createHolders(fleet, random, owners)
     const aside = createRandom(seed + ASIDE)
     const litter = createLittering(aside)
     const tell = (what: string, by = 1): void => {
@@ -70,23 +63,27 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
 
     /** Syncs through the API, and compares all that is said with what is so. Gives how many machines there was trouble with. */
     async function sync(from: Station, to: readonly Station[], deps: Partial<LibraryDeps> = {},
-                        {meanwhile, isDisturbed = Object.keys(deps).length > 0}: Around = {}): Promise<number> {
-        const [earlier, delivered] = [earlierOf(from, fleet, isDisturbed || isRestless), deliveries(from, fleet)]
+                        {meanwhile, isDisturbed = Object.keys(deps).length > 0, isChanged = meanwhile !== undefined, spoiled}: Around = {}): Promise<number> {
+        const earlier = earlierOf(from, fleet, isDisturbed || isRestless, !isChanged && !isRestless)
+        const delivered = deliveries(from, fleet)
         const watching = watchingOrder(from, fleet, deps.runner ?? runner)
         const [report] = await Promise.all([fleet.sync(from, to, {
             ...random.chance(0.3) ? {limits: {transfer: {files: 2, bytes: 2 ** 20, idleS: 120}}} : {}, ...deps, runner: watching.runner,
         }), meanwhile?.()])
         const stores = checkAlways(fleet)
-        checkReport(from, report, fleet, earlier, stores)
+        checkReport(from, report, fleet, earlier, stores, spoiled?.())
         watching.check(report)
         if (report.machines.every(({audioUnconfirmed}) => audioUnconfirmed === 0)) {
             checkAudioCameFirst(from, fleet, stores, delivered)
         }
         const isComplete = report.machines.every(({problem}) => problem === null)
-        await checkStatus(from, fleet, stores, isComplete && report.machines.length > 0 && meanwhile === undefined)
+        await checkStatus(from, fleet, stores, isComplete && report.machines.length > 0 && !isChanged)
         if (isComplete) {
-            // Nothing is left for a later sync, except what no machine has that was reached, all of which was told.
-            checkFolder(from, new Set(samples(from.lab, report.head).filter(({path}) => report.missing.includes(path)).map(({hash}) => hash)))
+            // Nothing is left for a later sync, except what no machine has that was reached, all of which was told. If something was changed
+            // meanwhile, that can need audio which only the next sync brings; whether any has gone wrongly is what `checkGone` tells.
+            const told = samples(from.lab, report.head).filter(({path}) => report.missing.includes(path))
+            const since = isChanged ? samples(from.lab).filter(({hash}) => !storeIn(stores, from).has(hash)) : []
+            checkFolder(from, fleet, new Set([...told, ...since].map(({hash}) => hash)))
         }
         tally.conflicts = Math.max(tally.conflicts ?? 0, (await (await fleet.open(from)).status()).conflicts.length)
         return report.machines.filter(({problem}) => problem !== null).length
@@ -137,8 +134,16 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         }
     }
 
+    /** The owner runs `check`, which finds just what is damaged of what the history names. Returns what it could not find. */
+    async function findDamage(station: Station): Promise<readonly ContentHash[]> {
+        const [named, damaged] = [versions(station.lab), [...station.known.damaged].sort()]
+        expect((await (await fleet.open(station)).check()).damaged).toEqual(damaged.filter(hash => named.has(hash)))
+        return damaged.filter(hash => !named.has(hash))
+    }
+
     const hooks = (most: number): Hooks => ({killAt: 1 + random.below(most), afterwards: random.chance(0.5)})
 
+    const tools: SessionTools = {fleet, random, owners, holders, names, note, tell, sync, afterKill, findDamage}
     const syncs: Record<string, () => Promise<string | null>> = {
         async syncAll() {
             const from = random.pick(connecting())
@@ -205,10 +210,32 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             const from = random.pick(connecting())
             await stir(from)
             const damaging = damagingOnTheWay(fleet, random)
-            const trouble = await sync(from, some(from), {runner: damaging.runner})
-            expect({damaged: damaging.count(), isTold: damaging.count() === 0 || trouble > 0}).toEqual({damaged: damaging.count(), isTold: true})
-            tell('damaged on the way', damaging.count())
-            return `${names([from])} syncs, and ${damaging.count()} files are damaged on the way`
+            const trouble = await sync(from, some(from), {runner: damaging.runner}, {spoiled: () => damaging.spoiledOn(from)})
+            const {brought, leftOver} = damaging
+            expect({brought, isTold: brought.length === 0 || trouble > 0}).toEqual({brought, isTold: true})
+            tell('damaged on the way', brought.length)
+            return `${names([from])} syncs, and ${brought.length + leftOver.length} files are damaged on the way`
+        },
+        /** The other machine is stopped as it takes in what has arrived, and that is damaged where it lies by the time of the next sync. */
+        async damagedWhereLeft() {
+            const from = random.pick(connecting())
+            const to = known(from)
+            await owners.change(from)
+            // Two steps make the folder, and with the third it begins to take in what is there then.
+            const how: Hooks = {killAt: 3 + random.below(2), within: '/incoming/'}
+            const isKilled = await fleet.killingThere(to, how, async () => {
+                await sync(from, [to], {}, {isDisturbed: true})
+            })
+            if (isKilled) {
+                to.wasStopped = true
+                await quiet()
+            }
+            const left = damageLeft(to, random)
+            await stir(from)
+            await sync(from, [to], {}, {isDisturbed: true})
+            tell('damaged where an earlier sync left it', left)
+            return `${names([from])} syncs, and ${names([to])} is ${isKilled ? 'killed' : 'not killed'} as it takes in what came; ${
+                left} of the files left there are damaged, and ${names([from])} syncs again`
         },
         async damagedInStore() {
             const station = random.pick(stations)
@@ -246,10 +273,10 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             if (one === other) {
                 return null
             }
-            const earlier = new Map([one, other].map(from => [from, earlierOf(from, fleet, true)]))
+            const earlier = new Map([one, other].map(from => [from, earlierOf(from, fleet, true, false)]))
             const reports = await Promise.all([one, other].map(async from => ({from, report: await fleet.sync(from)})))
             const stores = checkAlways(fleet)
-            reports.forEach(({from, report}) => checkReport(from, report, fleet, earlier.get(from) ?? earlierOf(from, fleet, true), stores))
+            reports.forEach(({from, report}) => checkReport(from, report, fleet, earlier.get(from) ?? earlierOf(from, fleet, true, false), stores))
             tell('both at once')
             return `${names([one, other])} sync at the same time`
         },
@@ -268,9 +295,15 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             const station = random.pick(random.chance(0.85) ? others(archive) : stations)
             const through = random.pick(others(station))
             await quiet()
-            const isKilled = await fleet.wipe(station, through, random.chance(0.5) ? hooks(120) : {})
+            const folders = station === archive || random.chance(0.4) ? [] : holders.someFolders(through)
+            const isKilled = await fleet.wipe(station, through, random.chance(0.5) ? hooks(120) : {}, folders)
             tell('join killed', isKilled ? 1 : 0)
-            return `${names([station])} is lost, and joins again through ${names([through])}${isKilled ? ', killed once' : ''}`
+            tell('joined with some folders', folders.length > 0 ? 1 : 0)
+            // Nothing else is ever brought.
+            const [store, {idle}] = [storeIn(storesOf(fleet), station), belongingOf(fleet, station)]
+            expect({folders, broughtThoughNotHeld: [...store.keys()].filter(hash => idle.has(hash))}).toEqual({folders, broughtThoughNotHeld: []})
+            return `${names([station])} is lost, and joins again through ${names([through])}${folders.length > 0 ? ` with only ${folders.join(', ')}` : ''}`
+                + `${isKilled ? ', killed once' : ''}`
         },
         async putBack() {
             await quiet()
@@ -288,17 +321,62 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
             }
             return 'the archive is put back to an earlier copy'
         },
+        async putBackOther() {
+            await quiet()
+            const copied = others(archive).find(({backup}) => backup !== null)
+            if (copied === undefined) {
+                const station = random.pick(others(archive))
+                fleet.backUp(station)
+                bag.splice(Math.max(0, bag.length - 2 - random.below(5)), 0, 'putBackOther')
+                return `${names([station])} is copied`
+            }
+            /** Chooses folders, if there are any to choose. */
+            const chooses = async (): Promise<string | null> => {
+                const typed = holders.choose(copied, random.pick(['release', 'release', 'hold']), random.chance(0.4))
+                return typed && holders.type(copied, typed)
+            }
+            // Often its owner has chosen folders since, and does so again before the machine hears of that.
+            const isForgetful = random.chance(0.75)
+            const earlier = isForgetful ? await chooses() : null
+            if (earlier !== null) {
+                checkAlways(fleet)
+                note(`${names([copied])}: ${earlier}`)
+                await (copied.knows.size > 0 ? sync(copied, []) : sync(archive, [copied]))
+            }
+            const choicesOf = ({lab}: Station) => fleet.rules.choices(lab, lab.id, headOf(lab)).length
+            const before = choicesOf(copied)
+            fleet.restore(copied)
+            copied.backup = null
+            tell('machine put back')
+            const isLost = choicesOf(copied) < before
+            tell('machine put back without a choice that it had made', isLost ? 1 : 0)
+            const again = isForgetful ? await chooses() : null
+            tell('chosen again after such a loss', isLost && choicesOf(copied) > 0 && again !== null && !again.includes('refused') ? 1 : 0)
+            return `${names([copied])} is put back to an earlier copy, with the folders that it held then${again === null ? '' : `; then ${again}`}`
+        },
+        ...holdingSyncs(tools),
     }
 
     const OFTEN = {
-        syncAll: 5, syncOne: 2, syncAlone: 2, killedHere: 2, killedThere: 2, damagedOnTheWay: 2, damagedBeforeUse: 2, resolve: 3, editBoth: 3,
+        syncAll: 5, syncOne: 2, killedHere: 2, killedThere: 2, damagedOnTheWay: 2, damagedBeforeUse: 2, resolve: 3, editBoth: 3,
+        hold: 3, holdOnly: 2, release: 3, undoAway: 3, touchWaiting: 2, changeAway: 2, holdingAndMove: 2, whileReading: 3, killedHolding: 3,
+        killedLettingGo: 3, damagedReleased: 2, outAndIn: 2, editAndBack: 3,
     }
     const timesOf: ReadonlyMap<string, number> = new Map(Object.entries(OFTEN))
-    const all = [...Object.keys(owners.alone), ...Object.keys(owners.together), ...Object.keys(syncs)]
+    const kinds = {alone: {...owners.alone, ...holders.alone}, together: {...owners.together, ...holders.together}}
+    const all = [...Object.keys(kinds.alone), ...Object.keys(kinds.together), ...Object.keys(syncs)]
     const left = all.flatMap(kind => Array.from({length: timesOf.get(kind) ?? 1}, () => kind))
     const bag: string[] = []
-    while (left.length > 0) {
-        bag.push(...left.splice(random.below(left.length), 1))
+    // The last ones come first.
+    for (const kindsLeft of [left, ...only ? [[...only]] : []]) {
+        while (kindsLeft.length > 0) {
+            bag.push(...kindsLeft.splice(random.below(kindsLeft.length), 1))
+        }
+    }
+
+    // A long one comes to it often, without other steps for the seeds that the suite has.
+    if (only === null && aside.chance(0.7)) {
+        bag.splice(bag.length - 1 - aside.below(steps - 5), 0, 'putBackOther')
     }
 
     async function tellUnsent(station: Station): Promise<void> {
@@ -319,19 +397,23 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         if (kind in syncs) {
             return syncs[kind]()
         }
-        const station = random.pick(stations)
-        if (kind in owners.alone) {
-            const said = await owners.alone[kind](station)
+        const station = random.pick(kind in holders.alone ? others(archive) : stations)
+        if (kind in kinds.alone) {
+            const said = await kinds.alone[kind](station)
             await tellUnsent(station)
             return said && `${names([station])}: ${said}`
         }
         const other = random.pick(others(station))
-        const said = await owners.together[kind](station, other)
+        const said = await kinds.together[kind](station, other)
         await tellUnsent(station)
         await tellUnsent(other)
         return said && `${names([station, other])}: ${said}`
     }
 
+    for (const station of others(archive).filter(() => random.chance(0.5))) {
+        note(`at the beginning, ${names([station])}: ${await holders.alone[random.pick(['release', 'holdOnly'])](station)}`)
+        checkAlways(fleet)
+    }
     for (let done = 0; done < steps && bag.length > 0;) {
         const [kind] = bag.splice(-1)
         tell('steps')
@@ -347,93 +429,7 @@ export async function session(machines: MachineLab, {seed, isShort}: SessionPlan
         }
     }
 
-    /** The owner runs `check`, which finds just what is damaged of what the history names. Returns what it could not find. */
-    async function findDamage(station: Station): Promise<readonly ContentHash[]> {
-        const [named, damaged] = [versions(station.lab), [...station.known.damaged].sort()]
-        expect((await (await fleet.open(station)).check()).damaged).toEqual(damaged.filter(hash => named.has(hash)))
-        return damaged.filter(hash => !named.has(hash))
-    }
-
-    /** Each syncs until nothing is new. */
-    async function settle(): Promise<Stores> {
-        for (let round = 1; round <= MOST_ROUNDS; round++) {
-            const before = pictureOf(fleet, storesOf(fleet))
-            let trouble = 0
-            for (const station of [...stations].sort(() => random.below(3) - 1)) {
-                trouble += await sync(station, [])
-            }
-            const stores = storesOf(fleet)
-            if (trouble === 0 && pictureOf(fleet, stores) === before) {
-                tell('rounds', round)
-                return stores
-            }
-        }
-        throw new Error(`After ${MOST_ROUNDS} rounds of syncs there is still something new, or trouble with a machine`)
-    }
-
-    async function checkEnd(stores: Stores, isLater: boolean): Promise<void> {
-        checkAgreement(fleet, stores)
-        const lost = lostAudio(fleet, stores)
-        for (const station of stations) {
-            checkFolder(station, lost)
-            await checkCheck(fleet, station, stores)
-        }
-        checkNothingLeft(fleet, isLater)
-        tell('lost with a machine', lost.size)
-    }
-
     await quiet()
-    note('all can be reached; check finds the stored audio that is damaged, and each syncs until nothing is new')
-    const spoiled = stations.filter(({known: {damaged}}) => damaged.size > 0)
-    const countDamaged = (): number => spoiled.reduce((sum, {known: {damaged}}) => sum + damaged.size, 0)
-    const before = countDamaged()
-    const unseen = new Map<Station, readonly ContentHash[]>()
-    for (const station of spoiled) {
-        unseen.set(station, await findDamage(station))
-    }
-    let settled = await settle()
-    // Audio comes before the history that names it. If only a deleted sample had it, nothing but another check finds it damaged.
-    const late = spoiled.filter(station => unseen.get(station)?.some(hash => station.known.damaged.has(hash)))
-    if (late.length > 0) {
-        note(`check again, now that the history has come: ${names(late)}`)
-        tell('damage found by a second check')
-        for (const station of late) {
-            await findDamage(station)
-        }
-        settled = await settle()
-    }
-    tell('mended by a sync at the end', before - countDamaged())
-    if (countDamaged() > 0) {
-        note(`what no sync can mend is put back from another disk: ${names(spoiled.filter(({known: {damaged}}) => damaged.size > 0))}`)
-        tell('mended by hand', countDamaged())
-        for (const station of spoiled) {
-            checkBeyondSync(station, fleet, settled)
-            mendStored(station, fleet)
-        }
-        settled = await settle()
-    }
-    await checkEnd(settled, false)
-    tell('unrecorded at the end', stations.reduce((sum, {known: {own}}) => sum + own.size, 0))
-    tell('samples at the end', samples(archive.lab).length)
-
-    // What was not recorded was all there. Without it, the folders are just what the library is.
-    note('a day later, the owners take away what they did not record and what is in the way, one makes a change, and each syncs until nothing is new')
-    fleet.wait(DAY_MS)
-    tell('files of other programs at the end', stations.reduce((sum, {known: {metadata}}) => sum + metadata.size, 0))
-    stations.forEach(clearTheWay)
-    for (const {lab, known: {own, removed}} of stations) {
-        for (const [at, {sample}] of own) {
-            lab.remove(at)
-            if (sample !== null) {
-                removed.add(sample)
-            }
-        }
-        own.clear()
-        removeEmptyFolders(lab.folder)
-    }
-    await owners.add(random.pick(stations), 'End/last.wav')
-    const stores = await settle()
-    // By now every folder has followed a change, which brings back what was removed by hand.
-    stations.forEach(({known: {removed}}) => removed.clear())
-    await checkEnd(stores, true)
+    await finish(tools, only !== null)
+    fleet.counts.forEach((times, what) => tell(what, times))
 }

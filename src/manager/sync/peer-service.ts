@@ -1,7 +1,7 @@
 /** What this machine does when another one asks. */
 import {mkdir} from "node:fs/promises"
 import {knownDamage, withoutDamaged} from "@/manager/damaged-audio"
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, MARKS} from "@/manager/errors"
 import {freeBytesOf} from "@/manager/file-cloner"
 import {mapLimited} from "@/manager/files"
 import {runGit} from "@/manager/journal/git"
@@ -10,7 +10,9 @@ import {inboxRef} from "@/manager/journal/passing-refs"
 import {openParts} from "@/manager/library-parts"
 import type {LibraryDeps} from "@/manager/sample-library"
 import {Adoption, deliveredBy, takeIn} from "@/manager/sync/adoption"
+import {Confirmation, readToConfirm} from "@/manager/sync/confirming"
 import {RsyncVerb, serverArguments} from "@/manager/sync/rsync"
+import {requireMark} from "@/manager/sync/store-mark"
 import {Hello} from "@/manager/sync/types"
 import {OUR_FORMAT, PROTOCOL, requireMachineId} from "@/manager/sync/wire"
 import {Content} from "@/manager/types"
@@ -32,6 +34,11 @@ export interface PeerService {
     /** Checks the audio that the asker has delivered, takes it into the store, and tells which of these contents that now holds. */
     adopt(asker: string, expected: readonly Content[]): Promise<Adoption>
     /**
+     * Reads these contents, and tells which are sound. Of all that is asked here, only this shows that the asker can let go of its own.
+     * `mark` is as for `readToConfirm`. PEER_FAILED if it is no name that `markFor` gives to the asker.
+     */
+    confirm(asker: string, mark: string, contents: readonly Content[]): Promise<Confirmation>
+    /**
      * How to start rsync for the asker: the folder that the verb is about, which is made if it is not there, and the words.
      * PEER_FAILED if the words that the asker gives are not those of our own command.
      */
@@ -50,7 +57,7 @@ export async function openPeerService(
         if (asker === machine.id) {
             throw new ManagerError('PEER_FAILED', 'This machine has the same ID as the one that asks, so one of the two has a copy '
                 + "of the other's library data. A copy cannot sync. It has to join the library instead, which gives it an ID of "
-                + 'its own', [asker])
+                + 'its own', [MARKS.sameId])
         }
     }
 
@@ -88,6 +95,12 @@ export async function openPeerService(
         async adopt(asker, expected) {
             requireOther(asker)
             return takeIn(store, deliveredBy(layout, asker), expected)
+        },
+        async confirm(asker, mark, contents) {
+            // A copy of the asker's own library would confirm what may be the asker's only audio.
+            requireOther(asker)
+            requireMark(mark, asker)
+            return readToConfirm(layout, store, contents, mark)
         },
         async rsync(asker, verb, words) {
             requireOther(asker)

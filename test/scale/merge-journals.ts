@@ -68,7 +68,7 @@ export async function measureMerge(root: string, {count, seed}: Options, runner:
     const edited = inBigFolder.slice(0, some).map(record => ({...record, content: contentOf(`edit ${record.id}`)}))
     const movedAway = inBigFolder.slice(some, 2 * some).map((record, n) => ({...record, path: `Elsewhere/${n}.wav`}))
     const deleted = all.filter(under(DELETED_FOLDER)).map(record => ({...record, deleted: true}))
-    await step('ordinary change without conflicts: move a folder', () => change(ours, 'move', moved),
+    await step('ordinary change without conflicts: move a folder', () => change(ours, 'move', moved, {from: BIG_FOLDER, to: MOVED_FOLDER}),
         ({records}) => `${records.length} samples`, CHANGE_LIMIT)
     await step('ordinary change without conflicts: edit, move apart and delete',
         () => change(theirs, 'edit', [...edited, ...movedAway, ...deleted]),
@@ -112,7 +112,7 @@ export async function measureMerge(root: string, {count, seed}: Options, runner:
         ({records}) => verdict('one more edit', unequal(records.length, 1)), CHANGE_LIMIT)
     const back = [...(await ours.journal.records()).values()].filter(under(MOVED_FOLDER))
         .map(record => ({...record, path: `${BIG_FOLDER}${record.path.slice(MOVED_FOLDER.length)}`}))
-    await step(`${conflicts}: move a folder`, () => change(ours, 'move', back),
+    await step(`${conflicts}: move a folder`, () => change(ours, 'move', back, {from: MOVED_FOLDER, to: BIG_FOLDER}),
         ({records}) => `${records.length} samples`, CHANGE_LIMIT)
     await step('look for problems in the journal', () => ours.journal.problems(),
         found => verdict('problems', unequal(found, [])))

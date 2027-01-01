@@ -3,8 +3,11 @@ import {randomUUID} from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import {Rules} from "@/manager/holding/rules"
 import {Machine} from "@/manager/import-stream"
 import {inboxRef} from "@/manager/journal/passing-refs"
+import {readShown} from "@/manager/journal/entries"
+import {createGit} from "@/manager/journal/git"
 import {createJournal, GitJournal, openJournal} from "@/manager/journal/git-journal"
 import {MergedHistory, mergeHistory} from "@/manager/merge/history-merger"
 import {settleAsShown, settleChange} from "@/manager/merge/settle"
@@ -29,6 +32,8 @@ export interface Station {
     /** Records what the owner asks for, given as the records that are to be. */
     change(...wanted: readonly SampleRecord[]): Promise<ChangeId>
     settle(...ids: readonly SampleId[]): Promise<ChangeId>
+    /** Records which folders this machine holds from now on, or with null that it holds everything. */
+    hold(rules: Rules | null): Promise<ChangeId>
     receive(from: Station): Promise<ChangeId>
     /** The same as over SSH. */
     receiveOverSsh(from: Station): Promise<ChangeId>
@@ -82,11 +87,14 @@ export async function createJournalLab(): Promise<JournalLab> {
         const self: Station = {
             machine, dir, journal, clock, meta, git,
             async shown(at) {
-                return {records: await journal.records(at), conflicts: await journal.conflicts(at)}
+                const {holdings} = await readShown(createGit(runner, dir), at ?? await journal.head())
+                return {records: await journal.records(at), conflicts: await journal.conflicts(at), holdings}
             },
             commit: async delta => journal.commit(await journal.head(), meta('edit'), delta),
             change: async (...wanted) => self.commit(settleChange(await self.shown(), wanted)),
             settle: async (...ids) => self.commit(settleAsShown(await self.shown(), new Set(ids))),
+            hold: async rules => journal.commit(await journal.head(), meta(rules === null ? 'hold' : 'release'),
+                {records: [], conflicts: NONE, holdings: new Map([[machine.id, rules]])}),
             receive: from => journal.receive({kind: 'folder', folder: from.dir}, from.machine.id),
             receiveOverSsh: from =>
                 journal.receive({kind: 'ssh', address: 'other', journal: from.dir, ssh: ssh.words}, from.machine.id),

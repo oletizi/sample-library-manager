@@ -2,6 +2,8 @@ import path from "node:path"
 import {resolveUnder} from "@/manager/conflicts"
 import {ManagerError} from "@/manager/errors"
 import {FolderScan} from "@/manager/folder-scanner"
+import {FolderMove} from "@/manager/holding/follow"
+import {Part} from "@/manager/holding/part"
 import {Occupancy} from "@/manager/occupancy"
 import {ConflictEntry} from "@/manager/merge/types"
 import {findClashes, isUnder, pathKey, rebase, toLibraryPath} from "@/manager/paths"
@@ -17,15 +19,17 @@ export interface PlanInput {
     readonly head: ChangeId
     readonly records: ReadonlyMap<SampleId, SampleRecord>
     readonly machine: string
+    /** What belongs on this machine. */
+    readonly part: Part
     readonly scan: FolderScan
     /** What other programs left in the sample folder. */
     readonly skipped: SkippedNames
     readonly newId: () => SampleId
 }
 
-/** What a planner knows of a file to take in; how it looks is added when the plan is finished. */
+/** What a planner knows of a file to take in; how it looks, and what it is for this machine, is added when the plan is finished. */
 export type DraftIngest = Omit<Ingest, 'seen'>
-export interface DraftPlan extends Omit<Plan, 'ingests'> {
+export interface DraftPlan extends Omit<Plan, 'ingests' | 'here' | 'toFetch'> {
     readonly ingests: readonly DraftIngest[]
 }
 
@@ -41,10 +45,13 @@ export interface PlanParts {
     readonly metadata?: SkippedMetadata
     readonly target?: ChangeId
     readonly path?: LibraryPath
+    readonly moved?: FolderMove
     readonly settles?: readonly Conflict[]
     readonly uncertain?: readonly LibraryPath[]
     readonly comparison?: Comparison
     readonly sources?: readonly SourceFile[]
+    /** How many samples it is about, if neither the deltas nor the ingests tell. */
+    readonly altered?: number
 }
 
 const CONFIRM_ABOVE = 100
@@ -59,19 +66,20 @@ export function conflictCount(count: number): string {
 
 export function assemblePlan(operation: Operation, input: PlanInput, parts: PlanParts): DraftPlan {
     const {
-        kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, settles = [], uncertain = [],
-        comparison = null, sources = [], metadata = NO_METADATA,
+        kind, summary, deltas = [], ingests = [], skipped = [], target, path: folder, moved, settles = [], uncertain = [],
+        comparison = null, sources = [], metadata = NO_METADATA, altered = deltas.length + ingests.length,
     } = parts
     const meta: ChangeMeta = {
         version: 1, kind, machine: input.machine, summary,
         ...(target === undefined ? {} : {target}),
         ...(folder === undefined ? {} : {path: folder}),
         ...(settles.length === 0 ? {} : {settled: settles}),
+        ...(moved === undefined ? {} : {moved}),
     }
     return {
         operation, expectedHead: input.head, meta, deltas, ingests, skipped, settles, uncertain, comparison, sources, ...metadata,
         // Settling cannot be undone, so it asks much sooner. A guess can give every machine the wrong audio.
-        needsConfirmation: deltas.length + ingests.length > CONFIRM_ABOVE || settles.length > 1 || uncertain.length > 0,
+        needsConfirmation: altered > CONFIRM_ABOVE || settles.length > 1 || uncertain.length > 0,
     }
 }
 
@@ -152,7 +160,8 @@ export function planMove(op: OperationOf<'move'>, input: PlanInput): DraftPlan {
         throw new ManagerError('NOTHING_TO_DO', `Everything is at ${JSON.stringify(to)} already`, [to])
     }
     requireRoom(input, deltas.map(d => d.after))
-    return assemblePlan(op, input, {kind: 'move', deltas, summary: `Move ${from} to ${to} (${samples(deltas.length)})`})
+    return assemblePlan(op, input,
+        {kind: 'move', deltas, moved: {from, to}, summary: `Move ${from} to ${to} (${samples(deltas.length)})`})
 }
 
 export function planDelete(op: OperationOf<'delete'>, input: PlanInput): DraftPlan {

@@ -2,8 +2,10 @@
 import {CommandRunner} from "@/manager/process"
 import {ManagerError} from "@/manager/errors"
 import {Sharing} from "@/manager/sync/types"
+import {release} from "../manager/holding-lab"
 import {runner, stopped, stoppingAt} from "../manager/library-lab"
 import {edit} from "../manager/twin-lab"
+import {setArchive, withArchive} from "./leaving-lab"
 import {createMachineLab, LAB_TIMEOUT, LabMachine, MachineLab} from "./machine-lab"
 import {add, createSyncLab, doOn, headOf, KICK, lose, SyncLab} from "./sync-lab"
 
@@ -37,7 +39,7 @@ describe('what status tells of other machines', () => {
     it('knows nobody: all changes are unsent, and nothing is said of an archive', async () => {
         const studio = await lab.machine('studio')
         expect(await sharingOf(studio)).toEqual({
-            unsent: 2, notArchived: null, missing: [], unmerged: [], machines: [], damagedList: null, archivedLists: [],
+            unsent: 2, notArchived: null, canBeSent: [], missing: [], unmerged: [], machines: [], damagedList: null, archivedLists: [], stillLeaving: {files: 0, bytes: 0},
         })
     })
 
@@ -123,4 +125,31 @@ describe('what status tells of other machines', () => {
         expect((await sharingOf(laptop)).machines)
             .toMatchObject([{lastSync: at.toISOString(), delivered: await headOf(laptop), problem: expect.stringContaining('broken')}])
     })
+})
+
+it('not archived, and not here: status does not advise a sync that cannot help, and says which one does', async () => {
+    const {studio, laptop} = await withArchive(lab)
+    const desk = lab.twin(studio, 'desk')
+    await setArchive(desk, false)
+    await lab.connect(desk, laptop)
+    await doOn(laptop, release('Drums'))
+    await lab.sync(laptop)
+    await add(desk, 'Drums/fresh.wav', 'fresh')
+    await lab.sync(desk)
+    await lab.sync(laptop)
+
+    // It came to this machine as a record alone, and nothing that is typed here brings its audio to the archive.
+    expect(await sharingOf(laptop)).toMatchObject({notArchived: ['Drums/fresh.wav'], canBeSent: []})
+    const {out} = await lab.cli(laptop, 'status')
+    expect(out).toMatch(/this machine has not got that audio[^]*sync that one with an archive \(1\):\n {2}Drums\/fresh\.wav/)
+    expect(out).not.toContain('to exchange them')
+    await add(laptop, 'Bass/deep.wav', 'deep')
+    expect(await sharingOf(laptop)).toMatchObject({notArchived: ['Bass/deep.wav', 'Drums/fresh.wav'], canBeSent: ['Bass/deep.wav']})
+    expect((await lab.cli(laptop, 'status')).out).toMatch(/to exchange them, run: sample-library sync \(1\):\n {2}Bass\/deep\.wav/)
+
+    // What is said helps.
+    await lab.connect(desk, studio)
+    await lab.sync(desk)
+    await lab.sync(laptop)
+    expect(await sharingOf(laptop)).toMatchObject({notArchived: [], canBeSent: []})
 })

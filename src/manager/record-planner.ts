@@ -147,6 +147,8 @@ class Recording {
     readonly refused: LibraryPath[] = []
     /** Named new files that are where the library has a sample. */
     readonly ofOthers: LibraryPath[] = []
+    /** The same where that sample does not belong on this machine. */
+    readonly notHeld: LibraryPath[] = []
     /** The files taken in that only their place connects with a sample. */
     readonly uncertain: LibraryPath[] = []
     /** Paths of the library as it will be. */
@@ -204,10 +206,12 @@ class Recording {
 
     /** The library has a sample where this new file is, and the owner has to choose another name. */
     private sampleThere(file: LibraryPath): void {
+        const {records, part} = this.input
+        const isHeld = [...this.library.others(file)].some(id => part.holds(records.get(id)?.path ?? file))
         if (this.selected.isNamed(file)) {
-            this.ofOthers.push(file)
+            (isHeld ? this.ofOthers : this.notHeld).push(file)
         } else {
-            this.selected.skipped.push({path: file, reason: 'sample-there'})
+            this.selected.skipped.push({path: file, reason: isHeld ? 'sample-there' : 'sample-not-held'})
         }
     }
 
@@ -249,7 +253,7 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     const newFiles = recording.ingests.length - beforeNewFiles
     edited.filter(e => !continued.has(e.path)).forEach(edit => recording.branch(edit))
 
-    const {ingests, refused, ofOthers, uncertain} = recording
+    const {ingests, refused, ofOthers, notHeld, uncertain} = recording
     const skippedThere = ofOthers.filter(file => isOnList(file, true))
     if (skippedThere.length > 0) {
         throw new ManagerError('PATH_TAKEN', `The library has a sample at ${skippedThere.map(p => JSON.stringify(p)).join(', ')}, and does not take in `
@@ -259,6 +263,11 @@ export function planRecord(op: OperationOf<'record'>, input: PlanInput, sourceOf
     if (ofOthers.length > 0) {
         throw new ManagerError('PATH_TAKEN', `The library has a sample of its own at ${ofOthers.map(p => JSON.stringify(p)).join(', ')}. `
             + 'Give your file another name and record it under that; then the sample is put in its place', ofOthers)
+    }
+    if (notHeld.length > 0) {
+        throw new ManagerError('PATH_TAKEN', `The library has a sample of its own at ${notHeld.map(p => JSON.stringify(p)).join(', ')}, which this `
+            + 'machine does not hold. If your file has another sound, give it another name and record it under that. If it is the same, there is '
+            + 'nothing to record. This tells which: sample-library status', notHeld)
     }
     if (refused.length > 0) {
         throw pathTaken(refused)

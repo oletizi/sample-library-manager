@@ -1,5 +1,6 @@
 /** Random changes as an owner might ask for, and the ways in which random machines part and meet. */
 import {isDeepStrictEqual} from "node:util"
+import {onlyHeld, Rules, withHeld} from "@/manager/holding/rules"
 import {ancestors, findClashes, isUnder, pathKey, rebase} from "@/manager/paths"
 import {Content, LibraryPath, SampleRecord} from "@/manager/types"
 import {State} from "./merge-fixtures"
@@ -12,6 +13,13 @@ const PATHS: readonly LibraryPath[] = ['a.wav', 'A.wav', 'é.wav', 'É.wav', 'D'
 // Two with the same first digits.
 export const CONTENTS: readonly Content[] = [LOW, MIDDLE, HIGH, {hash: HIGH.hash.replace(/0$/, '1'), size: 13},
     {hash: 'd'.repeat(64), size: 14}]
+
+/** The folders that a machine is to hold from now on, or null if it is to hold everything. */
+export function randomRules(random: Random, had: Rules | undefined): Rules | null {
+    const rules = pick(random, [onlyHeld(['D']), onlyHeld(['D', 'F']), withHeld([], ['D'], false), withHeld([], ['F', 'G'], false), [], []])
+    // Without rules there is no file, and none can be removed.
+    return rules.length > 0 ? rules : had === undefined ? onlyHeld(['G']) : null
+}
 
 /** What the owner asks for on one machine, or nothing if it cannot be done there. */
 export function randomChange(random: Random, {shown}: State, number: number): {kind: string, wanted: SampleRecord[]} | null {

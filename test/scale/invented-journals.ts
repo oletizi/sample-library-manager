@@ -1,6 +1,7 @@
 /** Journals of invented samples without any audio, for the measurement of merging. */
 import {createHash} from "node:crypto"
 import path from "node:path"
+import {FolderMove} from "@/manager/holding/follow"
 import {signature} from "@/manager/import-stream"
 import {commitMessage} from "@/manager/journal/change-meta"
 import {createJournal, GitJournal, openJournal} from "@/manager/journal/git-journal"
@@ -72,13 +73,14 @@ export async function copyStation(runner: CommandRunner, from: string, dir: stri
     return stationAt(runner, dir, name, false)
 }
 
-/** Records an ordinary change as the library does, given the samples as they are to be. */
+/** Records an ordinary change as the library does, given the samples as they are to be, and for a move what it moves. */
 export async function change(station: Station, kind: ChangeKind,
-    wanted: readonly SampleRecord[]): Promise<ShownDelta & {id: ChangeId}> {
+    wanted: readonly SampleRecord[], moved?: FolderMove): Promise<ShownDelta & {id: ChangeId}> {
     const {journal} = station
     const head = await journal.head()
     const settled = settleChange({records: await journal.records(head), conflicts: await journal.conflicts(head)}, wanted)
-    return {...settled, id: await journal.commit(head, meta(station, kind, `${kind} ${wanted.length} samples`), settled)}
+    const said = {...meta(station, kind, `${kind} ${wanted.length} samples`), ...moved === undefined ? {} : {moved}}
+    return {...settled, id: await journal.commit(head, said, settled)}
 }
 
 export interface OneWay {

@@ -70,7 +70,7 @@ describe('a new journal', () => {
         expect(changes[0]).toMatchObject({kind: 'init', version: 1, machine: machine.id, id: await journal.head()})
         expect((await journal.records()).size).toBe(0)
         expect(await journal.deltas(changes[0].id)).toEqual([])
-        expect(await git(['cat-file', 'blob', 'main:format'])).toBe('2')
+        expect(await git(['cat-file', 'blob', 'main:format'])).toBe('3')
         expect(await git(['config', 'core.fsync'])).toBe('committed,reference')
         expect(await git(['config', 'core.fsyncMethod'])).toBe('fsync')
         expect(await journal.problems()).toEqual([])
@@ -132,7 +132,7 @@ describe('openJournal', () => {
         })
     })
 
-    test.each(['3\n', '2', '2\n\n', '1'])('throws BAD_RECORD for the format %j', async format => {
+    test.each(['4\n', '3', '3\n\n', '2\n', '1\n', '1'])('throws BAD_RECORD for the format %j', async format => {
         await commitRaw({format}, goodMessage)
         await expect(openJournal(runner, dir, machine, () => new Date())).rejects.toMatchObject({code: 'BAD_RECORD'})
     })

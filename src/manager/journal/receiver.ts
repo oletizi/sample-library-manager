@@ -1,4 +1,4 @@
-import {ManagerError} from "@/manager/errors"
+import {ManagerError, MARKS} from "@/manager/errors"
 import {historyOf, Parents} from "@/manager/journal/altered-files"
 import {dateOf, isMachineId, parseMeta} from "@/manager/journal/change-meta"
 import {FORMAT, formatProblem, readFormat} from "@/manager/journal/format"
@@ -44,19 +44,16 @@ async function changeAt(git: Git, ref: string): Promise<ChangeId | null> {
     return id
 }
 
-/** Among the details if a history was refused because it lacks what the same machine had before. */
-const OLDER = 'older'
-
-/** Whether a history was refused for that reason, here or by another machine. */
+/** Whether a history was refused because it lacks what the same machine had before, here or by another machine. */
 export function isOlder(error: ManagerError): boolean {
-    return error.code === 'JOURNAL_REFUSED' && error.details.includes(OLDER)
+    return error.code === 'JOURNAL_REFUSED' && error.details.includes(MARKS.older)
 }
 
 function requireNotOlder(history: Parents, earlier: ChangeId | null, {where, detail}: Origin): void {
     if (earlier !== null && !history.has(earlier)) {
         throw refused(`The journal ${where} is older than what was received from that machine before, and lacks changes that `
             + 'it had then: perhaps it was restored from a backup',
-            'On that machine, merge the changes of this machine into it first; then its own can be merged here', detail, earlier, OLDER)
+            'On that machine, merge the changes of this machine into it first; then its own can be merged here', detail, earlier, MARKS.older)
     }
 }
 

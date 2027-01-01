@@ -90,7 +90,7 @@ describe('each kind of conflict', () => {
 
 it('merges a rename on one side with an edit on the other, without a conflict', () => {
     const merged = merge(make(start, but(start, S, {path: 'new.wav'})), make(start, but(start, S, {content: HIGH})))
-    expect(merged.shown).toEqual({records: new Map([[S, added(S, 'new.wav', HIGH)]]), conflicts: new Map()})
+    expect(merged.shown).toEqual({records: new Map([[S, added(S, 'new.wav', HIGH)]]), conflicts: new Map(), holdings: new Map()})
 })
 
 it('deletes a folder but keeps the one sample that was edited elsewhere', () => {
@@ -224,7 +224,7 @@ describe('sides that contradict each other', () => {
     })
 
     describe('when neither side is said to have written a field that both have several writes of', () => {
-        const side: Side = {shown: conflicted.shown, own: new Set(), newest: new Map()}
+        const side: Side = {shown: conflicted.shown, own: new Set(), newest: new Map(), holdings: new Map()}
         const writes = conflicted.shown.conflicts.get(S)?.content ?? []
         const withWrites = (content: typeof writes): Side => ({...side, shown: withContent(conflicted, content)})
 
@@ -271,7 +271,7 @@ describe('sides that contradict each other', () => {
         })
 
         it('refuses two older writes, or one of another value, where the other has a lone write', () => {
-            const none = {own: new Set<string>(), newest: new Map()}
+            const none = {own: new Set<string>(), newest: new Map(), holdings: new Map()}
             expectRefused({...none, shown: a.shown}, theirs)
             const equal = more.shown.conflicts.get(S)?.content?.map(write => ({...write, value: HIGH}))
             expectRefused({...none, shown: a.shown}, {...theirs, shown: withContent(more, equal)})

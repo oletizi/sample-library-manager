@@ -31,6 +31,8 @@ const ERROR_CODES = [
     'NO_SPACE',
     /** What was chosen for a folder of an older copy contradicts itself, or there is no such folder. */
     'BAD_CHOICE',
+    /** An archive was to hold only a part of the library, or a machine that does so was to become an archive. */
+    'ARCHIVE_HOLDS_ALL',
 ] as const
 
 export type ErrorCode = typeof ERROR_CODES[number]
@@ -40,6 +42,19 @@ const KNOWN: ReadonlySet<unknown> = new Set(ERROR_CODES)
 export function isErrorCode(value: unknown): value is ErrorCode {
     return KNOWN.has(value)
 }
+
+/** Details by which the program tells one refusal of another machine from others with the same code. They say nothing to an owner. */
+export const MARKS = {
+    /** The machine that was asked has the same ID as the one that asks. */
+    sameId: 'same-id',
+    /** The history lacks what the same machine had before. */
+    older: 'older',
+    /** The program or the journal there is of another version. */
+    protocol: 'protocol', format: 'format',
+} as const
+
+const MARKED: ReadonlySet<string> = new Set<ErrorCode>(['PEER_FAILED', 'JOURNAL_REFUSED'])
+const ALL_MARKS: ReadonlySet<string> = new Set(Object.values(MARKS))
 
 /** The error the sample library manager raises; callers branch on `code`. */
 export class ManagerError extends Error {
@@ -56,3 +71,7 @@ export class ManagerError extends Error {
         this.change = change
     }
 }
+
+/** The details that can be of use to an owner. */
+export const toldDetails = ({code, details}: {readonly code: string; readonly details: readonly string[]}): readonly string[] =>
+    MARKED.has(code) ? details.filter(detail => !ALL_MARKS.has(detail)) : details

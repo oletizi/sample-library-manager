@@ -38,7 +38,7 @@ async function know(archive: boolean, contents: readonly string[] | null): Promi
 
 describe('what is said of archives', () => {
     const HERE_ONLY = 'its library is the only copy that is known of here'
-    const CONFIRMED = 'An archive has confirmed that it has the audio of all of them too.'
+    const CONFIRMED = 'An archive said at the last sync that it has the audio of all of them too.'
     beforeEach(() => inOld({'kick.wav': 'kick', 'sub.wav': 'sub'}))
 
     it('no archive: that none is known', async () => {
@@ -68,19 +68,19 @@ describe('what is said of archives', () => {
             const out = await preview()
             expect(out).toContain(ALL_HERE())
             expect(out).toContain(`This machine is the archive, so ${HERE_ONLY}.`)
-            expect(out).not.toMatch(/has confirmed|sample-library sync/)
+            expect(out).not.toMatch(/has confirmed|archive said|sample-library sync/)
         }
         inOld({'new.wav': 'new'})
         const lacking = await preview()
         expect(lacking).toMatch(/This machine is the archive.*only copy that is known of here.*import/)
-        expect(lacking).not.toMatch(/has confirmed|sample-library sync/)
+        expect(lacking).not.toMatch(/has confirmed|archive said|sample-library sync/)
     })
 
     it('this machine is an archive, and another one has confirmed all', async () => {
         await lab.ok('machine', '--archive')
         await know(true, ['kick', 'sub'])
         const out = await preview()
-        expect(out).toContain('This machine is an archive, and another archive has confirmed that it has the audio of all of them too.')
+        expect(out).toContain('This machine is an archive, and another archive said at the last sync that it has the audio of all of them too.')
         expect(out).not.toContain('only copy')
     })
 
@@ -91,7 +91,7 @@ describe('what is said of archives', () => {
             const out = await preview()
             expect(out).toContain(ALL_HERE())
             expect(out).toMatch(new RegExp(`This machine is an archive.*No other archive has confirmed the audio of ${count} of these.*run: sample-library sync`))
-            expect(out).not.toMatch(/another archive has confirmed|all of them too/)
+            expect(out).not.toMatch(/another archive said|all of them too/)
         })
 })
 

@@ -5,11 +5,12 @@ import {ManagerError} from "@/manager/errors"
 import {FreeBytes, sweepStaging} from "@/manager/file-cloner"
 import {planImport, ReadFile} from "@/manager/import-planner"
 import {alteredAmong, changedSince, readSource, requireSameSource, requireSource, SourceReading} from "@/manager/import-source"
+import {Part} from "@/manager/holding/part"
 import {Journal} from "@/manager/journal/git-journal"
 import {Layout} from "@/manager/layout"
 import {loadMachine} from "@/manager/machine-file"
 import type {ApplyResult} from "@/manager/pending-changes"
-import {withSeen} from "@/manager/plan-input"
+import {SeenPlan, withSeen} from "@/manager/plan-input"
 import {OperationOf, PlanInput} from "@/manager/planner"
 import {CommandRunner} from "@/manager/process"
 import {DEFAULT_LIMITS, toBatches, TransferLimits} from "@/manager/sync/audio-transfer"
@@ -46,12 +47,13 @@ export type Closing = Pick<ApplyResult, 'comparison' | 'notCompared'>
 
 export interface Importing {
     /** Reads the older copy, and the stored copy of each content that it has. Writes nothing. */
-    plan(operation: ImportOperation, input: PlanInput, onProgress?: OnImportProgress): Promise<Plan>
+    plan(operation: ImportOperation, input: PlanInput, onProgress?: OnImportProgress): Promise<SeenPlan>
     /**
      * Reads the older copy again and stores what this machine lacks of it. STALE_PLAN if it is not as it was planned, NO_SPACE
-     * if there is no room, and NEEDS_CONFIRMATION if a choice has still to be made, each before anything is stored.
+     * if there is no room, and NEEDS_CONFIRMATION if a choice has still to be made, each before anything is stored. `part` tells
+     * which of the new samples come into the folder.
      */
-    takeIn(operation: ImportOperation, plan: Plan, onProgress?: OnImportProgress): Promise<TakenIn>
+    takeIn(operation: ImportOperation, plan: Plan, part: Part, onProgress?: OnImportProgress): Promise<TakenIn>
     /**
      * How the older copy stands now. Only files that have not changed since the reading are not read once more; all stored copies are.
      * Never fails: the import is done by then, so whatever goes wrong is only the reason why there is no comparison.
@@ -93,7 +95,7 @@ export function createImporting(deps: ImportDeps): Importing {
     }
 
     async function planFrom(folder: string, operation: ImportOperation, input: PlanInput, reading: SourceReading,
-                            onProgress: OnImportProgress): Promise<Plan> {
+                            onProgress: OnImportProgress): Promise<SeenPlan> {
         const {files, folders, unusable, skipped} = reading
         const held = await confirm([...new Set(files.map(({content}) => content.hash))], onProgress)
         const {archive: isArchive} = await loadMachine(layout.machine)
@@ -123,7 +125,7 @@ export function createImporting(deps: ImportDeps): Importing {
         return [...lacking.values(), ...doubtful.filter(({hash}) => !sound.has(hash))]
     }
 
-    async function takeIn(operation: ImportOperation, plan: Plan, onProgress: OnImportProgress = QUIET): Promise<TakenIn> {
+    async function takeIn(operation: ImportOperation, plan: Plan, part: Part, onProgress: OnImportProgress = QUIET): Promise<TakenIn> {
         const {comparison, ingests, deltas} = plan
         if (comparison === null) {
             throw new ManagerError('STALE_PLAN', 'The plan of an import must tell how the older copy stands; plan again')
@@ -148,7 +150,7 @@ export function createImporting(deps: ImportDeps): Importing {
         if (lacking.length + added.length > 0) {
             // The folder is only written to if a change is recorded.
             const placed: StillToPlace = async coming => ingests.length + deltas.length === 0 ? []
-                : [...await stillToPlace(coming), ...added.map(({content}) => content)]
+                : [...await stillToPlace(coming), ...added.filter(({path: name}) => part.holds(name)).map(({content}) => content)]
             await requireRoomToTake(lacking, deps, placed, limits)
         }
         for (const batch of toBatches(lacking, limits)) {
@@ -165,7 +167,7 @@ export function createImporting(deps: ImportDeps): Importing {
         return {added, reading}
     }
 
-    async function plan(operation: ImportOperation, input: PlanInput, onProgress: OnImportProgress = QUIET, earlier?: SourceReading): Promise<Plan> {
+    async function plan(operation: ImportOperation, input: PlanInput, onProgress: OnImportProgress = QUIET, earlier?: SourceReading): Promise<SeenPlan> {
         const folder = await requireSource(operation.source, layout)
         return planFrom(folder, operation, input, await readSource(folder, onProgress, earlier), onProgress)
     }

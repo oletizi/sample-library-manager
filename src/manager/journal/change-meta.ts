@@ -1,4 +1,5 @@
 import {ManagerError} from "@/manager/errors"
+import {FolderMove} from "@/manager/holding/follow"
 import {isRecordablePath} from "@/manager/record"
 import {ChangeId, ChangeKind, ChangeMeta, Conflict} from "@/manager/types"
 
@@ -41,6 +42,11 @@ function isConflict(value: unknown): value is Conflict {
         && Object.entries(fields).every(([name, field]) => Object.hasOwn(checks, name) && checks[name](field))
 }
 
+function isMove(value: unknown): value is FolderMove {
+    return typeof value === 'object' && value !== null && Object.keys(value).length === 2
+        && 'from' in value && isPath(value.from) && 'to' in value && isPath(value.to)
+}
+
 type Checks = Readonly<Record<string, (value: unknown) => boolean>>
 
 const EVERY: Checks = {
@@ -54,7 +60,7 @@ const KINDS: Record<ChangeKind, {readonly needs: Checks; readonly may: Checks}> 
     init: {needs: {}, may: {}},
     add: {needs: {}, may: {}},
     edit: {needs: {}, may: {}},
-    move: {needs: {}, may: {}},
+    move: {needs: {moved: isMove}, may: {}},
     delete: {needs: {}, may: {}},
     undo: REVERSAL,
     redo: REVERSAL,
@@ -63,6 +69,8 @@ const KINDS: Record<ChangeKind, {readonly needs: Checks; readonly may: Checks}> 
     resolve: {
         needs: {settled: value => Array.isArray(value) && value.length > 0 && value.every(isConflict)}, may: {path: isPath},
     },
+    hold: {needs: {}, may: {}},
+    release: {needs: {}, may: {}},
 }
 
 function isKind(value: unknown): value is ChangeKind {
@@ -96,8 +104,11 @@ function ordered(conflict: Conflict): Conflict {
 }
 
 /** The one text of the metadata. Fields that a change does not have are left out. */
-function serializeMeta({version, kind, machine, summary, from, target, path, settled}: ChangeMeta): string {
-    return JSON.stringify({version, kind, machine, summary, from, target, path, settled: settled?.map(ordered)})
+function serializeMeta({version, kind, machine, summary, from, target, path, settled, moved}: ChangeMeta): string {
+    return JSON.stringify({
+        version, kind, machine, summary, from, target, path, settled: settled?.map(ordered),
+        moved: moved && {from: moved.from, to: moved.to},
+    })
 }
 
 /**

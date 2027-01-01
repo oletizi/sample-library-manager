@@ -344,6 +344,15 @@ describe('space', () => {
         expect(await bringIn(await lab.open(having(300)), old)).toMatchObject({affected: 2, comparison: {allHeld: true}})
     })
 
+    it('counts nothing for the folder that does not belong on this machine', async () => {
+        await carryOut(library, {kind: 'release', folders: ['Drums']})
+        const old = oldFolder(lab, {'new.wav': 'n'.repeat(100), 'Drums/ride.wav': 'r'.repeat(50)})
+        const files = lab.snapshot()
+        expect(await refusal(bringIn(await lab.open(having(249)), old))).toMatchObject({code: 'NO_SPACE', message: expect.stringContaining('needs 250 bytes')})
+        expect(await bringIn(await lab.open(having(250)), old)).toMatchObject({affected: 2, kept: [], comparison: {allHeld: true}})
+        expect(lab.snapshot()).toEqual({...files, 'new.wav': 'n'.repeat(100)})
+    })
+
     it('an import that only stores counts the store only', async () => {
         const [one, two] = ['1'.repeat(100), '2'.repeat(100)]
         const old = oldFolder(lab, {'1.wav': one, '2.wav': two})
