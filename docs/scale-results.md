@@ -4,7 +4,9 @@ How long the program takes, and how much memory, with 20,000 and with 260,000 in
 [merging](#merging), when [syncing](#syncing) two machines, and when a machine [holds only a part](#holding-only-a-part-of-the-library) of the library.
 
 **In short, at 260,000 samples:** a sync with nothing to do took 50 s, or 65 s with an archive, `status` about 9 to 14 s, a
-change to one sample about 17 to 23 s, and `init` a quarter of an hour. No process of the program had more than 2.6 GiB.
+change to one sample about 17 to 23 s, and `init` a quarter of an hour. No process of the program had more than 2.6 GiB. With a history in which 70% of
+the samples were moved and moved back, `status` took up to 20.5 s, and a sync with nothing to do and an archive 82 s. Moving one sample by the
+command line took up to 30 s. These three are from the part about [holding only a part](#holding-only-a-part-of-the-library).
 
 **Three limits were passed** from which the plan wants a figure looked at: 10 s for `status` once another machine is known (10.1 and 14 s), 15 s for
 moving one sample (17 s), and 60 s for a sync with nothing to do, but [only with an archive](#where-the-time-of-a-sync-with-nothing-to-do-goes) (65 s).
@@ -220,7 +222,7 @@ cbd1cbb corrected.
 ## Beside the program without this
 
 The command lines of 47b6047, where a machine always holds everything, and of 3fdb1bd, each with a library of its own, an archive and no rules. They
-took turns, and the median of five is given, or a single run for the moves. The load average was 3.0 to 4.8 with 20,000, and 3.3 to 10.4 with 260,000.
+took turns, and the median of five is given, that of ten for `mv` of one sample, or a single run for the moves of 70%. The load average was 3.0 to 4.8 with 20,000, and 3.3 to 10.4 with 260,000.
 
 | step | 20,000, before: seconds | 20,000, after: seconds | 260,000, before: seconds | 260,000, after: seconds |
 | --- | ---: | ---: | ---: | ---: |

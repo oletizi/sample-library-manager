@@ -165,7 +165,7 @@ Metadata that other programs and systems leave beside samples is no part of the 
 
 ### Holding part of the library
 
-Each machine's choice of folders is itself recorded in the journal. All machines can list, search, move and delete any sample, whether or not they hold it. `undo` and `redo` work for any sample too, if every content that they bring back is in this machine's store or was confirmed by an archive, a machine marked to hold everything. If the sample belongs here, its file then comes with the next `sync`. Otherwise the change is refused, and nothing is recorded.
+Each machine's choice of folders is itself recorded in the journal. All machines can list, search, move and delete any sample, whether or not they hold it. `undo` and `redo` work for any sample too, if every content that they bring back is in this machine's store or an archive, a machine marked to hold everything, said at the last sync that it has it. If the sample belongs here, its file then comes with the next `sync`. Otherwise the change is refused, and nothing is recorded.
 
 The choice is a list of rules. Each names a folder, or the whole library, and says whether it is held. For a sample, the rule with the longest folder above it counts. A machine without rules holds everything. Rules are for folders only: naming a single sample is refused, with its folder as the advice.
 
@@ -183,6 +183,8 @@ What the rules mean for samples and folders:
 - Folders exist only through the samples in them, so empty folders are not kept.
 
 `release` removes files from this machine, never from the library. It is refused if there are unrecorded edits below the folder. Otherwise it works at once, also without a network, and frees the space later: the files leave the sample folder, and the stored audio stays until a `sync` reaches an archive that confirms it. The archive reads its copy and checks the hash in that same `sync`; what it confirmed earlier is not enough. If an archive that is asked turns out to use the same store folder as this machine, that `sync` removes nothing, whatever other archives confirm, and says so. The audio of a sample that was moved to a place that is not held goes in the same way. `status` tells how much is waiting to go. Audio is kept while any other held sample uses it.
+
+A machine passes on only the audio of what it holds. So audio that is made on a machine reaches the full machine only if that machine syncs with it itself, or through others that hold those folders. `status` tells of which samples no archive is known to have the audio, and for which of them a sync from here cannot help, as the audio is not here.
 
 The remote backup runs continuously, so newly archived audio is protected only by that machine for a short time. The owner accepts this.
 
@@ -262,7 +264,7 @@ A machine whose history the others refuse, or that was wiped, joins again in the
 
 ### Safety
 
-- Audio enters the store before the record that names it, so an interrupted operation can leave unused audio but not a record without audio. `undo` and `redo` may also bring back audio that is not here, but only what an archive has confirmed.
+- Audio enters the store before the record that names it, so an interrupted operation can leave unused audio but not a record without audio. `undo` and `redo` may also bring back audio that is not here, but only what an archive said at the last sync that it has.
 - Stored audio is never deleted in this version, including old versions and deleted samples **(proposed)**, with one exception: audio that is not wanted on this machine, after `release` or a move. A `sync` deletes this machine's copy, and only if an archive has read its own in that same `sync` and the hash was right.
 - One operation at a time per machine, enforced with a lock.
 - Each operation goes in order: store and verify audio, flush it to disk, record the change, update the folder. A change is recorded entirely or not at all. If updating the folder is interrupted, the change stands, `status` shows it as pending, and the next command finishes it.
