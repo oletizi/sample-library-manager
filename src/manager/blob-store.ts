@@ -67,12 +67,20 @@ export interface BlobStore {
 
 export type ContentCondition = 'sound' | 'missing' | 'damaged'
 
+/** A copy of our own of a content, which has no final name yet. */
+interface Staged {
+    readonly staged: string
+    readonly hash: ContentHash
+}
+
 export interface Adopted {
     readonly adopted: readonly Content[]
     readonly refused: readonly string[]
 }
 
 const FILES_AT_ONCE = 8
+/** How many files are read before those to be stored are flushed, one right after another, and then named. */
+const FILES_PER_FLUSH = 1000
 /** The errors that say this file cannot be read, rather than that something is wrong with the process. */
 const UNREADABLE = ['EIO', 'EACCES', 'EPERM', 'ENXIO', 'EBADMSG', 'EUCLEAN']
 
@@ -163,19 +171,9 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
         return await condition(hash) === 'sound'
     }
 
-    /**
-     * Gives a staged copy its final name. A sound file that has the name already is left, and the staged copy
-     * dropped. A damaged one gets a second name, so that it is kept, and the staged copy takes its place.
-     */
-    async function place(staged: string, hash: ContentHash): Promise<void> {
-        const found = await condition(hash)
-        if (found === 'sound') {
-            return
-        }
+    /** Gives a staged copy, which is on the disk, its final name. A damaged file that has the name gets a second one, so that it is kept. */
+    async function name({staged, hash, found}: Staged & {found: ContentCondition}): Promise<void> {
         const final = pathOf(hash)
-        await chmod(staged, 0o444)
-        // Before it gets the name: a file under a final name is always whole.
-        await flushPath(staged)
         await mkdir(path.dirname(final), {recursive: true})
         if (found === 'damaged') {
             await link(final, `${final}.damaged-${randomUUID()}`)
@@ -191,6 +189,19 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
                 throw e
             }
         }
+    }
+
+    /**
+     * Gives staged copies of different contents their final names. A sound file that has the name already is left, and the staged copy
+     * dropped. All are flushed before any gets its name, since a file under a final name is always whole. They are flushed one right after
+     * another: a flush writes out every change to the disk until then, so after other work each would take as long as the first.
+     */
+    async function place(copies: readonly Staged[]): Promise<void> {
+        const found = await mapLimited(copies, FILES_AT_ONCE, async copy => ({...copy, found: await condition(copy.hash)}))
+        const wanted = found.filter(copy => copy.found !== 'sound')
+        await mapLimited(wanted, FILES_AT_ONCE, ({staged}) => chmod(staged, 0o444))
+        await mapLimited(wanted, FILES_AT_ONCE, ({staged}) => flushPath(staged))
+        await mapLimited(wanted, FILES_AT_ONCE, name)
     }
 
     /**
@@ -217,18 +228,22 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
             const pairs = sources.map((from, index) => ({from, to: path.join(work, 'copies', `${index}`), index}))
             await cloner.clone(pairs, path.join(work, 'cloning'))
             // So that each content is placed or checked once, however many sources hold it.
-            const placed = new Map<ContentHash, Promise<void>>()
-            // The copy is hashed, not the source, which may change at any time.
-            const contents = await mapLimited(pairs, FILES_AT_ONCE, async ({to, index}) => {
-                const content = await hashFile(to)
-                if (!isWanted(content, index)) {
-                    return content
+            const placed = new Set<ContentHash>()
+            const contents: Content[] = []
+            for (let from = 0; from < pairs.length; from += FILES_PER_FLUSH) {
+                // The copies are hashed, not the sources, which may change at any time.
+                const read = await mapLimited(pairs.slice(from, from + FILES_PER_FLUSH), FILES_AT_ONCE,
+                    async ({to, index}) => ({staged: to, index, content: await hashFile(to)}))
+                const fresh: Staged[] = []
+                for (const {staged, index, content} of read) {
+                    contents.push(content)
+                    if (isWanted(content, index) && !placed.has(content.hash)) {
+                        placed.add(content.hash)
+                        fresh.push({staged, hash: content.hash})
+                    }
                 }
-                const placing = placed.get(content.hash) ?? place(to, content.hash)
-                placed.set(content.hash, placing)
-                await placing
-                return content
-            })
+                await place(fresh)
+            }
             await flushNames(contents.filter(isWanted).map(({hash}) => hash))
             return contents
         } finally {
