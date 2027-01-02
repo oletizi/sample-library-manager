@@ -108,6 +108,18 @@ describe('asking another machine', () => {
         expectNamed(error, 'studio', '/nowhere/sample-library peer hello', '--program')
     })
 
+    it('a path with a space works in quotes, and without them the message says to put it in quotes', async () => {
+        const dir = path.join(path.dirname(studio.peer.program), 'My Disk')
+        fs.mkdirSync(dir)
+        fs.copyFileSync(studio.peer.program, path.join(dir, 'run.sh'))
+        for (const program of [`"${dir}/run.sh"`, `'${dir}/run.sh'`, `env A="b c" '${dir}'/run.sh`]) {
+            expect(await asking({program}).hello()).toMatchObject({machine: {id: studio.id}})
+        }
+        const error = await refusal(asking({program: `${dir}/run.sh`}).hello())
+        expect(error.code).toBe('PEER_FAILED')
+        expectNamed(error, 'was not found on studio', 'path with spaces in quotes')
+    })
+
     it('a program there that cannot find node is PEER_FAILED, and the message says what to give to --program', async () => {
         const main = await compiledCli()
         for (const program of [main, `node ${main}`]) {
@@ -115,6 +127,9 @@ describe('asking another machine', () => {
             expect(error.code).toBe('PEER_FAILED')
             expectNamed(error, 'studio', 'Node', '--program "/', 'main.js')
         }
+        // With a path that has a space, what is advised can be copied as it is.
+        const error = await refusal(asking({program: "env PATH=/nowhere node '/srv/My Disk/main.js'"}).hello())
+        expectNamed(error, `--program '/opt/node/bin/node "/srv/My Disk/main.js"'`)
     })
 
     it('knows how the shells say that there is no Node, and does not take a folder of that name for it', async () => {

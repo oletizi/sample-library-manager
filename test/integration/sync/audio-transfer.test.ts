@@ -336,6 +336,9 @@ describe('moving audio', () => {
         const lost = {...link, peer: {...studio.peer, program: '/nowhere/sample-library'}}
         expect((await sendAudio(lost, contents, await depsOf(laptop))).problem)
             .toMatchObject({code: 'PEER_FAILED', message: expect.stringMatching(/not found on studio.*rsync-in.*--program/)})
+        const spaced = {...link, peer: {...studio.peer, program: '"/nowhere/My Disk/sample-library"'}}
+        expect((await sendAudio(spaced, contents, await depsOf(laptop))).problem)
+            .toMatchObject({code: 'PEER_FAILED', message: expect.stringMatching(/not found on studio.*My Disk.*rsync-in.*--program/)})
     })
 })
 
@@ -415,6 +418,22 @@ describe('each rsync', () => {
         expect(await sendAudio(paired, sent, deps)).toEqual({confirmed: without(sent), unconfirmed: bad(sent), ...NOTHING_WRONG})
         expect(await fetchAudio(paired, offered, deps)).toEqual({fetched: without(offered), lacking: bad(offered), ...NOTHING_WRONG})
         expect([timesAsked(lab, name, 'rsync-in'), timesAsked(lab, name, 'rsync-out')]).toEqual([2, 2])
+    })
+
+    pairing(pairings.length > 0 ? 'moves audio both ways if the command there has quotes and spaces: %s here, %s there' : notTried, async (here, there) => {
+        const name = `quoted-${pairings.findIndex(pair => pair[0] === here && pair[1] === there)}`
+        const plain = theirs(there, name).peer
+        const dir = path.join(path.dirname(plain.program), `My  Disk ~ ${name}`)
+        fs.mkdirSync(dir)
+        fs.renameSync(plain.program, path.join(dir, 'run it.sh'))
+        for (const [quote, files] of [['"', 2], ["'", 3]] as const) {
+            const spaced = lab.link(laptop, {peer: {...plain, program: `env WHERE=${quote}${dir}${quote} ${quote}${dir}/run it.sh${quote}`}})
+            const deps = await depsOf(laptop, {runner: runningRsync(here)})
+            const sent = put(laptop, texts(`${name} ${files} ours`, files))
+            const offered = put(studio, texts(`${name} ${files} theirs`, files))
+            expect(await sendAudio(spaced, sent, deps)).toEqual({confirmed: sent, unconfirmed: [], ...NOTHING_WRONG})
+            expect(await fetchAudio(spaced, offered, deps)).toEqual({fetched: offered, lacking: [], ...NOTHING_WRONG})
+        }
     })
 
     it.each([apple, three].flatMap(file => file ?? []))('a transfer that stands still is ended with UNREACHABLE by %s', async here => {

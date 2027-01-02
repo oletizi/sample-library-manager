@@ -1,5 +1,6 @@
 /** How rsync is run, here and by our program on the other machine. Only with options that Apple's rsync and rsync 3 both have. */
 import path from "node:path"
+import {programForRsync} from "@/manager/addresses"
 import {ManagerError} from "@/manager/errors"
 import {CommandRunner} from "@/manager/process"
 import {PeerLink} from "@/manager/sync/peer-link"
@@ -70,13 +71,14 @@ export async function moveFiles(
     {runner, idleS}: {runner: CommandRunner; idleS: number}): Promise<{error: ManagerError; isThrough: boolean} | null> {
     const {peer, asker} = link
     const ssh = await link.ssh()
-    const command = `${peer.program} peer ${verb} ${asker}`
+    const words = `peer ${verb} ${asker}`
+    const command = `${peer.program} ${words}`
     const [here, there] = [`${path.resolve(folder)}/`, `${peer.address}:./`]
     let isThrough = false
     try {
         await runner.run('rsync', [
             '-rt', '--ignore-existing', '--files-from=-', `--timeout=${idleS}`, '-e', ssh.map(rsyncWord).join(' '),
-            `--rsync-path=${command}`, ...verb === 'rsync-out' ? [there, here] : [here, there],
+            `--rsync-path=${programForRsync(peer.program)} ${words}`, ...verb === 'rsync-out' ? [there, here] : [here, there],
         ], {
             input: contents.map(({hash}) => `${nameInStore(hash)}\n`), maxOutput: OUTPUT_LIMIT, stopAt: STANDS_STILL,
             failure: failed => {
