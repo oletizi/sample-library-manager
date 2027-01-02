@@ -8,6 +8,7 @@ import {ManagerError} from "@/manager/errors"
 import {FileCloner, removeCopies} from "@/manager/file-cloner"
 import {errorCode, flushPath, identity, mapLimited, moveWithoutReplacing} from "@/manager/files"
 import {Layout, statsIfAny} from "@/manager/layout"
+import {numberedFile} from "@/manager/numbered-files"
 import {lineage} from "@/manager/plan-input"
 import {CommandRunner} from "@/manager/process"
 import {ContentHash, LibraryPath, SampleRecord} from "@/manager/types"
@@ -86,7 +87,7 @@ async function requireSound(records: readonly SampleRecord[], store: BlobStore):
 async function cloneHere(records: readonly SampleRecord[], into: string, work: string,
     {store, cloner}: RestoreDeps): Promise<void> {
     await mkdir(work)
-    const copies = records.map((record, index) => ({record, hash: record.content.hash, to: path.join(work, `${index}`)}))
+    const copies = records.map((record, index) => ({record, hash: record.content.hash, to: numberedFile(work, index)}))
     await cloneContents(cloner, store, copies, path.join(work, 'cloning'))
     await mapLimited(copies, FILES_AT_ONCE, async ({record, to}) => {
         const file = path.join(into, record.path)

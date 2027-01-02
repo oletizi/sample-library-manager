@@ -40,13 +40,13 @@ test('moves are on the disk before the note that says they are done, with one fl
         }
         const flushed = mockFlushed.map(nameOf)
         const begun = flushed.indexOf('aside/manifest.json')
-        expect(flushed.slice(0, begun)).toContain('aside/new')
+        expect(flushed.slice(0, begun)).toEqual(expect.arrayContaining(['aside/new/0', 'aside/new', 'aside/taken/0', 'aside/taken']))
         const steps = flushed.slice(begun + 1).join(' ').split('aside/notes').map(step => step.trim().split(' ').sort())
         expect(steps).toEqual([
-            ['aside', 'aside', 'folder/c', 'folder/old'],
-            ['aside'],
+            ['aside', 'aside/taken', 'aside/taken/0', 'folder/c', 'folder/old'],
+            ['aside/taken', 'aside/taken/0'],
             // The emptied folder is gone, so the folder above it is flushed.
-            ['aside', 'folder', 'folder/c', 'folder/to'],
+            ['aside/taken', 'aside/taken/0', 'folder', 'folder/c', 'folder/to'],
         ])
     } finally {
         lab.remove()

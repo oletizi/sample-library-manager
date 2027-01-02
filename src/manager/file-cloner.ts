@@ -4,6 +4,7 @@ import path from "node:path"
 import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, mapLimited, moveWithoutReplacing, thenCleanUp} from "@/manager/files"
 import {statsIfAny} from "@/manager/layout"
+import {FILES_PER_FOLDER} from "@/manager/numbered-files"
 import {pathKey} from "@/manager/paths"
 import {CommandRunner} from "@/manager/process"
 
@@ -29,7 +30,6 @@ interface Batch {
     bytes: number
 }
 
-const BATCH_FILES = 1000
 const BATCH_ARGUMENT_BYTES = 200 * 1024
 const BATCHES_AT_ONCE = 4
 const FILES_AT_ONCE = 8
@@ -64,7 +64,7 @@ function toBatches(pairs: readonly Pair[]): readonly Batch[] {
         const bytes = Buffer.byteLength(pair.from) + 1
         let index = Math.max(firstOpen, nextFor.get(key) ?? 0)
         while (index < batches.length
-        && (batches[index].pairs.length >= BATCH_FILES || batches[index].bytes + bytes > BATCH_ARGUMENT_BYTES)) {
+        && (batches[index].pairs.length >= FILES_PER_FOLDER || batches[index].bytes + bytes > BATCH_ARGUMENT_BYTES)) {
             index++
         }
         if (index === batches.length) {
@@ -73,7 +73,7 @@ function toBatches(pairs: readonly Pair[]): readonly Batch[] {
         batches[index].pairs.push(pair)
         batches[index].bytes += bytes
         nextFor.set(key, index + 1)
-        while (firstOpen < batches.length && batches[firstOpen].pairs.length >= BATCH_FILES) {
+        while (firstOpen < batches.length && batches[firstOpen].pairs.length >= FILES_PER_FOLDER) {
             firstOpen++
         }
     }

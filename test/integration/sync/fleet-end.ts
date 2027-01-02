@@ -95,7 +95,7 @@ export function checkNothingLeft({stations, gone}: Fleet, isLater: boolean): voi
             // What the folder was last brought up to date with stays noted there; files do not.
             // So do copies that turned out not to be needed, or that wait for something of the owner's, until the next change.
             aside: filesBelow(lab, 'aside').filter(file => !/^[^/]+\/(manifest\.json|notes)$/.test(file)
-                && (isLater || !/^[^/]+\/new\/\d+$/.test(file))),
+                && (isLater || !/^[^/]+\/new\/\d+\/\d+$/.test(file))),
             locked: ['lock', 'sync.lock'].filter(file => isLocked(path.join(lab.data, file))),
             // Which a sync has in the store while the archive reads. The next one clears away what a kill has left.
             marks: filesBelow(lab, 'store').filter(file => file.startsWith('.asking')),

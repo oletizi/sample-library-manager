@@ -14,13 +14,13 @@ type Happening = Exclude<keyof Tally, 'originsUnknown' | 'basesSkipped' | 'plans
 const ALWAYS: readonly Happening[] =
     ['changed', 'merged', 'interrupted', 'withConflicts', 'withEdits', 'stateLost', 'basesChecked', 'ownFilesChecked', 'swapped']
 /**
- * For each file, its usual seed and what else must happen in it. Together that is everything that is to be checked. What is
- * seldom is asked of the seed that shows it most often.
+ * For each file, its usual seed and what else must happen in it. Together that is everything that is to be checked. Where a
+ * session is stopped depends on how many steps the program takes, so a change to those can make other seeds necessary.
  */
 const SHARES: readonly {readonly seed: number; readonly happens: readonly Happening[]}[] = [
-    {seed: 300, happens: [...ALWAYS, 'resolved', 'threeVersions']},
-    {seed: 301, happens: [...ALWAYS, 'forwarded', 'withoutAudio', 'lostAtRest', 'editsForgotten']},
-    {seed: 302, happens: [...ALWAYS, 'refused', 'arrived', 'secret', 'wrongButUncertain', 'bypassed', 'overtaken', 'contested']},
+    {seed: 320, happens: [...ALWAYS, 'resolved', 'threeVersions']},
+    {seed: 309, happens: [...ALWAYS, 'forwarded', 'withoutAudio', 'lostAtRest', 'editsForgotten', 'wrongButUncertain']},
+    {seed: 301, happens: [...ALWAYS, 'refused', 'arrived', 'secret', 'bypassed', 'overtaken', 'contested']},
 ]
 const ORIGINAL: Contents =
     {'k.wav': 'first', 'A/k.wav': 'the second', 'A/B/l.wav': 'the second', 'C/m': 'fourth one', 'l.wav': 'first'}
