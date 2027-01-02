@@ -79,8 +79,11 @@ export interface Adopted {
 }
 
 const FILES_AT_ONCE = 8
-/** How many files are read before those to be stored are flushed, one right after another, and then named. */
-const FILES_PER_FLUSH = 1000
+/**
+ * How many files are copied, read, flushed one right after another, and then named, before the next are begun. A folder with all the
+ * copies of a large library would take far longer to work in, on a spinning disk.
+ */
+const FILES_PER_ROUND = 1000
 /** The errors that say this file cannot be read, rather than that something is wrong with the process. */
 const UNREADABLE = ['EIO', 'EACCES', 'EPERM', 'ENXIO', 'EBADMSG', 'EUCLEAN']
 
@@ -218,21 +221,23 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
     }
 
     /**
-     * Copies the files to a new folder whose path begins with `prefix`, reads the copies, and stores those that are wanted.
-     * Returns the contents of all.
+     * Copies the files to a new folder whose path begins with `prefix`, reads the copies, and stores those that are wanted, some at a
+     * time. Returns the contents of all. If it fails, some can have been stored.
      */
     async function take(sources: readonly string[], prefix: string,
                         isWanted: (content: Content, index: number) => boolean): Promise<readonly Content[]> {
         const work = await mkdtemp(prefix)
         try {
-            const pairs = sources.map((from, index) => ({from, to: path.join(work, 'copies', `${index}`), index}))
-            await cloner.clone(pairs, path.join(work, 'cloning'))
             // So that each content is placed or checked once, however many sources hold it.
             const placed = new Set<ContentHash>()
             const contents: Content[] = []
-            for (let from = 0; from < pairs.length; from += FILES_PER_FLUSH) {
+            for (let first = 0; first < sources.length; first += FILES_PER_ROUND) {
+                const copies = path.join(work, `copies-${first}`)
+                const pairs = sources.slice(first, first + FILES_PER_ROUND)
+                    .map((from, offset) => ({from, to: path.join(copies, `${offset}`), index: first + offset}))
+                await cloner.clone(pairs, path.join(work, 'cloning'))
                 // The copies are hashed, not the sources, which may change at any time.
-                const read = await mapLimited(pairs.slice(from, from + FILES_PER_FLUSH), FILES_AT_ONCE,
+                const read = await mapLimited(pairs, FILES_AT_ONCE,
                     async ({to, index}) => ({staged: to, index, content: await hashFile(to)}))
                 const fresh: Staged[] = []
                 for (const {staged, index, content} of read) {
@@ -243,6 +248,8 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
                     }
                 }
                 await place(fresh)
+                // Copies of what is stored already.
+                await rm(copies, {recursive: true, force: true})
             }
             await flushNames(contents.filter(isWanted).map(({hash}) => hash))
             return contents
