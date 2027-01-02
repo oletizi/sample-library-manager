@@ -2,7 +2,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {loadMachine, saveMachine} from "@/manager/machine-file"
-import {requireAddress, requireProgram} from "@/manager/addresses"
+import {programForRsync, programWords, requireAddress, requireProgram} from "@/manager/addresses"
 import {loadPeers, savePeers} from "@/manager/sync/peers"
 import {Peer} from "@/manager/sync/types"
 
@@ -101,16 +101,34 @@ describe('what is given to SSH', () => {
             expect(() => requireAddress(address)).toThrow(/SSH config/)
         })
 
-    test.each(['sample-library', '/opt/node/bin/node /srv/app/main.js', '~/bin/s', './s --a=1,2 x@y %h +1:2'])(
+    test.each(['sample-library', '/opt/node/bin/node /srv/app/main.js', '~/bin/s', './s --a=1,2 x@y %h +1:2',
+        '"/Volumes/My Disk/run.sh"', "'/Volumes/My Disk/run.sh'", '/opt/node/bin/node "/Volumes/My Disk/main.js"',
+        "env CONFIG='/Volumes/My Disk/c.json' /opt/node/bin/node '/Volumes/My Disk/main.js'", '/Volumes/"My Disk"/run.sh'])(
         'takes the program %j', program => {
             expect(() => requireProgram(program)).not.toThrow()
         })
 
-    test.each(['', '-x', ' s', 'a;b', 'a|b', 'a&b', '$(a)', '`a`', 'a "b"', "a 'b'", 'a\\b', 'a\nb', 'a > b', 's\n'])(
+    test.each(['', '-x', ' s', 'a;b', 'a|b', 'a&b', '$(a)', '`a`', 'a\\b', 'a\nb', 'a > b', 's\n',
+        'a "b', "a 'b", `a "b'`, 'a ""', "''", '"-x"', "'-x'", '" s"', '"~/bin/s"', 'a "$(b)"', 'a "`b`"', 'a "$b"', 'a "b\\"', 'a "b\nc"',
+        "a 'b;c'", `a 'b'\\''c'`, 'a "b";c', `a "b"'c`])(
         'refuses the program %j', program => {
             expect(() => requireProgram(program)).toThrow(expect.objectContaining({code: 'PEER_FAILED'}))
-            expect(() => requireProgram(program)).toThrow(/script on the other machine/)
+            expect(() => requireProgram(program)).toThrow(/path with spaces in quotes.*script on the other machine/)
         })
+})
+
+describe('a program with quotes', () => {
+    const program = `env A="/My  Disk/c.json" ~/bin/node '/My Disk/~/main.js'`
+
+    test('is taken apart as a shell does', () => {
+        expect(programWords(program)).toEqual(['env', 'A=/My  Disk/c.json', '~/bin/node', '/My Disk/~/main.js'])
+        expect(programWords('sample-library')).toEqual(['sample-library'])
+    })
+
+    test('means the same to a shell in the form for rsync, which has no quotes', () => {
+        expect(programForRsync(program)).toBe('env A=/My\\ \\ Disk/c.json ~/bin/node /My\\ Disk/\\~/main.js')
+        expect(programForRsync('/opt/node/bin/node ~/main.js')).toBe('/opt/node/bin/node ~/main.js')
+    })
 })
 
 describe('machine.json', () => {

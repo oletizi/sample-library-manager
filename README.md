@@ -262,6 +262,12 @@ take the audio from a copy of the samples. Only if the first computer is no long
 sample-library join studio --to ~/Audio/Samples --program "/opt/node/bin/node /srv/app/dist/cli/main.js"
 ```
 
+Put a path with spaces in quotes, and then the whole command in quotes of the other kind:
+
+```sh
+sample-library join studio --to ~/Audio/Samples --program '/opt/node/bin/node "/Volumes/My Disk/app/dist/cli/main.js"'
+```
+
 It is remembered. To change it, run `connect` again with another `--program`.
 
 **If each connection from a Mac takes 5 s longer than it should.** That is so for a name in your SSH config with a `HostName` that ends with

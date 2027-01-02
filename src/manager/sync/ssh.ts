@@ -1,5 +1,5 @@
 /** Running our program on another machine, and telling what went wrong if it did not answer. */
-import {shellWord} from "@/manager/addresses"
+import {programWords, shellWord} from "@/manager/addresses"
 import {isErrorCode, ManagerError} from "@/manager/errors"
 import {GitLimits} from "@/manager/journal/git"
 import {UNREADABLE} from "@/manager/journal/history-source"
@@ -178,14 +178,16 @@ function connectionFailure(peer: PeerAddress, command: string, status: number | 
     }
     if (status === NO_PROGRAM && NO_NODE.test(said)) {
         // All that is known is where the program is said to be.
-        const script = program.split(' ').filter(word => word.endsWith('.js')).pop() ?? '/srv/app/dist/cli/main.js'
+        const script = programWords(program).filter(word => word.endsWith('.js')).pop() ?? '/srv/app/dist/cli/main.js'
+        const advised = script.includes(' ') ? `'/opt/node/bin/node "${script}"'` : `"/opt/node/bin/node ${script}"`
         return peerFailed(`Commands that log in on ${address} do not find Node there, so this failed: ${command}. Give the full `
-            + `paths of both, such as: --program "/opt/node/bin/node ${script}". In a terminal there, this tells where Node is: `
+            + `paths of both, such as: --program ${advised}. In a terminal there, this tells where Node is: `
             + 'command -v node', saidLines(said))
     }
     if (status === NO_PROGRAM) {
         return peerFailed(`This was not found on ${address}: ${command}. Commands that log in find less there than a terminal `
-            + 'does. Install sample-library on that machine if it is not there, and give the full path of it with --program', saidLines(said))
+            + 'does. Install sample-library on that machine if it is not there, and give the full path of it with --program, a path '
+            + 'with spaces in quotes', saidLines(said))
     }
     return null
 }
@@ -201,7 +203,7 @@ function sshStatus({program}: PeerAddress, status: number | null, lines: readonl
     if (lines.some(line => SSH_LINES.some(each => each.test(line)))) {
         return SSH_FAILED
     }
-    const [first] = program.split(' ')
+    const [first] = programWords(program)
     const isNotFound = (line: string): boolean => NO_NODE.test(line) || (line.includes(first) && /not found|no such file/i.test(line))
     return lines.some(isNotFound) ? NO_PROGRAM : status
 }
