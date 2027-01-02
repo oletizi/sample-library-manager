@@ -102,21 +102,25 @@ it('of more files than are flushed in one go, each is stored once, on the disk b
     expect((await store.list()).size).toBe(1500)
 })
 
-it('a folder never has the copies of more files than are stored in one go', async () => {
-    const most: number[] = []
+it('no folder ever has more than 250 copies, and no more than 1,000 wait at a time', async () => {
     const plain = createCloner(runner, false)
+    const staging = path.join(root, 'staging')
+    const waiting: number[] = []
+    const inFolder: number[] = []
     const counting = createBlobStore({
-        dir, staging: path.join(root, 'staging'), cloner: {
+        dir, staging, cloner: {
             ...plain,
             clone: async (pairs, work) => {
                 await plain.clone(pairs, work)
-                const ingesting = path.join(root, 'staging', fs.readdirSync(path.join(root, 'staging'))[0])
-                most.push(...fs.readdirSync(ingesting).map(name => fs.readdirSync(path.join(ingesting, name)).length))
-                expect(fs.readdirSync(ingesting).filter(name => name.startsWith('copies')).length).toBe(1)
+                const files = fs.readdirSync(staging, {recursive: true, withFileTypes: true}).filter(entry => entry.isFile())
+                const folders = files.map(({parentPath}) => parentPath)
+                waiting.push(files.length)
+                inFolder.push(...[...new Set(folders)].map(folder => folders.filter(each => each === folder).length))
             },
         },
     })
     await counting.ingest(write(Array.from({length: 2100}, (_, index) => `sample ${index % 700}`)))
-    expect(Math.max(...most)).toBe(1000)
-    expect(fs.readdirSync(path.join(root, 'staging'))).toEqual([])
+    expect(waiting).toEqual([1000, 1000, 100])
+    expect(Math.max(...inFolder)).toBe(250)
+    expect(fs.readdirSync(staging)).toEqual([])
 })

@@ -333,7 +333,7 @@ test('copies a thousand identical files with a few commands', async () => {
         .project(HEAD_2, records, {applied: null, entries: new Map()})
     expect(result.written).toBe(1000)
     expect(new Set(Object.values(lab.contents()))).toEqual(new Set(['same']))
-    expect(commands).toBeLessThanOrEqual(11)
+    expect(commands).toBeLessThanOrEqual(13)
 })
 
 test('takes nothing out through a folder that became a link meanwhile', async () => {

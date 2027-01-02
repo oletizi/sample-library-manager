@@ -114,7 +114,7 @@ export function createSampleFolder(
         has: name => fs.existsSync(inFolder(name)),
         contents: () => Object.fromEntries(filesBelow(folder).sort()
             .map(file => [path.relative(folder, file).normalize('NFC'), fs.readFileSync(file, 'utf8')])),
-        asideFiles: () => filesBelow(aside).filter(file => /^[^/]+\/[0-9]+$/.test(path.relative(aside, file))),
+        asideFiles: () => filesBelow(aside).filter(file => /^[^/]+\/taken\/[0-9]+\/[0-9]+$/.test(path.relative(aside, file))),
         project: (head, records, state, options = {}) =>
             createProjector({folder, aside, staging, store, cloner, onStep: options.onStep})
                 .project(head, records, state, options.recorded),

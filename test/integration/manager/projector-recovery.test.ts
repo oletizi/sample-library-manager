@@ -212,7 +212,7 @@ test.each(['old', 'new'])('a move cut short when the file had two names is compl
     const {lab, state} = await stoppedMove(place === 'old' ? 'moved' : 'removed')
     if (place === 'new') {
         // As it is once placing has begun.
-        fs.appendFileSync(path.join(path.dirname(lab.asideFiles()[0]), 'notes'), '{"phase":"placing"}\n')
+        fs.appendFileSync(path.join(lab.aside, fs.readdirSync(lab.aside)[0], 'notes'), '{"phase":"placing"}\n')
     }
     fs.linkSync(lab.asideFiles()[0], path.join(lab.folder, place === 'old' ? 'a.wav' : 'b.wav'))
     const result = await lab.project(HEAD_2, [record(1, 'b.wav', 'base')], state)
@@ -250,6 +250,46 @@ test('removes an aside folder that never began, and refuses files nobody can pla
     fs.writeFileSync(path.join(lost, '0'), 'whose?')
     await expect(lab.project(HEAD_1, [record(1, 'a.wav', 'base')], state)).rejects.toMatchObject({code: 'BAD_RECORD'})
     expect(fs.readFileSync(path.join(lost, '0'), 'utf8')).toBe('whose?')
+
+    fs.rmSync(path.join(lost, '0'))
+    const taken = path.join(lost, 'taken', '0')
+    fs.mkdirSync(taken, {recursive: true})
+    fs.writeFileSync(path.join(taken, '7'), 'whose?')
+    await expect(lab.project(HEAD_1, [record(1, 'a.wav', 'base')], state)).rejects.toMatchObject({code: 'BAD_RECORD'})
+    expect(fs.readFileSync(path.join(taken, '7'), 'utf8')).toBe('whose?')
+
+    fs.renameSync(path.join(taken, '7'), path.join(taken, 'probe-left'))
+    await lab.project(HEAD_1, [record(1, 'a.wav', 'base')], state)
+    expect(fs.existsSync(lost)).toBe(false)
+})
+
+test('a change to very many files keeps no more than 250 in a folder while they wait, also when it is stopped and gone on with', async () => {
+    const lab = newLab()
+    const numbers = Array.from({length: 620}, (_, index) => index)
+    const nameIn = (folder: string, number: number): string => `${folder} ${number % 7}/${number}.wav`
+    const at = (folder: string) => numbers.map(number => record(number + 1, nameIn(folder, number), `${number}`))
+    const state = await lab.given(at('old'), Object.fromEntries(numbers.map(number => [nameIn('old', number), `${number}`])))
+    await lab.ingest(...numbers.map(number => `added ${number}`))
+    const records = [...at('new'), ...numbers.map(number => record(number + 1001, nameIn('added', number), `added ${number}`))]
+    let most = 0
+    const look = (): void => {
+        const counts = new Map<string, number>()
+        for (const name of fs.readdirSync(lab.aside, {recursive: true, encoding: 'utf8'})) {
+            counts.set(path.dirname(name), (counts.get(path.dirname(name)) ?? 0) + 1)
+        }
+        most = Math.max(most, ...counts.values())
+    }
+    // While they are copied, taken and placed.
+    for (const steps of [300, 620 + 615, 620 + 620 + 400]) {
+        await expect(lab.project(HEAD_2, records, state, {onStep: stopAfter(steps)})).rejects.toThrow('interrupted')
+        look()
+    }
+    expect(most).toBe(250)
+    const {state: after} = await lab.project(HEAD_2, records, state)
+    expect(lab.contents()).toEqual(Object.fromEntries(numbers.flatMap(number =>
+        [[nameIn('new', number), `${number}`], [nameIn('added', number), `added ${number}`]])))
+    await lab.project(HEAD_2, records, after)
+    expect(fs.readdirSync(lab.aside)).toEqual([])
 })
 
 test('missing files whose paths the journal swaps come out the same when run again unsaved', async () => {
@@ -397,7 +437,7 @@ test('an added file that was edited before its placing was completed keeps its b
     // Two staged, one placed, and the other cut short when it had two names.
     await expect(lab.project(HEAD_2, records, none, {onStep: stopAfter(3)})).rejects.toThrow('interrupted')
     const [dir] = fs.readdirSync(lab.aside)
-    fs.linkSync(path.join(lab.aside, dir, 'new', '1'), path.join(lab.folder, 'b.wav'))
+    fs.linkSync(path.join(lab.aside, dir, 'new', '0', '1'), path.join(lab.folder, 'b.wav'))
     lab.write('b.wav', 'edit')
     const result = await lab.project(HEAD_2, records, none)
     expect(lab.contents()).toEqual({'a.wav': 'one', 'b.wav': 'edit'})

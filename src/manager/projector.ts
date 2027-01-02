@@ -10,7 +10,7 @@ import {FolderState, markEdited, StateLine} from "@/manager/folder-state"
 import {createFolderWriter, foldersAbove, FolderWriter} from "@/manager/folder-writer"
 import {pathKey} from "@/manager/paths"
 import {
-    addedFile, Aside, asideFile, beginAside, changesBetween, discardAside, identify, isSaved, makeAsideFolder, Note, openAside,
+    addedFile, Aside, asideFile, beginAside, changesBetween, discardAside, flushAdded, flushTaken, identify, isSaved, makeAsideFolder, Note, openAside,
 } from "@/manager/projection-manifest"
 import {Add, makePlan, Move, Outgoing, Plan, settleBlocked, Target} from "@/manager/projection-planner"
 import {describeFolder, giveBack, recover, StepListener, StoredCheck} from "@/manager/projection-recovery"
@@ -125,7 +125,7 @@ export function createProjector(deps: {
         /** So that after a power cut no note is on the disk without the moves made before it. */
         const flushMoves = async (): Promise<void> => {
             await writer.flush()
-            await flushPath(dir)
+            await flushTaken(dir, files.length)
         }
         let removed = 0
         const placed: LibraryPath[] = []
@@ -302,10 +302,10 @@ export function createProjector(deps: {
             }
         }, () => rm(cloning, {recursive: true, force: true}))
         if (staged.length > 0) {
-            await flushPath(path.dirname(addedFile(dir, 0)))
+            await flushAdded(dir, staged.length)
         }
         const current = await beginAside(dir, {
-            version: 1, head, givenState: identify(state), others,
+            version: 2, head, givenState: identify(state), others,
             files: [
                 ...moves.map(({file, entry, to}) => ({...file, to: {name: to.name, line: {...entry, path: to.path}}})),
                 ...removals.map(({file}) => ({...file, to: null})),

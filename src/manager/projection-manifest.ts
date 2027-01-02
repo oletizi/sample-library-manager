@@ -5,6 +5,7 @@ import {ManagerError} from "@/manager/errors"
 import {errorCode, flushPath, mapLimited, PROBE_PREFIX, replaceFile, thenCleanUp} from "@/manager/files"
 import {FolderEntry, FolderState, isStateLine, StateLine} from "@/manager/folder-state"
 import {statsIfAny} from "@/manager/layout"
+import {numberedFile, numberedFolders} from "@/manager/numbered-files"
 import {UUID} from "@/manager/record"
 import {ChangeId, LibraryPath} from "@/manager/types"
 
@@ -13,8 +14,8 @@ import {ChangeId, LibraryPath} from "@/manager/types"
  *
  *   manifest.json   the complete plan, written before the sample folder is touched
  *   notes           where the work differs from the plan, each noted before it is done
- *   0, 1, 2 ...     files taken out of the sample folder, by their index in the plan
- *   new/0 ...       files to be added, copied from the store
+ *   taken/0/0 ...   files taken out of the sample folder, by their index in the plan, in numbered folders
+ *   new/0/0 ...     files to be added, copied from the store, in numbered folders too
  *
  * A file that is here has not arrived. One that is not here is where its last note says, or else where
  * the plan says. So what the sample folder holds never has to be guessed from its files.
@@ -39,7 +40,7 @@ export interface Changes {
 }
 
 export interface Manifest {
-    readonly version: 1
+    readonly version: 2
     readonly head: ChangeId
     /** Identifies the state the projection was given. While that is still the state, the result was not saved. */
     readonly givenState: string
@@ -84,10 +85,11 @@ export interface Aside {
 
 const MANIFEST = 'manifest.json'
 const NOTES = 'notes'
+const TAKEN = 'taken'
 const NEW = 'new'
 const PEEKS = 4
 const FILES_AT_ONCE = 8
-const OURS = new RegExp(`^(manifest\\.json(\\.new-.*)?|notes|new|${PROBE_PREFIX}.*)$`)
+const OURS = new RegExp(`^(manifest\\.json(\\.new-.*)?|notes|taken|new|${PROBE_PREFIX}.*)$`)
 const INDEX = /^(0|[1-9][0-9]*)$/
 
 /** Identifies a state by its content. */
@@ -130,7 +132,7 @@ function isAsideFile(value: unknown): value is AsideFile {
 
 function isManifest(value: unknown): value is Manifest {
     return isObject(value)
-        && 'version' in value && value.version === 1
+        && 'version' in value && value.version === 2
         && 'head' in value && typeof value.head === 'string'
         && 'givenState' in value && typeof value.givenState === 'string'
         && 'others' in value && isObject(value.others)
@@ -232,13 +234,21 @@ async function projectionsIn(aside: string): Promise<string[]> {
     return (await namesIn(aside)).filter(name => UUID.test(name))
 }
 
+/** All that is in the numbered folders there, as paths below the given folder. */
+async function namesBelow(dir: string): Promise<string[]> {
+    const names = await mapLimited(await namesIn(dir), FILES_AT_ONCE,
+        async folder => (await namesIn(path.join(dir, folder))).map(name => path.join(folder, name)))
+    return names.flat()
+}
+
 async function indexesIn(dir: string): Promise<Set<number>> {
-    return new Set((await namesIn(dir)).filter(name => INDEX.test(name)).map(Number).sort((a, b) => a - b))
+    const names = (await namesBelow(dir)).map(name => path.basename(name))
+    return new Set(names.filter(name => INDEX.test(name)).map(Number).sort((a, b) => a - b))
 }
 
 /** The indexes of the files that are still in the projection's folder. */
 export function filesIn(dir: string): Promise<Set<number>> {
-    return indexesIn(dir)
+    return indexesIn(path.join(dir, TAKEN))
 }
 
 export function addsIn(dir: string): Promise<Set<number>> {
@@ -246,25 +256,54 @@ export function addsIn(dir: string): Promise<Set<number>> {
 }
 
 export function asideFile(dir: string, index: number): string {
-    return path.join(dir, `${index}`)
+    return numberedFile(path.join(dir, TAKEN), index)
 }
 
 export function addedFile(dir: string, index: number): string {
-    return path.join(dir, NEW, `${index}`)
+    return numberedFile(path.join(dir, NEW), index)
+}
+
+/** Returns once the names of the files that were taken, of this many at most, are on the disk. */
+export async function flushTaken(dir: string, count: number): Promise<void> {
+    await flushFolders(path.join(dir, TAKEN), count)
+}
+
+/** The same of the files to be added. */
+export async function flushAdded(dir: string, count: number): Promise<void> {
+    await flushFolders(path.join(dir, NEW), count)
+}
+
+async function flushFolders(dir: string, count: number): Promise<void> {
+    if (count > 0) {
+        await mapLimited(numberedFolders(dir, count), FILES_AT_ONCE, flushPath)
+        await flushPath(dir)
+    }
 }
 
 /** Removes a projection's folder. Refuses if it holds files taken from the sample folder. */
 export async function discardAside(dir: string): Promise<void> {
     const names = await namesIn(dir)
-    if (!names.every(name => OURS.test(name))) {
+    const probes = await namesBelow(path.join(dir, TAKEN))
+    if (!names.every(name => OURS.test(name)) || !probes.every(name => path.basename(name).startsWith(PROBE_PREFIX))) {
         throw new ManagerError('BAD_RECORD', `${dir} holds files but nothing says where they belong`, [dir])
     }
     // The manifest first: without it the rest means nothing.
-    for (const name of names.filter(name => name !== NOTES && name !== NEW)) {
+    for (const name of names.filter(name => ![NOTES, NEW, TAKEN].includes(name))) {
         await unlink(path.join(dir, name))
     }
     for (const name of [NOTES, NEW, '.DS_Store']) {
         await rm(path.join(dir, name), {recursive: true, force: true})
+    }
+    if (names.includes(TAKEN)) {
+        // Never with anything else that is in them: these are the folders for files of the owner.
+        const taken = path.join(dir, TAKEN)
+        for (const probe of probes) {
+            await rm(path.join(taken, probe), {force: true})
+        }
+        for (const folder of [...(await namesIn(taken)).map(name => path.join(taken, name)), taken]) {
+            await rm(path.join(folder, '.DS_Store'), {force: true})
+            await rmdir(folder)
+        }
     }
     await rmdir(dir)
 }
@@ -281,6 +320,10 @@ export async function makeAsideFolder(aside: string): Promise<string> {
 /** Begins the projection: when it returns, the manifest is on the disk. */
 export async function beginAside(dir: string, manifest: Manifest): Promise<Aside> {
     await (await open(path.join(dir, NOTES), 'wx')).close()
+    for (const folder of numberedFolders(path.join(dir, TAKEN), manifest.files.length)) {
+        await mkdir(folder, {recursive: true})
+    }
+    await flushTaken(dir, manifest.files.length)
     await replaceFile(path.join(dir, MANIFEST), handle => handle.writeFile(JSON.stringify(manifest)))
     return asAside(dir, manifest, [])
 }
@@ -356,8 +399,9 @@ export async function progressOf(aside: string): Promise<string> {
         if (!names.includes(MANIFEST)) {
             continue
         }
-        const added = (await namesIn(path.join(aside, name, NEW))).sort().map(each => path.join(NEW, each))
-        const files = [...names.filter(each => each !== NEW), ...added]
+        const numbered = await mapLimited([TAKEN, NEW], FILES_AT_ONCE,
+            async folder => (await namesBelow(path.join(aside, name, folder))).sort().map(each => path.join(folder, each)))
+        const files = [...names.filter(each => each !== NEW && each !== TAKEN), ...numbered.flat()]
         const links = await mapLimited(files, FILES_AT_ONCE, async file => {
             const found = await statsIfAny(lstat, path.join(aside, name, file))
             return found && [found.nlink, found.size]

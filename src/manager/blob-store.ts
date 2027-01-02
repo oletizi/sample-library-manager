@@ -7,6 +7,7 @@ import {ManagerError} from "@/manager/errors"
 import {FileCloner} from "@/manager/file-cloner"
 import {errorCode, flushPath, mapLimited, moveWithoutReplacing} from "@/manager/files"
 import {statsIfAny} from "@/manager/layout"
+import {numberedFile} from "@/manager/numbered-files"
 import {CONTENT_HASH} from "@/manager/record"
 import {Content, ContentHash} from "@/manager/types"
 
@@ -80,8 +81,8 @@ export interface Adopted {
 
 const FILES_AT_ONCE = 8
 /**
- * How many files are copied, read, flushed one right after another, and then named, before the next are begun. A folder with all the
- * copies of a large library would take far longer to work in, on a spinning disk.
+ * How many files are copied, read, flushed one right after another, and then named, before the next are begun, so that
+ * never more than these wait as copies.
  */
 const FILES_PER_ROUND = 1000
 /** The errors that say this file cannot be read, rather than that something is wrong with the process. */
@@ -234,7 +235,7 @@ export function createBlobStore(deps: {dir: string; staging: string; cloner: Fil
             for (let first = 0; first < sources.length; first += FILES_PER_ROUND) {
                 const copies = path.join(work, `copies-${first}`)
                 const pairs = sources.slice(first, first + FILES_PER_ROUND)
-                    .map((from, offset) => ({from, to: path.join(copies, `${offset}`), index: first + offset}))
+                    .map((from, offset) => ({from, to: numberedFile(copies, offset), index: first + offset}))
                 await cloner.clone(pairs, path.join(work, 'cloning'))
                 // The copies are hashed, not the sources, which may change at any time.
                 const read = await mapLimited(pairs, FILES_AT_ONCE,
